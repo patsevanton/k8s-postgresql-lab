@@ -1,0 +1,86 @@
+# PostgreSQL 18.7 через community-чарт CloudPirates: физическая репликация без
+# автоматического failover.
+#
+# Установка (чарт распространяется только по OCI). Сначала мастер, затем
+# standby из values-standby.yaml — он получает базу через pg_basebackup с
+# сервиса мастера:
+#   helm install postgres-cloudpirates \
+#     oci://registry-1.docker.io/cloudpirates/postgres \
+#     --version 0.22.1 -n postgresql-lab \
+#     -f helm/postgres-cloudpirates/values.yaml
+#   helm install postgres-cloudpirates-standby \
+#     oci://registry-1.docker.io/cloudpirates/postgres \
+#     --version 0.22.1 -n postgresql-lab \
+#     -f helm/postgres-cloudpirates/values-standby.yaml
+#
+# Чарт 0.22.1 несёт appVersion 18.7.0 и тот же digest, что закреплён ниже.
+# Образ всё равно фиксируем тегом и digest: тег без digest может переехать.
+#
+# Пароли в values не лежат: чарт читает их из секретов
+# postgres-cloudpirates-auth (ключ postgres-password) и
+# postgres-cloudpirates-replication (ключ replication-password).
+# Команды создания — в README, раздел «Установка вариантов».
+
+replicaCount: 1
+
+image:
+  registry: docker.io
+  repository: postgres
+  tag: "18.7@sha256:2ea8630df176ad090ec92136dee850397c5af8781e4bcf2e4162593691c61bbc"
+  imagePullPolicy: IfNotPresent
+
+# auth.username подменяет суперпользователя postgres на lab и создаёт базу lab.
+auth:
+  username: lab
+  database: lab
+  existingSecret: postgres-cloudpirates-auth
+
+# Мастер: replication.primary.host пуст, поэтому чарт создаёт init-скрипт
+# пользователя репликации, но не запускает pg_basebackup.
+replication:
+  enabled: true
+  primary:
+    host: ""
+  auth:
+    existingSecret: postgres-cloudpirates-replication
+
+persistence:
+  enabled: true
+  size: 1Gi
+  # Класс задаём явно: в кластере по умолчанию yc-network-hdd,
+  # а для сравнения вариантов нужен SSD, как у загрузочных дисков узлов.
+  storageClass: yc-network-ssd
+
+resources:
+  requests:
+    cpu: 100m
+    memory: 256Mi
+  limits:
+    cpu: "1"
+    memory: 1Gi
+
+# Чарт не умеет topologySpreadConstraints, поэтому мастер и standby
+# разводятся жёсткой anti-affinity по зоне: standby-релиз несёт тот же label
+# app.kubernetes.io/name: postgres, и два пода не могут оказаться в одной зоне.
+affinity:
+  podAntiAffinity:
+    requiredDuringSchedulingIgnoredDuringExecution:
+      - topologyKey: topology.kubernetes.io/zone
+        labelSelector:
+          matchLabels:
+            app.kubernetes.io/name: postgres
+
+# PDB в чарте нет — добавляем объектом в том же релизе. maxUnavailable: 1
+# разрешает вытеснить единственный под мастера при drain.
+extraObjects:
+  - apiVersion: policy/v1
+    kind: PodDisruptionBudget
+    metadata:
+      name: postgres-cloudpirates
+      namespace: "{{ .Release.Namespace }}"
+    spec:
+      maxUnavailable: 1
+      selector:
+        matchLabels:
+          app.kubernetes.io/name: postgres
+          app.kubernetes.io/instance: postgres-cloudpirates

@@ -1,0 +1,53 @@
+# Standby для CloudPirates PostgreSQL: отдельный релиз того же чарта.
+#
+# Отличия от values.yaml:
+#   - replication.primary.host смотрит на сервис мастера, поэтому чарт
+#     запускает init-контейнер replication-standby-init и делает pg_basebackup;
+#   - пароль пользователя репликации читается из того же секрета, что у мастера;
+#   - PDB не нужен: под один, и он не принимает записи.
+#
+# Имя релиза должно совпадать с postgres-cloudpirates, иначе поправьте
+# replication.primary.host ниже.
+
+replicaCount: 1
+
+image:
+  registry: docker.io
+  repository: postgres
+  tag: "18.7@sha256:2ea8630df176ad090ec92136dee850397c5af8781e4bcf2e4162593691c61bbc"
+  imagePullPolicy: IfNotPresent
+
+auth:
+  username: lab
+  database: lab
+  existingSecret: postgres-cloudpirates-auth
+
+replication:
+  enabled: true
+  primary:
+    host: "postgres-cloudpirates.postgresql-lab.svc.cluster.local"
+    port: 5432
+  auth:
+    existingSecret: postgres-cloudpirates-replication
+
+persistence:
+  enabled: true
+  size: 1Gi
+  storageClass: yc-network-ssd
+
+resources:
+  requests:
+    cpu: 100m
+    memory: 256Mi
+  limits:
+    cpu: "1"
+    memory: 1Gi
+
+# Та же anti-affinity, что у мастера: standby обязан попасть в другую зону.
+affinity:
+  podAntiAffinity:
+    requiredDuringSchedulingIgnoredDuringExecution:
+      - topologyKey: topology.kubernetes.io/zone
+        labelSelector:
+          matchLabels:
+            app.kubernetes.io/name: postgres
