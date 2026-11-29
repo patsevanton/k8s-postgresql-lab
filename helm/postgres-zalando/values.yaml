@@ -31,7 +31,9 @@ configGeneral:
   max_instances: -1
 
 configKubernetes:
-  # PDB оператор создаёт сам (minAvailable = numberOfInstances - 1).
+  # PDB оператор создаёт сам: minAvailable: 1 на под мастера (spilo-role: master).
+  # У мастера expectedPods: 1, поэтому eviction лидера запрещён
+  # (disruptionsAllowed: 0) и drain узла с лидером требует switchover.
   enable_pod_disruption_budget: true
   # PVC удаляются вместе с CR: иначе после удаления namespace остаются диски CSI.
   enable_persistent_volume_claim_deletion: true
