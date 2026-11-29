@@ -110,9 +110,9 @@ variable "node_cores" {
 }
 
 variable "node_memory" {
-  description = "Память узла в ГБ. 8 ГБ оставляют запас под 14 подов с лимитом 1 Ги и замену пода при drain; на 4 ГБ планировщик может ответить Insufficient memory. Для standard-v3 при 2 vCPU это максимум (8 ГБ на ядро)."
+  description = "Память узла в ГБ. При жёстком spread каждый узел несёт по поду каждого из пяти вариантов, поэтому 8 ГБ не хватает на одновременный прогон с нагрузкой: лимиты подов складываются, а PostgreSQL занимает shared_buffers и кэш страниц. 16 ГБ дают запас; standard-v3 на 2 vCPU допускает до 16 ГБ на ядро, то есть до 32 ГБ."
   type        = number
-  default     = 8
+  default     = 16
 }
 
 variable "node_disk_type" {
