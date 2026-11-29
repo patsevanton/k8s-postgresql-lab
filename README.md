@@ -370,9 +370,6 @@ kubectl exec -n postgresql-lab postgres-ha-0 -c postgres -- \
 - **Разная цена вариантов.** У CloudPirates два пода, у postgres-ha пять (три члена и два PgBouncer), у операторов три, у Percona — шесть, потому что pgBouncer разворачивается отдельными подами. Сравнивайте не только задержку failover, но и накладные расходы.
 - **Бэкапы у Percona и postgres-ha выключены.** У Percona в CR стоит `backups.enabled: false`, у postgres-ha — `backup.enabled: false`: с WAL-G и pgBackRest добавляются объектное хранилище, PVC и отдельные задания. Для сравнения базового кластера они не нужны, включаются отдельно.
 - **Zalando тянет образ Spilo целиком.** Точный минор PostgreSQL задаёт сборка Spilo, а не тег оператора, поэтому обновление до 18.7 требует новой сборки Spilo.
-- **Публичный IP только у мастера.** Узлы создаются с `nat = false`: публичные IP им не нужны. Исходящий трафик узлов (образы с Docker Hub и ghcr.io, API Yandex Cloud) идёт через NAT-шлюз `yandex_vpc_gateway.nat`, к подсетям узлов привязана таблица маршрутов `yandex_vpc_route_table.nat`. Снаружи доступен только API мастера (`master.public_ip = true`), поэтому `kubectl` с ноутбука работает по внешнему endpoint.
-- **Состояние Terraform локальное.** `terraform.tfstate` и `terraform.tfvars` не коммитятся. Для командной работы добавьте S3-backend.
-- **Пароли не лежат в репозитории.** CloudPirates и CloudNativePG читают секреты, созданные вручную; postgres-ha генерирует их сам, команды чтения — в разделе «Установка вариантов». Сгенерированные пароли остаются в секретах Kubernetes и переживают `helm uninstall`, пока жив namespace.
 
 ## Какие проекты не тестируются и почему
 
