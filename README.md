@@ -2,9 +2,9 @@
 
 Стенд для сравнения PostgreSQL в Kubernetes. Terraform поднимает управляемый кластер в Yandex Cloud, Helm-значения и CR-манифесты разворачивают пять вариантов: два Helm-чарта и три оператора. Дальше на одном и том же железе можно сравнивать функциональность, поведение при отказе, потребление ресурсов и актуальность версий.
 
-Инфраструктура: зональный мастер Kubernetes 1.35 в `ru-central1-d`, три узла 2 vCPU / 8 ГБ по одному в `ru-central1-d`, `ru-central1-a` и `ru-central1-e` без публичных IP, сеть `10.10.0.0/16` с NAT-шлюзом для исходящего трафика, Cilium в туннельном режиме VxLAN (он же CNI кластера).
+Инфраструктура: зональный мастер Kubernetes 1.35 в `ru-central1-d`, три узла 2 vCPU / 16 ГБ по одному в `ru-central1-d`, `ru-central1-a` и `ru-central1-e` без публичных IP, сеть `10.10.0.0/16` с NAT-шлюзом для исходящего трафика, Cilium в туннельном режиме VxLAN (он же CNI кластера).
 
-Стенд статически проверен: `terraform fmt` и `terraform validate` проходят, все пять наборов values рендерятся через `helm template`, CR-манифесты разбираются как YAML. Живых прогонов с замерами failover в этом репозитории пока нет — таблицы ниже описывают механизм переключения, а не измеренное время.
+Стенд проверен живым прогоном 2026-11-29: `terraform apply` создал 17 ресурсов, все пять вариантов развернулись на трёх узлах, версии сервера сняты через `SHOW server_version`, переключение мастера у CloudNativePG, Zalando и Percona измерено удалением пода, PDB проверены через `kubectl drain --dry-run=server`. Замеры и ограничения — в разделе «Результаты прогона 2026-11-29».
 
 ## Что разворачивается
 
@@ -16,11 +16,11 @@
 | `postgres-cloudpirates` | Helm, community-чарт CloudPirates 0.22.1 | физическая репликация, без автоfailover | 2 (мастер + standby) | 2 | 18.7 |
 | `postgres-cnpg` | Оператор CloudNativePG 1.30.2 | управляемый кластер, автоfailover | 3 (primary + 2 реплики) | 3 | 18.7 |
 | `postgres-zalando` | Оператор Zalando 2.0.3, Spilo + Patroni | управляемый кластер, автоfailover | 3 | 3 | 18.3 (Spilo 18:4.1-p2) |
-| `postgres-percona` | Оператор Percona 3.1.0, PGO-форк + Patroni | управляемый кластер, автоfailover, pgBouncer | 3 | 6 (3 PostgreSQL + 3 pgBouncer) | 18.6.1 |
+| `postgres-percona` | Оператор Percona 3.1.0, PGO-форк + Patroni | управляемый кластер, автоfailover, pgBouncer | 3 | 6 (3 PostgreSQL + 3 pgBouncer) | 18.7.1 |
 
-Всего подов — это поды с данными и пулеры. Поды контроллеров операторов в подсчёт не входят: CloudNativePG, Zalando и Percona добавляют по одному поду в свои namespace. Все пять вариантов вместе — 15 таких подов плюс 3 контроллера; на узлах 2 vCPU / 8 ГБ они помещаются, но при жёстком spread каждый узел получает по одному поду каждого варианта, поэтому одновременный прогон с нагрузкой упирается в память (см. «Установка вариантов»).
+Всего подов — это поды с данными и пулеры. Поды контроллеров операторов в подсчёт не входят: CloudNativePG, Zalando и Percona добавляют по одному поду в свои namespace. Все пять вариантов вместе — 15 таких подов плюс 3 контроллера; при жёстком spread каждый узел получает по одному поду каждого варианта, поэтому одновременно на узле оказываются поды всех пяти вариантов с лимитом 1 Ги каждый. На узлах 2 vCPU / 16 ГБ такой прогон с нагрузкой помещается: суммарный лимит подов данных около 5 Ги оставляет память ядру, kubelet и Cilium, а PostgreSQL может занять shared_buffers и кэш страниц (см. «Установка вариантов»).
 
-Для сравнения выбран PostgreSQL 18.7 — последний минор ветки 18 (релиз 2026-11-12). Upstream 19.0 вышел 2026-11-19, но упаковка его ещё не подтянула: groundhog2k уже объявляет 19.0 в `appVersion`, CloudNativePG поставляет 18.7, Spilo собран с 18.3, Percona — с 18.6.1. Поэтому в таблице две колонки: что реально запустится и насколько упаковка отстаёт от upstream.
+Для сравнения выбран PostgreSQL 18.7 — последний минор ветки 18 (релиз 2026-11-12). Upstream 19.0 вышел 2026-11-19, но упаковка его ещё не подтянула: groundhog2k уже объявляет 19.0 в `appVersion`, CloudNativePG поставляет 18.7, Spilo собран с 18.3, Percona — с 18.7 (образ 18.7.1-2). Поэтому в таблице две колонки: что реально запустится и насколько упаковка отстаёт от upstream.
 
 ### Состав подов
 
@@ -28,9 +28,9 @@
 |---|---|---|---|---|
 | `postgres-groundhog2k` | `postgres-groundhog2k-0` | `postgres` | нет | один под, разносить нечего |
 | `postgres-cloudpirates` | `postgres-cloudpirates-0`, `postgres-cloudpirates-standby-0` | `postgres`; у standby ещё init-контейнер `replication-standby-init` | `maxUnavailable: 1` через `extraObjects` | жёсткая anti-affinity по зоне между мастером и standby |
-| `postgres-cnpg` | `postgres-cnpg-1..3` | `postgres` (внутри работает instance-manager) | оператор создаёт PDB для primary и реплик | `topologySpreadConstraints` по зоне и хосту, `DoNotSchedule` |
-| `postgres-zalando` | `postgres-zalando-0..2` | `postgres` | оператор создаёт PDB с `minAvailable: 1` | `topologySpreadConstraints` по зоне и хосту, `DoNotSchedule` |
-| `postgres-percona` | `postgres-percona-instance1-*` (3) и `postgres-percona-pgbouncer-*` (3) | `database` и служебные; у pgBouncer — `pgbouncer` | оператор создаёт два PDB: `minAvailable: 1` для PostgreSQL и `maxUnavailable: 0` для pgBouncer | spread у PostgreSQL-подов; pgBouncer разведён anti-affinity по зоне |
+| `postgres-cnpg` | `postgres-cnpg-1..3` | `postgres` (внутри работает instance-manager) | два PDB с `minAvailable: 1`: для реплик и отдельно для primary | `topologySpreadConstraints` по зоне и хосту, `DoNotSchedule` |
+| `postgres-zalando` | `postgres-zalando-0..2` | `postgres` | PDB с `minAvailable: 1` выбирает только под с `spilo-role: master`, поэтому eviction лидера запрещён; плюс PDB `maxUnavailable: 0` для критических операций | `topologySpreadConstraints` по зоне и хосту, `DoNotSchedule` |
+| `postgres-percona` | `postgres-percona-instance1-*` (3) и `postgres-percona-pgbouncer-*` (3) | `database` и служебные; у pgBouncer — `pgbouncer` | два PDB с `minAvailable: 1`: для PostgreSQL (3 пода, допускается 2 eviction) и для pgBouncer | spread у PostgreSQL-подов; pgBouncer разведён anti-affinity по зоне |
 
 Класс хранения задан явно — `yc-network-ssd`: default StorageClass в кластере `yc-network-hdd`, и без явного класса диски всех вариантов оказались бы на HDD. У CloudPirates PVC 1 Gi на каждый из двух подов, у операторов — на каждый под с данными.
 
@@ -175,7 +175,22 @@ helm install pg-operator percona/pg-operator \
 kubectl apply -f operators/percona/postgres-cluster.yaml
 ```
 
-Все пять вариантов на трёх узлах помещаются — 15 подов плюс три контроллера — с запасом по памяти на 2 vCPU / 8 ГБ (`node_memory`); изменение этого параметра пересоздаёт узлы группы. С жёсткими spread-ограничениями арифметика меняется: каждый вариант занимает по одному поду в каждой зоне, то есть на каждом узле должно найтись место под 5 подов данных, и если хотя бы на одном узле памяти не хватит, под этого варианта останется `Pending`, а не съедет в другую зону. Для сценариев с нагрузкой и для отказа зоны запускайте по одному-два варианта и удаляйте предыдущие, либо увеличьте `node_count` до 4–5. Поды с зональными PVC при отказе зоны никуда не переезжают: диск привязан к зоне, поэтому пересозданный под остаётся `Pending`, пока узел не вернётся.
+pgBouncer в CR включён и работает в трёх репликах. Подключение идёт пользователем `lab` в базу `lab`, и `sslmode=require` обязателен — без него pgBouncer отвечает `SSL required`. Пароль берётся из секрета, который оператор создаёт сам:
+
+```bash
+PGPASS=$(kubectl get secret postgres-percona-pguser-lab -n postgresql-lab \
+  -o jsonpath='{.data.password}' | base64 -d)
+kubectl exec -n postgresql-lab "$(kubectl get pod -n postgresql-lab \
+  -l postgres-operator.crunchydata.com/role=primary \
+  -o jsonpath='{.items[0].metadata.name}')" -c database -- \
+  env PGPASSWORD="$PGPASS" psql \
+  "host=postgres-percona-pgbouncer user=lab dbname=lab sslmode=require" \
+  -c 'select current_user;'
+```
+
+Роль пода задаётся меткой `postgres-operator.crunchydata.com/role=primary`; `role=master` в 3.1.0 не встречается, и выборка по ней возвращает пустой список.
+
+Все пять вариантов на трёх узлах помещаются — 15 подов плюс три контроллера — с запасом по памяти на 2 vCPU / 16 ГБ (`node_memory`); изменение этого параметра пересоздаёт узлы группы. С жёсткими spread-ограничениями арифметика меняется: каждый вариант занимает по одному поду в каждой зоне, то есть на каждом узле должно найтись место под 5 подов данных, и если хотя бы на одном узле памяти не хватит, под этого варианта останется `Pending`, а не съедет в другую зону. При 16 Ги на узел лимиты пяти подов данных занимают около 5 Ги, поэтому запас есть и под нагрузку, и под замену пода при `drain`. Для сценариев с отказом зоны запускайте по одному-два варианта и удаляйте предыдущие, либо увеличьте `node_count` до 4–5. Поды с зональными PVC при отказе зоны никуда не переезжают: диск привязан к зоне, поэтому пересозданный под остаётся `Pending`, пока узел не вернётся.
 
 ## Сценарии сравнения
 
@@ -192,7 +207,7 @@ kubectl exec -n postgresql-lab postgres-cnpg-1 -- \
 kubectl exec -n postgresql-lab postgres-zalando-0 -- \
   psql -U postgres -c 'SHOW server_version;'
 kubectl exec -n postgresql-lab "$(kubectl get pod -n postgresql-lab \
-  -l postgres-operator.crunchydata.com/cluster=postgres-percona,postgres-operator.crunchydata.com/role=master \
+  -l postgres-operator.crunchydata.com/cluster=postgres-percona,postgres-operator.crunchydata.com/role=primary \
   -o jsonpath='{.items[0].metadata.name}')" -- \
   psql -U postgres -c 'SHOW server_version;'
 ```
@@ -255,19 +270,59 @@ kubectl exec -n postgresql-lab postgres-cloudpirates-standby-0 -- \
 
 4. **Отказ зоны.** Остановить узел одной из зон (например, `ru-central1-a`) и убедиться, что вариант пережил потерю зоны. Разложение по зонам задают `topologySpreadConstraints` с `whenUnsatisfiable: DoNotSchedule`, у CloudPirates — жёсткая anti-affinity. Под с зональным PVC останется `Pending`, пока узел не вернётся: диск привязан к зоне. Для CloudPirates потеря зоны с мастером означает остановку записи до ручного повышения standby — это и есть главное отличие от операторов.
 
-5. **Плановое обслуживание.** `kubectl drain` узла: проверьте PDB, время переезда и потерю данных. У CloudNativePG, Zalando и Percona PDB создаёт оператор, у CloudPirates — объект из `extraObjects`; у groundhog2k PDB нет, поэтому drain единственного пода проходит без бюджетов, а данные недоступны всё время переезда.
+5. **Плановое обслуживание.** `kubectl drain` узла: проверьте PDB, время переезда и потерю данных. У CloudNativePG, Zalando и Percona PDB создаёт оператор, у CloudPirates — объект из `extraObjects`; у groundhog2k PDB нет, поэтому drain единственного пода проходит без бюджетов, а данные недоступны всё время переезда. У CloudNativePG и Zalando PDB мастера запрещает eviction (`disruptionsAllowed: 0`), поэтому drain узла с лидером сначала требует switchover; у Percona eviction разрешён, лидера переключает Patroni.
 
 ### Ожидаемое поведение при отказе
-
-Таблица собрана по механизму переключения, а не по живым замерам. Числа появятся после прогона на стенде; до этого их не стоит считать результатом сравнения.
 
 | Вариант | Кто повышает реплику | Роль в переключении | Что происходит при отказе зоны с мастером |
 |---|---|---|---|
 | `postgres-groundhog2k` | никто | реплик нет | под недоступен до возврата узла |
 | `postgres-cloudpirates` | человек | `pg_ctl promote` на standby + переключение сервиса | запись стоит до ручного повышения |
-| `postgres-cnpg` | оператор | выбирает реплику с максимальным LSN, обновляет сервисы | новый primary в живой зоне, PDB не мешает drain |
-| `postgres-zalando` | Patroni | выборы через Kubernetes DCS, `synchronous_mode` | новый лидер в живой зоне, подтверждённые записи не теряются |
-| `postgres-percona` | Patroni | те же выборы, клиенты переподключаются через pgBouncer | новый лидер в живой зоне, pgBouncer переживает смену |
+| `postgres-cnpg` | оператор | выбирает реплику с максимальным LSN, обновляет сервисы | новый primary в живой зоне; PDB primary запрещает eviction, поэтому drain узла с первичным требует ручного switchover |
+| `postgres-zalando` | Patroni | выборы через Kubernetes DCS, `synchronous_mode` | новый лидер в живой зоне, подтверждённые записи не теряются; PDB мастера запрещает eviction лидера при drain |
+| `postgres-percona` | Patroni | те же выборы, клиенты переподключаются через pgBouncer | новый лидер в живой зоне, pgBouncer переживает смену; PDB допускает eviction, Patroni переключает сам |
+
+### Результаты прогона 2026-11-29
+
+Прогон в каталоге `postgresql`: кластер `postgres-lab`, Kubernetes 1.35.1, зональный мастер в `ru-central1-d`, узлы `rc1d-pg-erol`, `rc1a-pg-ylen` и `rc1e-pg-oroq` (2 vCPU / 16 ГБ, по одному в зоне). Все 17 ресурсов Terraform созданы одним `apply`, публичных IP у узлов нет.
+
+**Память.** При 16 ГБ на узле kubelet отдаёт под поды 12,8 ГиБ и 1930m CPU. После развёртывания всех пяти вариантов сумма лимитов на узле — 5,25 ГиБ (40% allocatable), фактическое потребление — около 1,5 ГиБ (11%). Поды всех пяти вариантов с лимитом 1 Ги помещаются с запасом, OOM и eviction за прогон не было.
+
+**Версии сервера** (`SHOW server_version`):
+
+| Вариант | Версия | `shared_buffers` / `max_connections` |
+|---|---|---|
+| `postgres-groundhog2k` | 18.7 (Debian 18.7-1.pgdg13+5) | 128MB / 100 |
+| `postgres-cloudpirates` (мастер и standby) | 18.7 (Debian 18.7-1.pgdg13+2) | 128MB / 100 |
+| `postgres-cnpg` | 18.7 (Debian 18.7-1.pgdg13+5) | 256MB / 100 |
+| `postgres-zalando` | 18.3 (Ubuntu 18.3-1.pgdg22.04+1) | 256MB / 100 |
+| `postgres-percona` | 18.7.1, Percona Server for PostgreSQL | 128MB / 100 |
+
+Запись и чтение прошли во всех пяти: `CREATE TABLE`, `INSERT`, `SELECT count(*)` вернули по одной строке. Репликация подтверждена: у CloudPirates standby в `pg_stat_wal_receiver` со `status: streaming`, у CloudNativePG и Percona по две записи `streaming` в `pg_stat_replication`, у Zalando `patronictl list` показывает лидера, `Sync Standby` и `Replica` без лага. Percona в этом прогоне работала на обновлённых образах: PostgreSQL `18.7.1-2` и pgBouncer `1.26.1-2`; подключение через pgBouncer проверено пользователем `lab` с `sslmode=require`.
+
+**Переключение мастера** (удаление пода текущего primary, один замер на вариант):
+
+| Вариант | Новый мастер | Первая успешная запись | Комментарий |
+|---|---|---|---|
+| `postgres-cnpg` | 25,4 с | 25,8 с | оператор дожидается завершения старого пода и делает promotion |
+| `postgres-zalando` | 4,9 с | 6,1 с | выборы Patroni, `synchronous_mode` |
+| `postgres-percona` | 4,4 с | 5,5 с | выборы Patroni; старый под вернулся как реплика |
+| `postgres-cloudpirates` | нет | нет | автоfailover не предусмотрен |
+| `postgres-groundhog2k` | нет | нет | реплик нет |
+
+Числа — один замер на кластере без нагрузки; для сравнения RPO нужен отдельный прогон с записью.
+
+**PDB и `drain`** (`kubectl drain --dry-run=server` по каждому узлу после теста failover):
+
+| Узел | Что стоит на узле | Результат |
+|---|---|---|
+| `rc1a-pg-ylen` | standby CloudPirates, реплики CNPG, Zalando и Percona, pgBouncer | drain проходит |
+| `rc1d-pg-erol` | лидер Zalando | заблокирован PDB `postgres-postgres-zalando-pdb` (`minAvailable: 1`, `expectedPods: 1`, `disruptionsAllowed: 0`) |
+| `rc1e-pg-oroq` | primary CloudNativePG | заблокирован PDB `postgres-cnpg-primary` (`minAvailable: 1`, `expectedPods: 1`, `disruptionsAllowed: 0`) |
+
+Поэтому у CloudNativePG и Zalando плановое обслуживание узла с мастером требует сначала ручного switchover, а у Percona PDB допускает eviction (2 из 3 подов), и Patroni переключает лидера сам. У CloudPirates PDB выбирает только под мастера: drain его вытеснит, а standby останется standby.
+
+Реальный `drain` и отказ зоны в этой топологии не переносят поды с данными: PVC зональный, а узел в зоне один, поэтому под после eviction останется `Pending`, пока узел не вернётся. Проверка PDB показывает, что произойдёт с бюджетом, но не заменяет сценарий с четырьмя-пятью узлами.
 
 ### Актуальность версий (2026-11-29)
 
@@ -280,13 +335,14 @@ kubectl exec -n postgresql-lab postgres-cloudpirates-standby-0 -- \
 | CloudPirates `postgres` | 0.22.1, образ 18.7 | 0.22.1 | чарт обновлён под 18.7, digest закреплён |
 | CloudNativePG | 1.30.2 | 1.30.2 | релиз 2026-11-17; PostgreSQL 14 больше не поддерживается, по умолчанию 18.7 |
 | Zalando Postgres Operator | 2.0.3, Spilo 18:4.1-p2 | 2.0.3 | релиз 2026-10-02; Spilo собран с PostgreSQL 18.3; отдельного тега на 18.7 нет |
-| Percona Operator for PostgreSQL | 3.1.0, образ 18.6.1-1 | 3.1.0 | релиз 2026-09-09; образ на минор позади 18.7 |
+| Percona Operator for PostgreSQL | 3.1.0, образ 18.7.1-2, pgBouncer 1.26.1-2 | 3.1.0 | релиз 2026-09-09; образ 18.7.1-2 опубликован 2026-11-26 и проверен в прогоне 2026-11-29 |
 
-Расхождение по вине вендора одно: у Percona образ `percona-distribution-postgresql:18.6.1-1` отстаёт от upstream 18.7 на один минор. У Zalando точный минор задаёт сборка Spilo, а не тег оператора: `spilo-18:4.1-p2` — это 18.3, хотя версия PostgreSQL в CR указывается мажором `18`. CloudNativePG и CloudPirates уже на 18.7. Ни один вариант в стенде не запускает 19.0, хотя groundhog2k объявляет его в `appVersion`: образ можно переключить тегом, но тогда сравнивать версии сервера будет нельзя.
+Расхождение по вине вендора осталось одно: у Zalando точный минор задаёт сборка Spilo, а не тег оператора. `spilo-18:4.1-p2` — это 18.3, хотя версия PostgreSQL в CR указывается мажором `18`; отдельного тега на 18.7 нет. Percona после обновления образа сравнялась с upstream 18.7. Ни один вариант в стенде не запускает 19.0, хотя groundhog2k объявляет его в `appVersion`: образ можно переключить тегом, но тогда сравнивать версии сервера будет нельзя.
 
 ## Ограничения стенда
 
 - **`rc1b` не используется, `rc1c` выведена из эксплуатации.** `ru-central1-c` в `yc compute zone list` имеет статус `DOWN`, поэтому стенд собран из `ru-central1-a`, `ru-central1-d` и `ru-central1-e`. Региональный мастер требует подсетей во всех трёх зонах, поэтому здесь используется зональный.
+- **`ru-central1-f` закрыта по квотам.** В ноябре 2026 запрос на квоты в `f` отклонён: `compute.instanceCores.count.ru-central1-f` = 0, SSD — 10 ГиБ, RAM — 16 ГиБ. Узлу нужно 2 vCPU и 32 ГиБ boot-диска, поэтому даже одна нода там не создаётся. Когда квоты откроют, достаточно заменить `ru-central1-e` на `ru-central1-f` в `node_zones`: подсети и имена узлов пересоздадутся автоматически.
 - **Сетевую реализацию нельзя сменить после создания.** Cilium включается в Terraform блоком `network_implementation { cilium {} }` и требует у сервисного аккаунта кластера роль `k8s.tunnelClusters.agent`. Вместе с Calico он несовместим, а переключение на Calico или другой CNI возможно только пересозданием кластера.
 - **Master не HA.** Падение зоны с мастером остановит API. Это осознанный компромисс по цене; отказоустойчивость данных проверяется на уровне подов и узлов.
 - **У PostgreSQL нет официального Helm-чарта.** В Helm PostgreSQL представлен community-чартами, а основная функциональность живёт в операторах. Поэтому в стенде два чарта и три оператора, а не набор из одних чартов, как в лаборатории Redis/Valkey.
