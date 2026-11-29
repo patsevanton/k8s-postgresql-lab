@@ -394,31 +394,6 @@ kubectl exec -n postgresql-lab postgres-ha-0 -c postgres -- \
 
 В репозитории пока собраны пять вариантов; остальные добавляются по мере подготовки манифестов, по одному-два за прогон.
 
-## Структура репозитория
-
-```text
-.
-├── terraform/                    # VPC, подсети, NAT-шлюз, security groups, IAM, кластер, node group
-│   ├── versions.tf
-│   ├── providers.tf
-│   ├── variables.tf
-│   ├── network.tf
-│   ├── iam.tf
-│   ├── kubernetes.tf
-│   ├── outputs.tf
-│   └── terraform.tfvars.example
-├── helm/
-│   ├── postgres-ha/              # values для HA-кластера из трёх членов и PgBouncer
-│   ├── postgres-cloudpirates/    # values мастера и standby
-│   ├── postgres-cnpg/            # values оператора CloudNativePG
-│   ├── postgres-zalando/         # values оператора Zalando
-│   └── postgres-percona/         # values оператора Percona
-└── operators/
-    ├── cnpg/postgres-cluster.yaml
-    ├── zalando/postgres-cluster.yaml
-    └── percona/postgres-cluster.yaml
-```
-
 ## Удаление
 
 ```bash
