@@ -1,0 +1,95 @@
+# PostgreSQL-кластер под управлением Percona Operator for PostgreSQL 3.1.0.
+#
+#   kubectl create namespace postgresql-lab
+#   kubectl apply -f operators/percona/postgres-cluster.yaml
+#
+# instances[0].replicas: 3 — три пода с PostgreSQL и Patroni, плюс три пода
+# pgBouncer из proxy.pgBouncer. Итого 6 подов: больше, чем у остальных
+# вариантов, потому что пулер разворачивается отдельными подами.
+#
+# pgBackRest выключен: с ним добавляется repo-host и PVC под бэкапы. Для
+# сравнения базового кластера бэкапы не нужны, включаются отдельно.
+#
+# Пароль пользователя lab оператор генерирует сам:
+# секрет postgres-percona-pguser-lab.
+
+apiVersion: pgv2.percona.com/v2
+kind: PerconaPGCluster
+metadata:
+  name: postgres-percona
+  namespace: postgresql-lab
+  labels:
+    app.kubernetes.io/part-of: postgresql-lab
+spec:
+  crVersion: 3.1.0
+  image: docker.io/percona/percona-distribution-postgresql:18.6.1-1
+  imagePullPolicy: IfNotPresent
+  postgresVersion: 18
+  port: 5432
+
+  instances:
+    - name: instance1
+      replicas: 3
+
+      resources:
+        requests:
+          cpu: 100m
+          memory: 256Mi
+        limits:
+          cpu: "1"
+          memory: 1Gi
+
+      dataVolumeClaimSpec:
+        accessModes:
+          - ReadWriteOnce
+        # Класс задаём явно: default StorageClass в кластере — yc-network-hdd.
+        storageClassName: yc-network-ssd
+        resources:
+          requests:
+            storage: 1Gi
+
+      # По одному поду в каждой зоне и на каждом узле. Селектор по cluster
+      # и data: postgres — так в пул не попадут поды pgBouncer.
+      topologySpreadConstraints:
+        - maxSkew: 1
+          topologyKey: topology.kubernetes.io/zone
+          whenUnsatisfiable: DoNotSchedule
+          labelSelector:
+            matchLabels:
+              postgres-operator.crunchydata.com/cluster: postgres-percona
+              postgres-operator.crunchydata.com/data: postgres
+        - maxSkew: 1
+          topologyKey: kubernetes.io/hostname
+          whenUnsatisfiable: DoNotSchedule
+          labelSelector:
+            matchLabels:
+              postgres-operator.crunchydata.com/cluster: postgres-percona
+              postgres-operator.crunchydata.com/data: postgres
+
+  users:
+    - name: lab
+      databases:
+        - lab
+
+  proxy:
+    pgBouncer:
+      replicas: 3
+      image: docker.io/percona/percona-pgbouncer:1.25.2-6
+      resources:
+        requests:
+          cpu: 50m
+          memory: 64Mi
+        limits:
+          cpu: 200m
+          memory: 128Mi
+      affinity:
+        podAntiAffinity:
+          requiredDuringSchedulingIgnoredDuringExecution:
+            - topologyKey: topology.kubernetes.io/zone
+              labelSelector:
+                matchLabels:
+                  postgres-operator.crunchydata.com/cluster: postgres-percona
+                  postgres-operator.crunchydata.com/role: pgbouncer
+
+  backups:
+    enabled: false

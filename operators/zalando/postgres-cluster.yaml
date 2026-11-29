@@ -1,0 +1,72 @@
+# PostgreSQL-кластер под управлением Zalando Postgres Operator 2.0.3.
+#
+#   kubectl create namespace postgresql-lab
+#   kubectl apply -f operators/zalando/postgres-cluster.yaml
+#
+# numberOfInstances: 3 — три пода Spilo, Patroni выбирает лидера и хранит
+# состояние в Kubernetes. Пароль пользователя lab оператор генерирует сам:
+# секрет lab.postgres-zalando.credentials.postgresql.acid.zalan.do.
+
+apiVersion: acid.zalan.do/v1
+kind: postgresql
+metadata:
+  name: postgres-zalando
+  namespace: postgresql-lab
+  labels:
+    app.kubernetes.io/part-of: postgresql-lab
+spec:
+  teamId: postgres
+  numberOfInstances: 3
+
+  postgresql:
+    # Spilo 18:4.1-p2 несёт PostgreSQL 18.3; версия задаётся мажором.
+    version: "18"
+    parameters:
+      max_connections: "100"
+      shared_buffers: "256MB"
+
+  volume:
+    size: 1Gi
+    # Класс задаём явно: default StorageClass в кластере — yc-network-hdd.
+    storageClass: yc-network-ssd
+
+  resources:
+    requests:
+      cpu: 100m
+      memory: 256Mi
+    limits:
+      cpu: "1"
+      memory: 1Gi
+
+  # Прикладной пользователь и база. Пароль и строка подключения появятся в
+  # секрете, который создаст оператор.
+  users:
+    lab:
+      - createdb
+  databases:
+    lab: lab
+
+  patroni:
+    # Синхронная репликация: подтверждённая запись есть минимум на двух узлах,
+    # поэтому failover не теряет подтверждённые транзакции. strict выключен,
+    # иначе при потере двух реплик запись встанет совсем.
+    synchronous_mode: true
+    synchronous_mode_strict: false
+
+  # По одному поду в каждой зоне и на каждом узле. Селектор по cluster-name
+  # обязателен: application: spilo стоит у всех кластеров Zalando в namespace.
+  topologySpreadConstraints:
+    - maxSkew: 1
+      topologyKey: topology.kubernetes.io/zone
+      whenUnsatisfiable: DoNotSchedule
+      labelSelector:
+        matchLabels:
+          application: spilo
+          cluster-name: postgres-zalando
+    - maxSkew: 1
+      topologyKey: kubernetes.io/hostname
+      whenUnsatisfiable: DoNotSchedule
+      labelSelector:
+        matchLabels:
+          application: spilo
+          cluster-name: postgres-zalando
