@@ -42,3 +42,8 @@ terraform.rc
 # Optional: ignore plan files saved before destroying Terraform configuration
 # Uncomment the line below if you want to ignore planout files.
 # planout
+
+# Отчёты и байткод e2e-прогона: в отчётах адреса подов и узлов стенда.
+e2e/artifacts/
+__pycache__/
+*.pyc

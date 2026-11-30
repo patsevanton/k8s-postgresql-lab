@@ -1,0 +1,98 @@
+"""Настройки прогона: всё, что читается из окружения один раз."""
+
+from __future__ import annotations
+
+import os
+from dataclasses import dataclass, field
+from pathlib import Path
+
+REPO_ROOT = Path(__file__).resolve().parents[2]
+ARTIFACTS_DIR = REPO_ROOT / "e2e" / "artifacts"
+
+VARIANTS = (
+    "postgres-ha",
+    "postgres-cnpg",
+    "postgres-zalando",
+    "postgres-percona",
+)
+
+
+def _env_int(name: str, default: int) -> int:
+    raw = os.environ.get(name)
+    if raw is None or raw == "":
+        return default
+    return int(raw)
+
+
+def _env_float(name: str, default: float) -> float:
+    raw = os.environ.get(name)
+    if raw is None or raw == "":
+        return default
+    return float(raw)
+
+
+def _env_bool(name: str, default: bool) -> bool:
+    raw = os.environ.get(name)
+    if raw is None:
+        return default
+    return raw.strip().lower() in {"1", "true", "yes", "on"}
+
+
+@dataclass(frozen=True)
+class Config:
+    """Параметры одного прогона.
+
+    Значения по умолчанию рассчитаны на стенд из трёх узлов и 16 ГБ: одна
+    нагрузочная нить даёт около 20–50 подтверждённых коммитов в секунду,
+    чего хватает, чтобы поймать окно асинхронной репликации.
+    """
+
+    namespace: str = "postgresql-lab"
+    variants: tuple[str, ...] = VARIANTS
+    threads: int = 4
+    payload_bytes: int = 1024
+    warmup_seconds: float = 15.0
+    write_seconds: float = 180.0
+    failover_timeout: float = 180.0
+    recovery_timeout: float = 300.0
+    ready_timeout: float = 600.0
+    report_dir: Path = field(default_factory=lambda: ARTIFACTS_DIR)
+    run_id: str = ""
+    destructive: bool = False
+    real_drain: bool = False
+    auto_install: bool = False
+    cluster_name: str = "postgres-lab-e2e"
+    kubeconfig: str | None = None
+    yc_profile: str | None = None
+
+    @classmethod
+    def from_env(cls) -> "Config":
+        raw_variants = os.environ.get("E2E_VARIANTS", "")
+        variants = tuple(v.strip() for v in raw_variants.split(",") if v.strip())
+        if not variants:
+            variants = VARIANTS
+        unknown = sorted(set(variants) - set(VARIANTS))
+        if unknown:
+            raise ValueError(f"неизвестные варианты: {', '.join(unknown)}")
+        return cls(
+            namespace=os.environ.get("E2E_NAMESPACE", cls.namespace),
+            variants=variants,
+            threads=_env_int("E2E_THREADS", cls.threads),
+            payload_bytes=_env_int("E2E_PAYLOAD_BYTES", cls.payload_bytes),
+            warmup_seconds=_env_float("E2E_WARMUP_SECONDS", cls.warmup_seconds),
+            write_seconds=_env_float("E2E_WRITE_SECONDS", cls.write_seconds),
+            failover_timeout=_env_float("E2E_FAILOVER_TIMEOUT", cls.failover_timeout),
+            recovery_timeout=_env_float("E2E_RECOVERY_TIMEOUT", cls.recovery_timeout),
+            ready_timeout=_env_float("E2E_READY_TIMEOUT", cls.ready_timeout),
+            report_dir=Path(os.environ.get("E2E_REPORT_DIR", ARTIFACTS_DIR)),
+            run_id=os.environ.get("E2E_RUN_ID", ""),
+            destructive=_env_bool("E2E_DESTRUCTIVE", False),
+            real_drain=_env_bool("E2E_REAL_DRAIN", False),
+            auto_install=_env_bool("E2E_AUTO_INSTALL", False),
+            cluster_name=os.environ.get("E2E_CLUSTER_NAME", cls.cluster_name),
+            kubeconfig=os.environ.get("KUBECONFIG"),
+            yc_profile=os.environ.get("YC_PROFILE"),
+        )
+
+    def with_variants(self, variants: tuple[str, ...]) -> "Config":
+        return type(self)(**{**self.__dict__, "variants": variants})
