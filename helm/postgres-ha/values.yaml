@@ -75,7 +75,11 @@ pgbouncer:
 # поэтому без CiliumNetworkPolicy агент не получит Lease.
 networkPolicy:
   # Клиенты из pod-сети стенда: приложения и psql из соседних подов.
+  # ipBlock по pod CIDR на Cilium в Managed Kubernetes не матчит источник:
+  # под из 10.112.0.0/16 получает timeout. Поэтому клиентов пускаем
+  # podSelector-ом по namespace, а ipBlock оставляем для внешних адресов.
   allowedClients:
+    - podSelector: {}
     - ipBlock:
         cidr: 10.112.0.0/16
   cilium:
