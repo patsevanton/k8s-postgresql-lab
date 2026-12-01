@@ -12,7 +12,7 @@
 
 | Вариант | Способ | Режим | Поды с данными | Всего подов | PostgreSQL в стенде |
 |---|---|---|---|---|---|
-| `postgres-ha` | Helm, community-чарт Bugs5382/helm-postgres-ha 1.0.3 | управляемый кластер, автоfailover по Lease | 3 | 5 (3 PostgreSQL + 2 pgBouncer) | 18.7 (чарт по умолчанию 18.6) |
+| `postgres-ha` | Helm-чарт Bugs5382/helm-postgres-ha 1.0.3 | управляемый кластер, автоfailover по Lease | 3 | 5 (3 PostgreSQL + 2 pgBouncer) | 18.7 (чарт по умолчанию 18.6) |
 | `postgres-cnpg` | Оператор CloudNativePG 1.30.2 | управляемый кластер, автоfailover | 3 (primary + 2 реплики) | 3 | 18.7 |
 | `postgres-zalando` | Оператор Zalando 2.0.3, Spilo + Patroni | управляемый кластер, автоfailover | 3 | 3 | 18.3 (Spilo 18:4.1-p2) |
 | `postgres-percona` | Оператор Percona 3.1.0, PGO-форк + Patroni | управляемый кластер, автоfailover, pgBouncer | 3 | 6 (3 PostgreSQL + 3 pgBouncer) | 18.7.1 |
