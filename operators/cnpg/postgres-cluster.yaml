@@ -7,7 +7,7 @@
 #   kubectl apply -f operators/cnpg/postgres-cluster.yaml
 #
 # instances: 3 — primary и две реплики, переключение делает сам оператор через
-# Kubernetes API. Образ 18.7-system-trixie — тот же минор, что у Helm-вариантов.
+# Kubernetes API. Образ 18.7-system-trixie — тот же минор, что у postgres-ha.
 # pgBouncer и pgBackRest в этом CR не включены: сначала сравниваем базовый
 # кластер, остальное — отдельные сценарии.
 
