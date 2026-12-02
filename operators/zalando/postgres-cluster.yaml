@@ -46,6 +46,34 @@ spec:
   databases:
     lab: lab
 
+  # Встроенный пулер оператора: pgbouncer в трёх репликах, сервис
+  # postgres-zalando-pooler:5432. Оператор сам создаёт роль pooler и схему
+  # pooler с функцией user_lookup в базе lab; приложение ходит пользователем
+  # lab. Клиентские соединения к пулеру только по TLS (client_tls_sslmode =
+  # require в образе), поэтому нужен sslmode=require.
+  #
+  # session, а не transaction (дефолт оператора): у Percona пулер работает в
+  # session, и для сравнения одинаковых сценариев все четыре варианта
+  # используют session. Transaction ломает состояние сессии и подготовленные
+  # выражения — это отдельный прогон.
+  #
+  # PDB для пулера оператор не создаёт: enable_pod_disruption_budget касается
+  # только подов Spilo. Ресурсы заданы явно: дефолт чарта — 500m/100Mi на
+  # реплику, пулеру столько не нужно.
+  enableConnectionPooler: true
+  connectionPooler:
+    numberOfInstances: 3
+    mode: session
+    schema: pooler
+    user: pooler
+    resources:
+      requests:
+        cpu: 50m
+        memory: 64Mi
+      limits:
+        cpu: 200m
+        memory: 128Mi
+
   patroni:
     # Синхронная репликация: подтверждённая запись есть минимум на двух узлах,
     # поэтому failover не теряет подтверждённые транзакции. strict выключен,

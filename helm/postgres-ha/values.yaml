@@ -67,9 +67,19 @@ databases:
     owner: lab
     extensions: []
 
+# Три реплики: preferred anti-affinity по хосту раскладывает их по одному на
+# узел, при трёх узлах стенда — по одной на зону.
+# session, а не transaction (дефолт чарта): у Percona пулер работает в
+# session, и для сравнения одинаковых сценариев все четыре варианта
+# используют session. Transaction ломает состояние сессии и подготовленные
+# выражения — это отдельный прогон.
+# defaultPoolSize 20 × 3 реплики ≈ 60 серверных соединений при
+# max_connections = 100.
 pgbouncer:
   enabled: true
-  replicas: 2
+  replicas: 3
+  poolMode: session
+  defaultPoolSize: 20
 
 # Стенд на Cilium: обычный NetworkPolicy не матчит API server по CIDR,
 # поэтому без CiliumNetworkPolicy агент не получит Lease.
