@@ -15,7 +15,7 @@
 # вытесняет под пулера без проверки бюджета; три реплики в разных зонах
 # оставляют две живых.
 
-apiVersion: pooler.cnpg.io/v1
+apiVersion: postgresql.cnpg.io/v1
 kind: Pooler
 metadata:
   name: postgres-cnpg-pooler

@@ -1,4 +1,4 @@
-"""Percona Operator for PostgreSQL 3.1.0: PGO-форк, Patroni, pgBouncer."""
+"""Percona Operator for PostgreSQL 3.1.1: PGO-форк, Patroni, pgBouncer."""
 
 from __future__ import annotations
 
@@ -10,7 +10,7 @@ from variants.base import Variant
 class Percona(Variant):
     name = "postgres-percona"
     family = "operator"
-    chart = "pg-operator 3.1.0"
+    chart = "pg-operator 3.1.1"
     image = "docker.io/percona/percona-distribution-postgresql:18.7.1-2"
     mode = "managed cluster, Patroni + pgBouncer"
     user = "lab"
@@ -52,7 +52,7 @@ class Percona(Variant):
         self.helm_upgrade(
             "pg-operator",
             "percona/pg-operator",
-            version="3.1.0",
+            version="3.1.1",
             namespace="percona",
             create_namespace=True,
             values=("helm/postgres-percona/values.yaml",),
