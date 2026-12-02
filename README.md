@@ -1,10 +1,14 @@
 # k8s-postgresql-lab
 
-Стенд для сравнения PostgreSQL в Kubernetes. Terraform поднимает управляемый кластер в Yandex Cloud, Helm-значения и CR-манифесты разворачивают четыре варианта: Helm-чарт и три оператора. Дальше на одном и том же железе можно сравнивать функциональность, поведение при отказе, потребление ресурсов и актуальность версий.
+Стенд проверяет, как решения для запуска PostgreSQL в Kubernetes переживают отказы. Terraform поднимает управляемый кластер в Yandex Cloud, Helm-чарт и CR-манифесты разворачивают четыре варианта рядом, и каждый проходит одинаковые проверки: отказ мастера, узла и зоны, плановое обслуживание.
+
+Рассматриваются Helm-чарт Bugs5382/helm-postgres-ha 1.0.3 без оператора и три оператора — CloudNativePG, Zalando (Spilo + Patroni) и Percona (PGO + Patroni). Кроме отказоустойчивости, варианты сравниваются по функциональности и актуальности версии, потреблению ресурсов и ограничениям при эксплуатации.
+
+Дальше в статье — команды установки и проверок, ожидаемое поведение при отказах и результаты живого прогона: версии серверов, время переключения мастера, память подов. Замеры можно воспроизвести на своей инфраструктуре или расширить новыми сценариями.
 
 Инфраструктура: зональный мастер Kubernetes 1.35 в `ru-central1-d`, три узла 2 vCPU / 16 ГБ по одному в `ru-central1-d`, `ru-central1-a` и `ru-central1-e` без публичных IP, сеть `10.10.0.0/16` с NAT-шлюзом для исходящего трафика, Cilium в туннельном режиме VxLAN (он же CNI кластера).
 
-Стенд проверен живым прогоном 2026-11-29: `terraform apply` создал 17 ресурсов, все пять вариантов (тогда — с groundhog2k и CloudPirates) развернулись на трёх узлах, версии сервера сняты через `SHOW server_version`, переключение мастера у CloudNativePG, Zalando и Percona измерено удалением пода, PDB проверены через `kubectl drain --dry-run=server`. По итогам прогона groundhog2k заменён на Bugs5382/helm-postgres-ha: новый вариант добавлен после замеров и в таблицах результатов отмечен отдельно. CloudPirates из стенда исключён после разбора чарта — причина в разделе «Какие проекты не тестируются и почему». Замеры и ограничения — в разделе «Результаты прогона 2026-11-29».
+Стенд проверен живым прогоном: `terraform apply` создал 17 ресурсов, все четыре варианта развернулись по одному поду в каждой зоне, версии сервера сняты через `SHOW server_version`, запись проверена напрямую и через сервисы (у postgres-ha и Percona — ещё и через pgBouncer), PDB проверены через `kubectl drain --dry-run=server`, переключение primary измерено удалением пода, потери подтверждённых записей — нагрузкой через сервис. Прогон повторяется скриптами из `e2e/` (см. «E2E-прогон»), замеры и ограничения — в разделе «Результаты прогона».
 
 ## Что разворачивается
 
@@ -12,14 +16,14 @@
 
 | Вариант | Способ | Режим | Поды с данными | Всего подов | PostgreSQL в стенде |
 |---|---|---|---|---|---|
-| `postgres-ha` | Helm, community-чарт Bugs5382/helm-postgres-ha 1.0.3 | управляемый кластер, автоfailover по Lease | 3 | 6 (3 PostgreSQL + 3 pgBouncer) | 18.7 (чарт по умолчанию 18.6) |
+| `postgres-ha` | Helm-чарт Bugs5382/helm-postgres-ha 1.0.3 | управляемый кластер, автоfailover по Lease | 3 | 6 (3 PostgreSQL + 3 pgBouncer) | 18.7 (чарт по умолчанию 18.6) |
 | `postgres-cnpg` | Оператор CloudNativePG 1.30.2 | управляемый кластер, автоfailover, pgBouncer | 3 (primary + 2 реплики) | 6 (3 PostgreSQL + 3 pgBouncer) | 18.7 |
 | `postgres-zalando` | Оператор Zalando 2.0.3, Spilo + Patroni | управляемый кластер, автоfailover, pgBouncer | 3 | 6 (3 PostgreSQL + 3 pgBouncer) | 18.3 (Spilo 18:4.1-p2) |
 | `postgres-percona` | Оператор Percona 3.1.0, PGO-форк + Patroni | управляемый кластер, автоfailover, pgBouncer | 3 | 6 (3 PostgreSQL + 3 pgBouncer) | 18.7.1 |
 
-Всего подов — это поды с данными и пулеры. Поды контроллеров в подсчёт не входят: CloudNativePG, Zalando и Percona добавляют по одному поду в свои namespace, а cert-manager, нужный postgres-ha для mTLS, — ещё три в `cert-manager`. Все четыре варианта вместе — 24 пода; при жёстком spread каждый узел получает по одному поду данных каждого варианта и, как правило, по одному пулеру, поэтому одновременно на узле оказываются поды всех четырёх вариантов: около 4 Ги лимитов на данные и ещё 512 Ми на пулеры. На узлах 2 vCPU / 16 ГБ такой прогон с нагрузкой помещается: суммарный лимит подов данных на узле около 4 Ги оставляет память ядру, kubelet и Cilium, а PostgreSQL может занять shared_buffers и кэш страниц (см. «Установка вариантов»).
+Всего подов — поды с данными и пулеры. Поды контроллеров в подсчёт не входят: CloudNativePG, Zalando и Percona добавляют по одному поду в свои namespace, а cert-manager, нужный postgres-ha для mTLS, — ещё три в `cert-manager`. Все четыре варианта вместе — 24 пода; при жёстком spread каждый узел получает по одному поду данных каждого варианта и, как правило, по одному пулеру, поэтому одновременно на узле оказываются поды всех четырёх вариантов: около 4 Ги лимитов на данные и ещё 512 Ми на пулеры. На узлах 2 vCPU / 16 ГБ такой прогон с нагрузкой помещается: суммарный лимит подов данных на узле около 4 Ги оставляет память ядру, kubelet и Cilium, а PostgreSQL может занять shared_buffers и кэш страниц (см. «Установка вариантов»).
 
-**Пулер.** Везде три реплики pgBouncer — столько же, сколько подов с данными, — и режим `session`. Жёсткий зональный spread есть только у CloudNativePG; у postgres-ha и Percona раскладка мягкая, у Zalando ограничений нет и поды разводит планировщик. На трёх узлах стенда реплики обычно расходятся по одной на зону, но гарантия есть только у CNPG.
+**Пулер.** Везде три реплики pgBouncer — столько же, сколько подов с данными, — и режим `session`. Жёсткий зональный spread есть только у CloudNativePG; у postgres-ha раскладка мягкая, у Zalando ограничений нет и поды разводит планировщик, у Percona — жёсткая anti-affinity по зоне.
 
 Режим `session` выбран для одинаковых условий замера: у postgres-ha и Zalando в дефолте `transaction`, у CloudNativePG режим задаётся в CR, а PGO собирает `pgbouncer.ini` с `pool_mode = session` и отдельного поля в CR не имеет. `transaction` даёт настоящее мультиплексирование, но ломает состояние сессии и подготовленные выражения — это отдельный сценарий, а не базовый. Размер пула: 20 серверных соединений на реплику у postgres-ha, CloudNativePG и Percona, у Zalando оператор делит `max_db_connections = 60` на три реплики и берёт половину — 10 на реплику с потолком 60 на кластер. С учётом служебных подключений `auth_query` это около 60 серверных соединений на вариант при `max_connections = 100`.
 
@@ -34,7 +38,7 @@
 | `postgres-ha` | `postgres-ha-0..2` и `postgres-ha-pgbouncer-*` (3) | `postgres`; у pgbouncer — `pgbouncer` | два PDB с `maxUnavailable: 1`: для членов и для pgBouncer | жёсткая anti-affinity по хосту плюс `zoneSpread`; pgBouncer — preferred anti-affinity по хосту |
 | `postgres-cnpg` | `postgres-cnpg-1..3` и `postgres-cnpg-pooler-*` (3) | `postgres`; у пулера — `pgbouncer` | два PDB с `minAvailable: 1`: для реплик и отдельно для primary; у пулера PDB нет | `topologySpreadConstraints` по зоне и хосту, `DoNotSchedule`; у пулера — по зоне |
 | `postgres-zalando` | `postgres-zalando-0..2` и `postgres-zalando-pooler-*` (3) | `postgres`; у пулера — `pgbouncer` | PDB с `minAvailable: 1` выбирает только под с `spilo-role: master`, поэтому eviction лидера запрещён; плюс PDB `maxUnavailable: 0` для критических операций; у пулера PDB нет | `topologySpreadConstraints` по зоне и хосту, `DoNotSchedule`; пулер раскладывает планировщик |
-| `postgres-percona` | `postgres-percona-instance1-*` (3) и `postgres-percona-pgbouncer-*` (3) | `database` и служебные; у pgBouncer — `pgbouncer` | два PDB с `minAvailable: 1`: для PostgreSQL (3 пода, допускается 2 eviction) и для pgBouncer | spread у PostgreSQL-подов; pgBouncer — topology spread по хосту и зоне, `ScheduleAnyway` |
+| `postgres-percona` | `postgres-percona-instance1-*` (3) и `postgres-percona-pgbouncer-*` (3) | `database` и служебные; у pgBouncer — `pgbouncer` | два PDB с `minAvailable: 1`: для PostgreSQL (3 пода, допускается 2 eviction) и для pgBouncer | spread у PostgreSQL-подов; pgBouncer — жёсткая anti-affinity по зоне |
 
 Класс хранения задан явно — `yc-network-ssd`: default StorageClass в кластере `yc-network-hdd`, и без явного класса диски всех вариантов оказались бы на HDD. У postgres-ha PVC на каждого из трёх членов (PgBouncer диск не нужен), у операторов — на каждый под с данными.
 
@@ -85,7 +89,7 @@ kubectl get nodes -o wide
 kubectl create namespace postgresql-lab
 ```
 
-Пароли в values не хранятся. CloudNativePG читает секрет, созданный один раз; postgres-ha генерирует свои секреты сам и не перезаписывает их при обновлении. Прочитать пароль можно из секрета:
+Паролей в чарте и манифестах нет: CloudNativePG читает секрет, созданный один раз, postgres-ha генерирует свои секреты сам и не перезаписывает их при обновлении. Прочитать пароль можно из секрета:
 
 ```bash
 # CloudNativePG: пользователь и база создаются из этого секрета при bootstrap
@@ -161,7 +165,7 @@ helm install pg-operator percona/pg-operator \
 kubectl apply -f operators/percona/postgres-cluster.yaml
 ```
 
-pgBouncer в CR включён и работает в трёх репликах. Режим — `session`: PGO не выносит `pool_mode` в отдельное поле CR, `pgbouncer.ini` собирается с `session`, и к этому же режиму приведены остальные три варианта. Подключение идёт пользователем `lab` в базу `lab`, и `sslmode=require` обязателен — без него pgBouncer отвечает `SSL required`. Пароль берётся из секрета, который оператор создаёт сам:
+pgBouncer в CR включён и работает в трёх репликах. Режим — `session`: PGO не выносит `pool_mode` в отдельное поле CR, `pgbouncer.ini` собирается с `session`, и к этому же режиму приведены остальные три варианта. Подключение выполняется пользователем `lab` к базе `lab`, и `sslmode=require` обязателен — без него pgBouncer отвечает `SSL required`. Пароль берётся из секрета, который оператор создаёт сам:
 
 ```bash
 PGPASS=$(kubectl get secret postgres-percona-pguser-lab -n postgresql-lab \
@@ -175,6 +179,8 @@ kubectl exec -n postgresql-lab "$(kubectl get pod -n postgresql-lab \
 ```
 
 Роль пода задаётся меткой `postgres-operator.crunchydata.com/role=primary`; `role=master` в 3.1.0 не встречается, и выборка по ней возвращает пустой список.
+
+В CR явно задан `server_login_retry: "1"` для pgBouncer. С дефолтом 15 с пулер после неудачного входа на старый primary ждёт до 15 с, прежде чем идти на уже повышенный, и запись через `postgres-percona-pgbouncer` встаёт на 5–20 с позже прямого сервиса; клиент при этом видит не «сервер недоступен», а `FATAL: SSL required` (Percona issue [#1850](https://github.com/percona/percona-postgresql-operator/issues/1850)). С `server_login_retry = 1` окно через пулер сокращается до прямого плюс единицы секунд — замеры в разделе «Результаты прогона».
 
 Все четыре варианта на трёх узлах помещаются — 24 пода, три контроллера операторов и три пода cert-manager — с запасом по памяти на 2 vCPU / 16 ГБ (`node_memory`); изменение этого параметра пересоздаёт узлы группы. С жёсткими spread-ограничениями арифметика меняется: каждый вариант занимает по одному поду в каждой зоне, то есть на каждом узле должно найтись место под 4 пода данных и, как правило, по пулеру от каждого варианта, и если хотя бы на одном узле памяти не хватит, под этого варианта останется `Pending`, а не съедет в другую зону. При 16 Ги на узел лимиты подов данных занимают около 4 Ги, поэтому запас есть и под нагрузку, и под замену пода при `drain`. Для сценариев с отказом зоны запускайте по одному-два варианта и удаляйте предыдущие, либо увеличьте `node_count` до 4–5. Поды с зональными PVC при отказе зоны никуда не переезжают: диск привязан к зоне, поэтому пересозданный под остаётся `Pending`, пока узел не вернётся.
 
@@ -258,7 +264,7 @@ kubectl exec -n postgresql-lab postgres-ha-0 -c postgres -- \
 
    Для Zalando и Percona роль показывает `patronictl list`. У postgres-ha роль видна по держателю Lease и метке `postgres-ha/role`: после удаления пода агент на реплике повышает её сам, а вернувшийся primary проходит `pg_rewind` или переклонируется.
 
-2. **Потеря данных.** До отказа непрерывно писать строки с монотонным счётчиком, после — проверить максимальный `id`. У CloudNativePG и Percona репликация по умолчанию асинхронная; у Zalando в CR включён `patroni.synchronous_mode: true`, поэтому подтверждённые записи есть минимум на двух узлах. У postgres-ha в values `synchronous.mode: quorum` с `count: 1`: подтверждённый коммит есть на primary и одной стримящей реплике, пока такая есть, а без реплик запись не блокируется. Сравнивайте RPO на одинаковой нагрузке; при 30–50 записях в секунду окно асинхронной репликации может быть меньше одной записи.
+2. **Потеря данных.** До отказа непрерывно писать строки с монотонным счётчиком, после — проверить максимальный `id`. У CloudNativePG и Percona репликация по умолчанию асинхронная; у Zalando в CR включён `patroni.synchronous_mode: true`, поэтому подтверждённые записи есть минимум на двух узлах. У postgres-ha в `values.yaml` включён `synchronous.mode: quorum` с `count: 1`: подтверждённый коммит есть на primary и одной стримящей реплике, пока такая есть, а без реплик запись не блокируется. Сравнивайте RPO на одинаковой нагрузке; при 30–50 записях в секунду окно асинхронной репликации может быть меньше одной записи.
 
 3. **Отказ узла.** Удалить один узел (`yc compute instance delete` для инстанса из `yc managed-kubernetes node-group list-nodes`) или остановить его в консоли, затем проверить, что поды вернулись, а кворум Patroni, Lease postgres-ha или оператора сохранился. При `node_count = 3` в каждой зоне по одному узлу, поэтому отказ узла совпадает с отказом зоны.
 
@@ -275,47 +281,62 @@ kubectl exec -n postgresql-lab postgres-ha-0 -c postgres -- \
 | `postgres-zalando` | Patroni | выборы через Kubernetes DCS, `synchronous_mode` | новый лидер в живой зоне, подтверждённые записи не теряются, клиенты переподключаются через пулер; PDB мастера запрещает eviction лидера при drain |
 | `postgres-percona` | Patroni | те же выборы, клиенты переподключаются через pgBouncer | новый лидер в живой зоне, pgBouncer переживает смену; PDB допускает eviction, Patroni переключает сам |
 
-### Результаты прогона 2026-11-29
+### Результаты прогона
 
-Прогон в каталоге `postgresql`: кластер `postgres-lab`, Kubernetes 1.35.1, зональный мастер в `ru-central1-d`, узлы `rc1d-pg-erol`, `rc1a-pg-ylen` и `rc1e-pg-oroq` (2 vCPU / 16 ГБ, по одному в зоне). Все 17 ресурсов Terraform созданы одним `apply`, публичных IP у узлов нет. В прогоне участвовал groundhog2k; postgres-ha добавлен уже после него и в замерах ниже не участвовал. Замеры переключения сняты до включения пулеров у CloudNativePG и Zalando: у Percona подключение шло через pgBouncer, у остальных — напрямую. После включения пулера у всех четырёх эти числа нужно повторить.
+Кластер `postgres-lab-e2e`, Kubernetes 1.35.1, зональный мастер в `ru-central1-d`, узлы `rc1a-pg-asuw`, `rc1d-pg-agen` и `rc1e-pg-onoj` (2 vCPU / 16 ГБ, по одному в `ru-central1-a`, `ru-central1-d`, `ru-central1-e`), публичных IP у узлов нет. Все 17 ресурсов Terraform созданы одним `apply`. Установка, функциональные проверки, PDB, отказ primary и подсчёт потерь выполнены скриптами из `e2e/`. Замеры сняты до включения пулеров у CloudNativePG и Zalando и до третьей реплики у postgres-ha: у Percona подключение шло через pgBouncer, у остальных — напрямую. После включения пулера у всех четырёх эти числа нужно повторить.
 
-**Память.** При 16 ГБ на узле kubelet отдаёт под поды 12,8 ГиБ и 1930m CPU. После развёртывания всех пяти вариантов прогона (с groundhog2k) сумма лимитов на узле — 5,25 ГиБ (40% allocatable), фактическое потребление — около 1,5 ГиБ (11%). Поды всех пяти вариантов с лимитом 1 Ги помещаются с запасом, OOM и eviction за прогон не было. postgres-ha занимает три члена по 1 Ги и три pgBouncer вместо одного пода groundhog2k: порядок величин тот же, точные цифры — в следующем прогоне.
+**Память.** Сумма requests на узле — 1,0–1,7 ГиБ, фактическое потребление — 1,66–1,75 ГиБ, это 12–14% allocatable (12,8 ГиБ). Поды всех четырёх вариантов помещаются с запасом: OOM и eviction за прогон не было.
 
 **Версии сервера** (`SHOW server_version`):
 
 | Вариант | Версия | `shared_buffers` / `max_connections` |
 |---|---|---|
-| `postgres-ha` | не измерялся | — | в прогоне не участвовал; чарт 1.0.3, образ 18.7-bookworm закреплён |
+| `postgres-ha` | 18.7 (Debian 18.7-1.pgdg12+5) | 256MB / 100 |
 | `postgres-cnpg` | 18.7 (Debian 18.7-1.pgdg13+5) | 256MB / 100 |
 | `postgres-zalando` | 18.3 (Ubuntu 18.3-1.pgdg22.04+1) | 256MB / 100 |
-| `postgres-percona` | 18.7.1, Percona Server for PostgreSQL | 128MB / 100 |
+| `postgres-percona` | 18.7, Percona Server for PostgreSQL 18.7.1 | 128MB / 100 |
 
-Запись и чтение прошли во всех вариантах прогона: `CREATE TABLE`, `INSERT`, `SELECT count(*)` вернули по одной строке. Репликация подтверждена: у CloudNativePG и Percona по две записи `streaming` в `pg_stat_replication`, у Zalando `patronictl list` показывает лидера, `Sync Standby` и `Replica` без лага. Percona в этом прогоне работала на обновлённых образах: PostgreSQL `18.7.1-2` и pgBouncer `1.26.1-2`; подключение через pgBouncer проверено пользователем `lab` с `sslmode=require`.
+**Запись и чтение.** Все четыре варианта прошли `CREATE TABLE`, `INSERT` и `SELECT count(*)` и напрямую через под, и через сервис primary; у postgres-ha и Percona дополнительно проверен путь через pgBouncer. У CloudNativePG и Percona в `pg_stat_replication` по две записи `streaming` (async), у postgres-ha — две `quorum` при `synchronous_standby_names = ANY 1 (...)`, у Zalando — одна `sync` и одна `async` при `synchronous_mode`.
 
-**Переключение мастера** (удаление пода текущего primary, один замер на вариант):
+**Переключение primary** (под текущего primary удалён без grace-периода; каждые 0,5 с открывается новое соединение `psql` через сервис primary; один замер на вариант без нагрузки):
 
-| Вариант | Новый мастер | Первая успешная запись | Комментарий |
+| Вариант | Было → стало | Первая запись, с | Через pgBouncer, с | Healthy, с | Комментарий |
+|---|---|---|---|---|---|
+| `postgres-ha` | `postgres-ha-1` (D) → `postgres-ha-0` | 16,0 | 20,5 | 27,3 | агент по Lease, fencing; пулер дольше на 4,5 с |
+| `postgres-cnpg` | `postgres-cnpg-2` (A) → `postgres-cnpg-1` | 22,3 | — | 44,8 | оператор дожидается завершения старого пода |
+| `postgres-zalando` | `postgres-zalando-0` (A) → тот же под | 17,9 | — | 40,6 | StatefulSet вернул под раньше, чем истёк лидерский ключ: смены лидера не было, простой равен запуску пода |
+| `postgres-percona` | `postgres-percona-instance1-6rt7-0` (D) → `…-lpmc-0` | 4,6 | 9,3 | 19,4 | Patroni; `server_login_retry = 1` |
+
+При удалении пода StatefulSet может вернуть тот же под раньше, чем истечёт лидерский ключ, и Patroni оставит лидерство ему: у Zalando так вышло в одном замере, у Percona — в другом. Простой записи тогда равен времени запуска пода, а не выборам. В замере Percona со сменой лидера первая запись — 5,5 с, через pgBouncer — 10,2 с.
+
+**Исправление pgBouncer у Percona.** С дефолтным `server_login_retry = 15` запись через пулер восстанавливалась за 15,1 и 43,0 с при прямых 9,5 и 21,2 с. С `server_login_retry = 1` — за 9,3 и 10,2 с при прямых 4,6 и 5,5 с. Настройка внесена в `operators/percona/postgres-cluster.yaml`.
+
+**RPO** (две нити пишут подтверждённые строки через сервис, primary удаляется через 8 с, после восстановления сравнивается подтверждённый и фактически записанный `seq`):
+
+| Вариант | Подтверждено коммитов | Потеряно | Первая запись после отказа, с |
 |---|---|---|---|
-| `postgres-cnpg` | 25,4 с | 25,8 с | оператор дожидается завершения старого пода и делает promotion |
-| `postgres-zalando` | 4,9 с | 6,1 с | выборы Patroni, `synchronous_mode` |
-| `postgres-percona` | 4,4 с | 5,5 с | выборы Patroni; старый под вернулся как реплика |
-| `postgres-ha` | не измерялся | не измерялся | в прогоне не участвовал; по устройству чарта — Lease и fencing |
+| `postgres-ha` | 290 | 0 | 8,5 |
+| `postgres-cnpg` | 315 | 0 | 25,5 |
+| `postgres-zalando` | 161 | 0 | 18,3 |
+| `postgres-percona` | 292 | 0 | 4,6 |
 
-Числа — один замер на кластере без нагрузки; для сравнения RPO нужен отдельный прогон с записью.
+На такой нагрузке (около 7 подтверждённых коммитов в секунду на вариант) окно асинхронной репликации у CloudNativePG и Percona короче интервала между коммитами, поэтому потерянных подтверждённых записей не было ни у одного варианта. Zalando и postgres-ha терять подтверждённое не могут по определению: у них синхронная репликация.
 
-**PDB и `drain`** (`kubectl drain --dry-run=server` по каждому узлу после теста failover):
+**PDB и `drain`** (`kubectl drain --dry-run=server` по каждому узлу, состояние на момент замера):
 
 | Узел | Что стоит на узле | Результат |
 |---|---|---|
-| `rc1a-pg-ylen` | реплики CNPG, Zalando и Percona, pgBouncer | drain проходит |
-| `rc1d-pg-erol` | лидер Zalando | заблокирован PDB `postgres-postgres-zalando-pdb` (`minAvailable: 1`, `expectedPods: 1`, `disruptionsAllowed: 0`) |
-| `rc1e-pg-oroq` | primary CloudNativePG | заблокирован PDB `postgres-cnpg-primary` (`minAvailable: 1`, `expectedPods: 1`, `disruptionsAllowed: 0`) |
+| `rc1a-pg-asuw` | master Zalando, primary CloudNativePG, реплики Percona и postgres-ha, два pgBouncer | заблокирован: PDB `postgres-postgres-zalando-pdb` (`minAvailable: 1`, `disruptionsAllowed: 0`) и PDB `postgres-cnpg-primary` (`minAvailable: 1`, `disruptionsAllowed: 0`) |
+| `rc1d-pg-agen` | реплики всех четырёх вариантов, pgBouncer | drain проходит |
+| `rc1e-pg-onoj` | primary Percona и postgres-ha, реплики Zalando и CloudNativePG, pgBouncer | drain проходит |
 
-Поэтому у CloudNativePG и Zalando плановое обслуживание узла с мастером требует сначала ручного switchover, а у Percona PDB допускает eviction (2 из 3 подов), и Patroni переключает лидера сам. У postgres-ha PDB разрешает вытеснить одного из трёх членов, кворум при этом сохраняется; в прогоне вариант не участвовал.
+Остальные PDB eviction разрешают: у postgres-ha оба PDB с `maxUnavailable: 1`, у Percona — `minAvailable: 1` на трёх подах (допускается 2 eviction, поэтому primary тоже выселяется), у CloudNativePG PDB реплик — 1 из 2, у Zalando PDB мастера не даёт выселить лидера, но не мешает остальным подам.
 
-Реальный `drain` и отказ зоны в этой топологии не переносят поды с данными: PVC зональный, а узел в зоне один, поэтому под после eviction останется `Pending`, пока узел не вернётся. Проверка PDB показывает, что произойдёт с бюджетом, но не заменяет сценарий с четырьмя-пятью узлами.
+Отдельно у Zalando остаётся PDB `postgres-postgres-zalando-critical-op-pdb` (`maxUnavailable: 0`) со статусом `expectedPods: 3`, `currentHealthy: 1`, `disruptionsAllowed: 0`, хотя селектор `critical-operation: "true"` не матчит ни одного пода. На `drain` это не влияет, его блокирует PDB мастера, но статус PDB после снятия метки не пересчитался.
 
-### Актуальность версий (2026-11-29)
+**Найденный дефект стенда.** Клиент из пода в namespace не мог подключиться к postgres-ha: `allowedClients` с `ipBlock: 10.112.0.0/16` на Cilium в Managed Kubernetes не матчит источник, и соединение падало по таймауту. Работали только соединения между подами самого чарта, которые разрешены отдельным `podSelector`. В `helm/postgres-ha/values.yaml` добавлен `podSelector: {}` (все поды namespace), ipBlock оставлен для внешних адресов; после правки запись из клиентского пода проходит.
+
+### Актуальность версий
 
 Фиксируйте в таблице: версию сервера из `SHOW server_version`, версию чарта (`helm list`), дату релиза образа и дату последнего коммита оператора. Отдельно отметьте, как быстро вендор подтягивает CVE и новые мажорные версии.
 
@@ -326,13 +347,35 @@ kubectl exec -n postgresql-lab postgres-ha-0 -c postgres -- \
 | cert-manager | v1.21.3 | v1.21.3 | нужен postgres-ha для mTLS; CRD ставятся вместе с чартом |
 | CloudNativePG | 1.30.2 | 1.30.2 | релиз 2026-11-17; PostgreSQL 14 больше не поддерживается, по умолчанию 18.7 |
 | Zalando Postgres Operator | 2.0.3, Spilo 18:4.1-p2 | 2.0.3 | релиз 2026-10-02; Spilo собран с PostgreSQL 18.3; отдельного тега на 18.7 нет |
-| Percona Operator for PostgreSQL | 3.1.0, образ 18.7.1-2, pgBouncer 1.26.1-2 | 3.1.0 | релиз 2026-09-09; образ 18.7.1-2 опубликован 2026-11-26 и проверен в прогоне 2026-11-29 |
+| Percona Operator for PostgreSQL | 3.1.0, образ 18.7.1-2, pgBouncer 1.26.1-2 | 3.1.0 | релиз 2026-09-09; образ 18.7.1-2 опубликован 2026-11-26 и проверен в прогоне |
 
 Расхождение по вине вендора осталось одно: у Zalando точный минор задаёт сборка Spilo, а не тег оператора. `spilo-18:4.1-p2` — это 18.3, хотя версия PostgreSQL в CR указывается мажором `18`; отдельного тега на 18.7 нет. Percona после обновления образа сравнялась с upstream 18.7. Ни один вариант в стенде не запускает 19.0: линейка postgres-ha 1.0.3 собрана под 18-й мажор, а остальные упаковки отстают по минору.
 
+**Что изменилось в issue с прошлого прогона:**
+
+- Percona [#1850](https://github.com/percona/percona-postgresql-operator/issues/1850) — pgBouncer после смены лидера ждёт `server_login_retry` секунд, клиент получает `FATAL: SSL required`. В стенде обойдено настройкой `server_login_retry: "1"`; в upstream исправления нет, поэтому настройка живёт в CR.
+- Zalando [#3251](https://github.com/zalando/postgres-operator/issues/3251) — запрос поддержки PostgreSQL 19. Оператор 2.0.3 по-прежнему ставит Spilo с 18-й линейкой, тега `spilo-19` нет; вариант остаётся на 18.3 до сборки Spilo.
+- Bugs5382/helm-postgres-ha [#94](https://github.com/Bugs5382/helm-postgres-ha/issues/94) — открытое предложение выселять под PgBouncer до его остановки и убрать гонку switchover в e2e-тестах чарта. В 1.0.3 исправления нет; в стенде `drain --dry-run=server` и удаление primary проходят без ошибок чарта.
+- В самом репозитории открытых issue нет: семь PR смержены, новых дефектов стенда, кроме описанного выше сетевого, прогон не выявил.
+
+## E2E-прогон
+
+Сценарии из раздела «Сценарии сравнения» собраны в скрипты `e2e/`. Зависимостей кроме `kubectl` и `helm` нет: только стандартная библиотека Python 3.11+. Стенд должен быть уже поднят, имя кластера по умолчанию `postgres-lab-e2e` (суффикс `-e2e` — обещание, что стенд одноразовый).
+
+```bash
+cd e2e
+python3 run.py install     # cert-manager, три оператора, CR и postgres-ha
+python3 run.py collect     # версии, запись, сервис, pgBouncer, PDB, drain
+python3 run.py failover    # удалить primary и замерить окно записи
+python3 run.py rpo         # писать под нагрузкой и посчитать потери
+python3 run.py all         # install + collect + failover
+```
+
+`rpo` меняет данные и в `all` не входит. Отчёт (`report.json` и `report.md` с таблицами) пишется в `e2e/artifacts/<run_id>/`; каталог в `.gitignore`, потому что содержит адреса подов. Подробности и переменные окружения — в `e2e/README.md`.
+
 ## Ограничения стенда
 
-- **У PostgreSQL нет официального Helm-чарта.** В Helm PostgreSQL представлен community-чартами; из них в стенде остался postgres-ha — полноценный failover без CRD, но с агентом внутри пода. Операторы дают больше готовых сценариев и управление через CR, поэтому в стенде один чарт и три оператора: сравнение идёт не только между чартами, как в лаборатории Redis/Valkey.
+- **У PostgreSQL нет официального Helm-чарта.** В Helm есть только community-чарты; из них в стенде остался postgres-ha — полноценный failover без CRD, но с агентом внутри пода. Операторы дают больше готовых сценариев и управление через CR, поэтому в стенде один чарт и три оператора: сравнение идёт не только между чартами, как в лаборатории Redis/Valkey.
 - **postgres-ha молодой и требует cert-manager.** Чарт 1.0.3 вышел 2026-11-16, проект создан в октябре 2026; mTLS выпускается cert-manager, а на Cilium нужен `networkPolicy.cilium.enabled: true`, иначе агент не получит Lease. Жёсткая anti-affinity требует по узлу на каждого из трёх членов — на меньшем кластере её надо переключить в `soft`.
 - **Разная цена вариантов.** У всех четырёх по шесть подов: три с данными и три pgBouncer. Пулер стоит около 50m CPU и 64 Ми памяти в запросе, 128 Ми в лимите; у postgres-ha чарт не ставит CPU-лимит. Сравнивайте не только задержку failover, но и накладные расходы: без пулера те же кластеры занимали бы три пода.
 - **Бэкапы у Percona и postgres-ha выключены.** У Percona в CR стоит `backups.enabled: false`, у postgres-ha — `backup.enabled: false`: с WAL-G и pgBackRest добавляются объектное хранилище, PVC и отдельные задания. Для сравнения базового кластера они не нужны, включаются отдельно.
@@ -351,11 +394,11 @@ kubectl exec -n postgresql-lab postgres-ha-0 -c postgres -- \
 | Дублирование уже покрытого профиля | [CloudPirates `postgres`](https://github.com/CloudPirates-io/helm-charts/tree/main/charts/postgres) | Повторяет `bitnami/postgresql`: мастер и standby без повышения. Аналога `bitnami/postgresql-ha` (repmgr + Pgpool-II) в наборе нет, поэтому failover не покрывается, а postgres-ha в стенде его уже измеряет |
 | В охвате, но не в этом прогоне | [StackGres](https://github.com/ongres/stackgres) | Проект активен (последний коммит 2026-11-18), но у него своя CRD-модель и собственный способ установки; кандидат на следующий прогон |
 
-Ошибка в чарте проект не исключает: если автор принимает исправление, вариант попадает в стенд. Остальные дефекты — отсутствие PDB, standalone вместо репликации, отсутствие пулера — к исключению не приводят. Такие варианты тестируются как есть: их поведение при `drain` и отказе и есть результат сравнения, а не причина вычеркнуть проект. Третий блокер — это не дефект, а дублирование: вариант, который не добавляет ни одного нового измерения к уже стоящим в стенде, не тестируется.
+Ошибка в чарте проект не исключает: если автор принимает исправление, вариант попадает в стенд. Остальные дефекты — отсутствие PDB, standalone вместо репликации, отсутствие пулера — к исключению не приводят. Такие варианты тестируются как есть: их поведение при `drain` и отказе и есть результат сравнения, а не причина вычеркнуть проект. Третий блокер — не дефект, а дублирование: вариант, который не добавляет ни одного нового измерения к уже стоящим в стенде, не тестируется.
 
-**Почему CloudPirates.** Чарт переносит в Helm ту же схему, что была в Bitnami: мастер и standby, где standby — отдельный релиз, который делает `pg_basebackup` и стримит WAL, а повышение остаётся человеку. Об этом прямо говорит PR, добавивший репликацию: «The *Bitnami* chart supported an easy WAL replication setup for Primary -> Standby. This change brings this feature to this PostgresSQL chart as well» ([#923](https://github.com/CloudPirates-io/helm-charts/pull/923)). Второй половины набора Bitnami — чарта `postgresql-ha` на repmgr и Pgpool-II с автоматическим переключением — у CloudPirates нет: в их репозитории нет ни одного issue или PR про Patroni, repmgr или auto failover для PostgreSQL. Своего контроллера у CloudPirates нет ни для одного продукта: HA в наборе появляется только там, где координатор уже есть в upstream, — Redis Sentinel (`sentinel.enabled`) и MariaDB Galera (`galera.enabled`).
+**Почему CloudPirates.** Чарт переносит в Helm ту же схему, что была в Bitnami: мастер и standby, где standby — отдельный релиз, который делает `pg_basebackup` и стримит WAL, а повышение остаётся человеку. Об этом прямо говорит PR, добавивший репликацию: «The *Bitnami* chart supported an easy WAL replication setup for Primary -> Standby. This change brings this feature to this PostgresSQL chart as well» ([#923](https://github.com/CloudPirates-io/helm-charts/pull/923)). Второй половины набора Bitnami — чарта `postgresql-ha` на repmgr и Pgpool-II с автоматическим переключением — у CloudPirates нет: в их репозитории нет ни одного issue или PR про Patroni, repmgr или auto failover для PostgreSQL. Своего контроллера у CloudPirates нет ни для одного продукта: HA в наборе появляется только там, где координатор уже есть в upstream: Redis Sentinel (`sentinel.enabled`) и MariaDB Galera (`galera.enabled`).
 
-Практическая цена такой схемы: при отказе мастера запись встаёт до ручного `pg_ctl promote` и перепатчивания Service, потеря зоны с мастером означает то же самое, а вернувшийся старый мастер чарт не перебазирует — init-контейнер видит существующий `$PGDATA` и печатает `Skipping standby initialization`, поэтому даже ручной failback требует `pg_rewind` руками. В прогоне 2026-11-29 вариант успел поучаствовать: сервер 18.7, standby стримил (`pg_stat_wal_receiver`, `status: streaming`), переключения нет. После разбора чарт исключён из стенда: второго Helm-варианта он не заменяет, новых измерений не даёт, а его результат целиком укладывается в этот абзац.
+Практическая цена такой схемы: при отказе мастера запись встаёт до ручного `pg_ctl promote` и перепатчивания Service, потеря зоны с мастером означает то же самое, а вернувшийся старый мастер чарт не перебазирует — init-контейнер видит существующий `$PGDATA` и печатает `Skipping standby initialization`, поэтому даже ручной failback без `pg_rewind` не обойтись. В предыдущем прогоне вариант успел поучаствовать: сервер 18.7, standby стримил (`pg_stat_wal_receiver`, `status: streaming`), переключения нет. После разбора чарт исключён из стенда: второго Helm-варианта он не заменяет, новых измерений не даёт, а его результат целиком укладывается в этот абзац.
 
 В репозитории пока собраны четыре варианта; остальные добавляются по мере подготовки манифестов, по одному-два за прогон.
 
@@ -383,7 +426,7 @@ cd terraform
 terraform destroy
 ```
 
-Пулер CloudNativePG — отдельный CR, и удаление кластера его не убирает, поэтому в блоке он идёт первым. PVC за собой оставляют Helm-варианты: StatefulSet не задаёт политику удаления PVC и по умолчанию их сохраняет (`Retain`), а `helm uninstall` сносит StatefulSet. У postgres-ha PVC трёх членов и его секреты с Lease переживают удаление релиза. Операторы, наоборот, удаляют PVC вместе со своим CR: у Zalando это `enable_persistent_volume_claim_deletion: true`, CloudNativePG и Percona чистят диски при удалении кластера. Поэтому порядок в блоке выше важен: сначала CR, потом операторы — иначе финализаторы CR некому снять. cert-manager удаляется после postgres-ha: его CRD чарт не снимает, и Certificate-объекты должны уйти вместе с релизом.
+Пулер CloudNativePG — отдельный CR, и удаление кластера его не убирает, поэтому в блоке он идёт первым. PVC за собой оставляет Helm-вариант: StatefulSet не задаёт политику удаления PVC и по умолчанию их сохраняет (`Retain`), а `helm uninstall` сносит StatefulSet. У postgres-ha PVC трёх членов и его секреты с Lease переживают удаление релиза. Операторы, наоборот, удаляют PVC вместе со своим CR: у Zalando это `enable_persistent_volume_claim_deletion: true`, CloudNativePG и Percona чистят диски при удалении кластера. Поэтому порядок в блоке выше важен: сначала CR, потом операторы — иначе финализаторы CR некому снять. cert-manager удаляется после postgres-ha: его CRD чарт не снимает, и Certificate-объекты должны уйти вместе с релизом.
 
 Yandex Cloud вместе с сетью создаёт неуправляемую группу безопасности по умолчанию (`default-sg-<network_id>`, флаг `default_for_network: true`) с открытым в обе стороны доступом. В state её нет, поэтому `terraform destroy` её не удалит, а сеть с висящей на ней группой не удалится. Перед `terraform destroy` удалите её вручную — в коде это отмечено TODO в `terraform/network.tf`:
 

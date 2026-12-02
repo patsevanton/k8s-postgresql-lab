@@ -80,6 +80,12 @@ spec:
       # 3 × 20 ≈ 60 серверных соединений при max_connections = 100.
       replicas: 3
       image: docker.io/percona/percona-pgbouncer:1.26.1-2
+      # После смены лидера pgBouncer ждёт server_login_retry секунд, прежде
+      # чем снова идти на уже повышенный primary: с дефолтом 15 с запись через
+      # пулер встаёт заметно позже, чем напрямую (Percona issue #1850).
+      config:
+        global:
+          server_login_retry: "1"
       resources:
         requests:
           cpu: 50m

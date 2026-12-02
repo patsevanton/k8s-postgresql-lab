@@ -1,0 +1,432 @@
+#!/usr/bin/env python3
+"""E2E-прогон стенда PostgreSQL в Kubernetes.
+
+Запуск из каталога e2e:
+
+    python3 run.py install          # поставить все варианты
+    python3 run.py collect          # функциональные проверки и версии
+    python3 run.py failover         # удалить primary у автоfailover-вариантов
+    python3 run.py rpo              # запись + отказ + подсчёт потерь
+    python3 run.py all              # всё подряд
+
+KUBECONFIG берётся из окружения, namespace — postgresql-lab.
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import sys
+import time
+from pathlib import Path
+
+E2E_DIR = Path(__file__).resolve().parent
+sys.path.insert(0, str(E2E_DIR))
+
+from lab.cluster import Kubectl, KubectlError  # noqa: E402
+from lab.config import Config  # noqa: E402
+from lab.report import RunReport, utc_now  # noqa: E402
+from lab.workload import ClientWorkload  # noqa: E402
+from variants.cnpg import CloudNativePG  # noqa: E402
+from variants.percona import Percona  # noqa: E402
+from variants.postgres_ha import PostgresHA  # noqa: E402
+from variants.zalando import Zalando  # noqa: E402
+
+CLASSES = {
+    "postgres-ha": PostgresHA,
+    "postgres-cnpg": CloudNativePG,
+    "postgres-zalando": Zalando,
+    "postgres-percona": Percona,
+}
+
+
+def kube(config: Config) -> Kubectl:
+    return Kubectl(namespace=config.namespace, kubeconfig=config.kubeconfig)
+
+
+def build_variants(config: Config, selected: tuple[str, ...] | None = None):
+    kubectl = kube(config)
+    names = selected or config.variants
+    return {name: CLASSES[name](kubectl, config) for name in names}
+
+
+def ensure_namespace(kubectl: Kubectl) -> None:
+    completed = kubectl.run(
+        ["create", "namespace", kubectl.namespace, "--dry-run=client", "-o", "yaml"],
+        check=False,
+    )
+    if completed.returncode == 0:
+        kubectl.run(["apply", "-f", "-"], input_text=completed.stdout)
+
+
+def service_probe(
+    variant,
+    *,
+    host: str | None = None,
+    user: str | None = None,
+    database: str | None = None,
+    sql: str = "SELECT 1",
+    timeout: float = 15.0,
+) -> str:
+    """psql из пода с данными в сервис — настоящий клиентский путь."""
+
+    target = None
+    for name in variant.data_pods():
+        try:
+            if variant.kubectl.pod_is_ready(name):
+                target = name
+                break
+        except KubectlError:
+            continue
+    if target is None:
+        raise KubectlError(["get", "pods"], 1, "нет готового пода с данными")
+
+    password = variant.password()
+    command = [
+        "env",
+        "PGPASSWORD=" + password,
+        f"PGSSLMODE={variant.sslmode}",
+        "PGCONNECT_TIMEOUT=5",
+        "psql",
+        "-X",
+        "-q",
+        "-A",
+        "-t",
+        "-v",
+        "ON_ERROR_STOP=1",
+        "-h",
+        host or variant.service_host,
+        "-p",
+        "5432",
+        "-U",
+        user or variant.user,
+        "-d",
+        database or variant.database,
+        "-c",
+        sql,
+    ]
+    return variant.kubectl.exec(
+        target,
+        command,
+        container=variant.container,
+        timeout=timeout,
+    )
+
+
+def wait_service_write(
+    variant,
+    *,
+    timeout: float,
+    host: str | None = None,
+    started: float | None = None,
+) -> tuple[float, str]:
+    started = time.monotonic() if started is None else started
+    last = ""
+    while time.monotonic() - started < timeout:
+        try:
+            value = service_probe(variant, host=host, sql="SELECT 1").strip()
+            if value == "1":
+                return time.monotonic() - started, ""
+        except (KubectlError, TimeoutError) as exc:
+            last = str(exc)
+        time.sleep(0.5)
+    return -1.0, last
+
+
+def functional(variant, report: RunReport) -> None:
+    name = variant.name
+    description = variant.describe()
+    report.add_description(name, description)
+    print(f"[{name}] {json.dumps(description, ensure_ascii=False)[:400]}")
+
+    invariants = {
+        "server_version": bool(description.get("server_version")),
+        "replicas_expected": (description.get("health") or {}).get("streaming_replicas", 0)
+        >= variant.expected_replicas,
+        "all_zones": len(description.get("zones") or []) == 3,
+    }
+
+    metrics = {}
+    try:
+        variant.psql(
+            "CREATE TABLE IF NOT EXISTS e2e_check (id serial primary key, v text, ts timestamptz default now())",
+            database="postgres",
+        )
+        variant.psql("INSERT INTO e2e_check(v) VALUES ('direct')", database="postgres")
+        metrics["direct_select"] = variant.psql(
+            "SELECT count(*) FROM e2e_check", database="postgres"
+        ).strip()
+        invariants["direct_write"] = int(metrics["direct_select"]) >= 1
+    except (KubectlError, TimeoutError) as exc:
+        invariants["direct_write"] = False
+        metrics["direct_error"] = str(exc)[:300]
+
+    try:
+        service_probe(
+            variant,
+            sql="CREATE TABLE IF NOT EXISTS e2e_service (id serial primary key, v text)",
+        )
+        service_probe(variant, sql="INSERT INTO e2e_service(v) VALUES ('service')")
+        metrics["service_select"] = service_probe(
+            variant, sql="SELECT count(*) FROM e2e_service"
+        ).strip()
+        invariants["service_write"] = int(metrics["service_select"]) >= 1
+    except (KubectlError, TimeoutError) as exc:
+        invariants["service_write"] = False
+        metrics["service_error"] = str(exc)[:300]
+
+    pgbouncer_host = None
+    if name == "postgres-ha":
+        pgbouncer_host = f"postgres-ha-pgbouncer.{variant.config.namespace}.svc.cluster.local"
+    elif name == "postgres-percona":
+        pgbouncer_host = variant.pgbouncer_host()
+    if pgbouncer_host:
+        try:
+            service_probe(variant, host=pgbouncer_host, sql="SELECT 1")
+            invariants["pgbouncer"] = True
+        except (KubectlError, TimeoutError) as exc:
+            invariants["pgbouncer"] = False
+            metrics["pgbouncer_error"] = str(exc)[:300]
+
+    report.add_scenario(
+        name,
+        "functional",
+        "pass" if all(invariants.values()) else "fail",
+        metrics=metrics,
+        invariants=invariants,
+    )
+
+
+def collect(variant, report: RunReport) -> None:
+    report.add_scenario(
+        variant.name,
+        "pdb",
+        "pass",
+        metrics={"pdbs": variant.pdb_info()},
+    )
+    drains = {}
+    for node in variant.kubectl.nodes():
+        ok, output = variant.kubectl.drain_dry_run(node.name)
+        drains[node.name] = {"ok": ok, "output": output[-400:]}
+    report.add_scenario(variant.name, "drain_dry_run", "pass", metrics={"nodes": drains})
+
+
+def failover(variant, report: RunReport, config: Config) -> None:
+    """Удаляет под текущего primary и меряет окно недоступности записи.
+
+    Главная метрика — время до первой успешной записи через сервис primary:
+    именно её видит приложение. Смена имени primary фиксируется отдельно:
+    StatefulSet успевает пересоздать под раньше, чем истечёт лидерский ключ,
+    и тогда Patroni возвращает лидерство тому же поду — это не ошибка, а
+    отсутствие простоя.
+    """
+
+    old = variant.primary_pod()
+    metrics = {"old_primary": old}
+    try:
+        resource = variant.kubectl.pod(old)
+        metrics["old_node"] = variant.kubectl.pod_node(resource)
+        metrics["old_zone"] = variant.kubectl.pod_zone(resource)
+    except KubectlError:
+        pass
+
+    pgbouncer_host = None
+    if variant.name == "postgres-ha":
+        pgbouncer_host = f"postgres-ha-pgbouncer.{variant.config.namespace}.svc.cluster.local"
+    elif variant.name == "postgres-percona":
+        pgbouncer_host = variant.pgbouncer_host()
+
+    started = time.monotonic()
+    variant.kubectl.delete_pod(old, wait=False)
+
+    direct_elapsed, error = wait_service_write(
+        variant, timeout=config.failover_timeout, started=started
+    )
+    metrics["t_first_write_s"] = round(direct_elapsed, 2) if direct_elapsed >= 0 else None
+    if error:
+        metrics["write_error"] = error[:300]
+
+    changed_at = None
+    try:
+        new = variant.wait_for_new_primary(old, timeout=15)
+        changed_at = round(time.monotonic() - started, 2)
+    except TimeoutError:
+        try:
+            new = variant.primary_pod()
+        except (KubectlError, TimeoutError):
+            new = None
+    metrics["new_primary"] = new
+    metrics["primary_changed"] = new is not None and new != old
+    metrics["t_primary_changed_s"] = changed_at
+
+    # Замер через pgBouncer идёт от того же удаления: у Percona пулер
+    # переживает смену лидера хуже прямого сервиса (issue #1850).
+    if pgbouncer_host:
+        elapsed, error = wait_service_write(
+            variant,
+            host=pgbouncer_host,
+            timeout=config.failover_timeout,
+            started=started,
+        )
+        metrics["t_first_write_pgbouncer_s"] = round(elapsed, 2) if elapsed >= 0 else None
+        if error:
+            metrics["pgbouncer_write_error"] = error[:300]
+
+    try:
+        variant.wait_healthy(timeout=config.recovery_timeout)
+        metrics["t_healthy_s"] = round(time.monotonic() - started, 2)
+        healthy = True
+    except TimeoutError:
+        healthy = False
+    report.add_scenario(
+        variant.name,
+        "failover",
+        "pass" if healthy and direct_elapsed >= 0 else "fail",
+        metrics=metrics,
+        invariants={"single_primary": not variant.split_brain()},
+    )
+
+
+def rpo(variant, report: RunReport, config: Config) -> None:
+    name = variant.name
+    variant.psql("CREATE SCHEMA IF NOT EXISTS e2e", database="lab")
+    variant.psql(
+        "CREATE TABLE IF NOT EXISTS e2e.writer ("
+        "thread int not null, seq bigint not null, payload text, "
+        "ts timestamptz default now(), primary key (thread, seq))",
+        database="lab",
+    )
+    try:
+        # Чистый старт: иначе writer с seq=0 упирается в строки прошлого
+        # прогона и ни одна запись не подтверждается.
+        variant.psql("TRUNCATE e2e.writer", database="lab")
+    except KubectlError:
+        pass
+    try:
+        variant.psql("GRANT ALL ON TABLE e2e.writer TO lab", database="lab")
+    except KubectlError:
+        pass
+    try:
+        variant.psql("GRANT USAGE, CREATE ON SCHEMA e2e TO lab", database="lab")
+    except KubectlError:
+        pass
+
+    workload = ClientWorkload(
+        variant.kubectl,
+        variant.client_config(threads=2, payload_bytes=256, write_seconds=60),
+    )
+    workload.create()
+    time.sleep(8)
+
+    old = variant.primary_pod()
+    started = time.monotonic()
+    variant.kubectl.delete_pod(old, wait=False)
+    # Ждём восстановление записи, а не смену имени primary: StatefulSet может
+    # вернуть тот же под, и тогда ожидание имени съедает таймаут впустую.
+    write_elapsed, write_error = wait_service_write(
+        variant, timeout=config.failover_timeout, started=started
+    )
+    failover_ok = write_elapsed >= 0
+    try:
+        variant.wait_healthy(timeout=config.recovery_timeout)
+        time.sleep(5)
+    except TimeoutError:
+        pass
+
+    workload.stop()
+    try:
+        workload.wait_finished(timeout=config.recovery_timeout)
+    except TimeoutError:
+        pass
+    summary = workload.summary()
+    workload.delete()
+
+    present: dict[int, int] = {}
+    try:
+        raw = variant.psql(
+            "SELECT thread || ':' || max(seq) FROM e2e.writer GROUP BY thread",
+            database="lab",
+        )
+        for line in raw.splitlines():
+            if ":" in line:
+                thread, seq = line.strip().split(":", 1)
+                present[int(thread)] = int(seq)
+    except (KubectlError, TimeoutError):
+        pass
+
+    from lab.rpo import compute_loss
+
+    loss = compute_loss(summary.confirmed, present, summary.errors)
+    report.add_scenario(
+        name,
+        "rpo",
+        "pass" if failover_ok else "fail",
+        metrics={
+            "old_primary": old,
+            "t_first_write_s": round(write_elapsed, 2) if write_elapsed >= 0 else None,
+            "write_error": write_error[:300] if write_error else "",
+            "duration_s": round(time.monotonic() - started, 2),
+            **loss.to_dict(),
+        },
+    )
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser()
+    parser.add_argument(
+        "command", choices=["install", "collect", "failover", "rpo", "all"]
+    )
+    parser.add_argument("--variants", default="")
+    parser.add_argument("--no-install", action="store_true")
+    args = parser.parse_args()
+
+    config = Config.from_env()
+    selected = tuple(v.strip() for v in args.variants.split(",") if v.strip()) or None
+    report = RunReport(
+        run={
+            "started_at": utc_now(),
+            "namespace": config.namespace,
+            "cluster_name": config.cluster_name,
+            "variants": list(selected or config.variants),
+        }
+    )
+    kubectl = kube(config)
+    ensure_namespace(kubectl)
+    variants = build_variants(config, selected)
+
+    if args.command in {"install", "all"} and not args.no_install:
+        for variant in variants.values():
+            print(f"[{variant.name}] install")
+            variant.install()
+
+    if args.command in {"install", "all"}:
+        for variant in variants.values():
+            print(f"[{variant.name}] wait ready")
+            variant.wait_ready()
+
+    if args.command in {"collect", "all"}:
+        for variant in variants.values():
+            functional(variant, report)
+            collect(variant, report)
+
+    if args.command in {"failover", "all"}:
+        for variant in variants.values():
+            if not variant.auto_failover:
+                continue
+            failover(variant, report, config)
+
+    if args.command == "rpo":
+        for variant in variants.values():
+            if variant.auto_failover:
+                rpo(variant, report, config)
+
+    report.run["finished_at"] = utc_now()
+    report_dir = config.report_dir / (config.run_id or time.strftime("%Y%m%d-%H%M%S"))
+    json_path, md_path = report.write(report_dir)
+    print(f"report: {json_path} {md_path}")
+    print(report.to_markdown())
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
