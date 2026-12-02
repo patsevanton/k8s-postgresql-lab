@@ -73,6 +73,9 @@ class PostgresHA(Variant):
         self.helm_uninstall("postgres-ha")
         self.helm_uninstall("cert-manager", namespace="cert-manager")
 
+    def pgbouncer_host(self) -> str:
+        return f"postgres-ha-pgbouncer.{self.config.namespace}.svc.cluster.local"
+
     def switchover(self) -> None:
         pod = self.primary_pod()
         self.kubectl.exec(pod, ["/pgha/bin/pgha", "switchover", "--to", "any"], timeout=120)

@@ -66,3 +66,6 @@ class Zalando(Variant):
             timeout=330,
         )
         self.helm_uninstall("postgres-operator", namespace="postgres-operator")
+
+    def pgbouncer_host(self) -> str:
+        return f"postgres-zalando-pooler.{self.config.namespace}.svc.cluster.local"

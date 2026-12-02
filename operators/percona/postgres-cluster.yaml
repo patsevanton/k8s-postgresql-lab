@@ -4,8 +4,8 @@
 #   kubectl apply -f operators/percona/postgres-cluster.yaml
 #
 # instances[0].replicas: 3 — три пода с PostgreSQL и Patroni, плюс три пода
-# pgBouncer из proxy.pgBouncer. Итого 6 подов: больше, чем у остальных
-# вариантов, потому что пулер разворачивается отдельными подами.
+# pgBouncer из proxy.pgBouncer. Итого 6 подов, как у остальных вариантов:
+# пулер здесь, в отличие от CloudNativePG, — отдельные поды, а не CR.
 #
 # pgBackRest выключен: с ним добавляется repo-host и PVC под бэкапы. Для
 # сравнения базового кластера бэкапы не нужны, включаются отдельно.
@@ -73,6 +73,11 @@ spec:
 
   proxy:
     pgBouncer:
+      # Три реплики: PGO раскладывает их topology spread по хосту и зоне, но
+      # мягко (ScheduleAnyway). PGO не выносит pool_mode в отдельное
+      # поле: pgbouncer.ini собирается с session, это же значение выбрано у
+      # остальных трёх вариантов. default_pool_size остаётся дефолтным (20),
+      # 3 × 20 ≈ 60 серверных соединений при max_connections = 100.
       replicas: 3
       image: docker.io/percona/percona-pgbouncer:1.26.1-2
       # После смены лидера pgBouncer ждёт server_login_retry секунд, прежде

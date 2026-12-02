@@ -175,11 +175,7 @@ def functional(variant, report: RunReport) -> None:
         invariants["service_write"] = False
         metrics["service_error"] = str(exc)[:300]
 
-    pgbouncer_host = None
-    if name == "postgres-ha":
-        pgbouncer_host = f"postgres-ha-pgbouncer.{variant.config.namespace}.svc.cluster.local"
-    elif name == "postgres-percona":
-        pgbouncer_host = variant.pgbouncer_host()
+    pgbouncer_host = variant.pgbouncer_host()
     if pgbouncer_host:
         try:
             service_probe(variant, host=pgbouncer_host, sql="SELECT 1")
@@ -230,11 +226,7 @@ def failover(variant, report: RunReport, config: Config) -> None:
     except KubectlError:
         pass
 
-    pgbouncer_host = None
-    if variant.name == "postgres-ha":
-        pgbouncer_host = f"postgres-ha-pgbouncer.{variant.config.namespace}.svc.cluster.local"
-    elif variant.name == "postgres-percona":
-        pgbouncer_host = variant.pgbouncer_host()
+    pgbouncer_host = variant.pgbouncer_host()
 
     started = time.monotonic()
     variant.kubectl.delete_pod(old, wait=False)

@@ -1,0 +1,59 @@
+# pgBouncer-пулер CloudNativePG. У оператора это отдельный CR Pooler, а не
+# часть Cluster: жизненные циклы независимы, и удаление пулера не трогает
+# кластер.
+#
+#   kubectl create namespace postgresql-lab
+#   kubectl apply -f operators/cnpg/postgres-cluster.yaml
+#   kubectl apply -f operators/cnpg/pooler.yaml
+#
+# Сервис postgres-cnpg-pooler:5432 смотрит на primary через rw-сервис
+# кластера. Пользователя cnpg_pooler_pgbouncer, функцию user_search и
+# сертификат для auth_query оператор создаёт сам и убирает, когда у кластера
+# не остаётся ни одного пулера.
+#
+# PDB оператор для пулера не создаёт — в отличие от подов данных. Drain
+# вытесняет под пулера без проверки бюджета; три реплики в разных зонах
+# оставляют две живых.
+
+apiVersion: pooler.cnpg.io/v1
+kind: Pooler
+metadata:
+  name: postgres-cnpg-pooler
+  namespace: postgresql-lab
+  labels:
+    app.kubernetes.io/part-of: postgresql-lab
+spec:
+  cluster:
+    name: postgres-cnpg
+
+  # По одной реплике на зону, как у пулеров остальных вариантов.
+  instances: 3
+  type: rw
+
+  pgbouncer:
+    # session, а не transaction: у Percona пулер стартует в session, и режим
+    # не вынесен в отдельное поле CR. Чтобы замеры шли в одинаковых условиях,
+    # все четыре варианта работают в session; transaction — отдельный прогон.
+    poolMode: session
+    parameters:
+      # 3 реплики × 20 серверных соединений ≈ 60 при max_connections = 100.
+      default_pool_size: "20"
+
+  template:
+    spec:
+      containers:
+        - name: pgbouncer
+          resources:
+            requests:
+              cpu: 50m
+              memory: 64Mi
+            limits:
+              cpu: 200m
+              memory: 128Mi
+      topologySpreadConstraints:
+        - maxSkew: 1
+          topologyKey: topology.kubernetes.io/zone
+          whenUnsatisfiable: DoNotSchedule
+          labelSelector:
+            matchLabels:
+              cnpg.io/poolerName: postgres-cnpg-pooler

@@ -36,11 +36,12 @@ python3 run.py all              # install + collect + failover
 ## Что проверяется
 
 - `functional` — `SHOW server_version`, прямое подключение к поду и запись
-  через сервис primary (у postgres-ha и Percona — ещё и через pgBouncer).
+  через сервис primary и через pgBouncer.
 - `pdb` — PDB всех вариантов в namespace и `drain --dry-run=server` по
   каждому узлу.
 - `failover` — под primary удаляется без grace-периода, замеряется время до
-  первой успешной записи через сервис primary и через pgBouncer.
+  первой успешной записи через сервис primary и через pgBouncer каждого
+  варианта.
 - `rpo` — под-клиент пишет подтверждённые строки через сервис, primary
   удаляется, после восстановления считается разница между подтверждённым и
   фактически записанным `seq`.
