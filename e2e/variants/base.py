@@ -182,6 +182,19 @@ class Variant(ABC):
                 pod = pods.get(name)
                 if pod is None or not self.kubectl.pod_is_ready(pod):
                     return False
+            pooler = self.pgbouncer_host()
+            if pooler:
+                try:
+                    deployment = self.kubectl.get(
+                        "deployment", pooler.split(".")[0]
+                    )
+                except KubectlError:
+                    return False
+                spec = deployment.raw.get("spec") or {}
+                status = deployment.raw.get("status") or {}
+                desired = spec.get("replicas") or 1
+                if (status.get("readyReplicas") or 0) < desired:
+                    return False
             try:
                 health = self.health()
             except (KubectlError, TimeoutError):
@@ -223,6 +236,10 @@ class Variant(ABC):
     def service_host(self) -> str:
         return f"{self.service_name}.{self.config.namespace}.svc.cluster.local"
 
+    def pgbouncer_host(self) -> str | None:
+        """Хост пулера, если вариант его разворачивает."""
+        return None
+
     def client_config(
         self,
         *,
@@ -260,6 +277,7 @@ class Variant(ABC):
             "mode": self.mode,
             "server_version": self._safe(self.server_version),
             "service": self.service_host,
+            "pgbouncer": self.pgbouncer_host(),
             "auto_failover": self.auto_failover,
             "durable": self.durable,
             "expected_replicas": self.expected_replicas,

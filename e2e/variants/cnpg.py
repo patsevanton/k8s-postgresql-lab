@@ -71,8 +71,16 @@ class CloudNativePG(Variant):
                 },
             )
         self.apply_file("operators/cnpg/postgres-cluster.yaml")
+        self.apply_file("operators/cnpg/pooler.yaml")
 
     def uninstall(self) -> None:
+        # Пулер — отдельный CR: удаление кластера его не убирает.
+        self.kubectl.run(
+            ["delete", "-f", str(self.repo_path("operators/cnpg/pooler.yaml")),
+             "--ignore-not-found", "--timeout=300s"],
+            check=False,
+            timeout=330,
+        )
         self.kubectl.run(
             ["delete", "-f", str(self.repo_path("operators/cnpg/postgres-cluster.yaml")),
              "--ignore-not-found", "--timeout=300s"],
@@ -80,3 +88,6 @@ class CloudNativePG(Variant):
             timeout=330,
         )
         self.helm_uninstall("cnpg", namespace="cnpg-system")
+
+    def pgbouncer_host(self) -> str:
+        return f"postgres-cnpg-pooler.{self.config.namespace}.svc.cluster.local"
