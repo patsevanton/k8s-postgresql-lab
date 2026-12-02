@@ -57,6 +57,10 @@ class CloudNativePG(Variant):
             timeout=330,
         )
         self.wait_crd("clusters.postgresql.cnpg.io")
+        # Pooler — отдельный CRD. Ждём его отдельно: CRD clusters появляется
+        # раньше, и apply пулера может обогнать регистрацию poolers
+        # в discovery и упасть с "no matches for kind Pooler".
+        self.wait_crd("poolers.postgresql.cnpg.io")
         # Bootstrap-секрет CNPG требует оба ключа: username и password.
         import secrets
 

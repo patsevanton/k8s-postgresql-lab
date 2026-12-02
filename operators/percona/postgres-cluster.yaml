@@ -1,4 +1,4 @@
-# PostgreSQL-кластер под управлением Percona Operator for PostgreSQL 3.1.0.
+# PostgreSQL-кластер под управлением Percona Operator for PostgreSQL 3.1.1.
 #
 #   kubectl create namespace postgresql-lab
 #   kubectl apply -f operators/percona/postgres-cluster.yaml
@@ -21,7 +21,7 @@ metadata:
   labels:
     app.kubernetes.io/part-of: postgresql-lab
 spec:
-  crVersion: 3.1.0
+  crVersion: 3.1.1
   image: docker.io/percona/percona-distribution-postgresql:18.7.1-2
   imagePullPolicy: IfNotPresent
   postgresVersion: 18
