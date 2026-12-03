@@ -151,6 +151,12 @@ variable "node_auto_upgrade" {
   default     = false
 }
 
+variable "node_auto_repair" {
+  description = "Автовосстановление узлов. Для сценария длительного отказа зоны выключается: иначе остановленный узел пересоздаётся, и отказ длится секунды."
+  type        = bool
+  default     = true
+}
+
 variable "maintenance_start_time" {
   description = "Начало окна обслуживания в UTC, формат HH:MM."
   type        = string
