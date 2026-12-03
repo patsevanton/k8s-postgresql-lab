@@ -37,7 +37,7 @@ spec:
           memory: 256Mi
         limits:
           cpu: "1"
-          memory: 1Gi
+          memory: 2Gi
 
       dataVolumeClaimSpec:
         accessModes:
@@ -46,7 +46,8 @@ spec:
         storageClassName: yc-network-ssd
         resources:
           requests:
-            storage: 1Gi
+            # 20 ГиБ: нагрузочный профиль пишет сотни мегабайт за минуты.
+            storage: 20Gi
 
       # По одному поду в каждой зоне и на каждом узле. Селектор по cluster
       # и data: postgres — так в пул не попадут поды pgBouncer.
@@ -71,13 +72,24 @@ spec:
       databases:
         - lab
 
+  # Параметры PostgreSQL, которых нет в плоском списке CR. Значения совпадают
+  # с остальными вариантами, чтобы нагрузочный профиль шёл в одинаковых
+  # условиях: 512 МБ shared_buffers и 200 соединений на 2 ГиБ памяти.
+  patroni:
+    dynamicConfiguration:
+      postgresql:
+        parameters:
+          max_connections: "200"
+          shared_buffers: "512MB"
+
   proxy:
     pgBouncer:
       # Три реплики: PGO раскладывает их topology spread по хосту и зоне, но
       # мягко (ScheduleAnyway). PGO не выносит pool_mode в отдельное
       # поле: pgbouncer.ini собирается с session, это же значение выбрано у
       # остальных трёх вариантов. default_pool_size остаётся дефолтным (20),
-      # 3 × 20 ≈ 60 серверных соединений при max_connections = 100.
+      # 3 × 20 ≈ 60 серверных соединений; max_connections = 200 оставляет
+      # запас на прямые клиентские подключения и нагрузочный профиль.
       replicas: 3
       image: docker.io/percona/percona-pgbouncer:1.26.1-2
       # После смены лидера pgBouncer ждёт server_login_retry секунд, прежде

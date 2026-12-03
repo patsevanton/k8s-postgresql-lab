@@ -171,6 +171,7 @@ def _short_metrics(metrics: dict[str, Any]) -> str:
         "t_primary_changed_s",
         "t_first_write_s",
         "writes_lost",
+        "lost_total",
         "loss_ratio",
         "recovery_s",
     )

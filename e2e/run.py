@@ -7,6 +7,7 @@
     python3 run.py collect          # функциональные проверки и версии
     python3 run.py failover         # удалить primary у автоfailover-вариантов
     python3 run.py rpo              # запись + отказ + подсчёт потерь
+    python3 run.py load             # pgbench: TPS, перцентили, лаг
     python3 run.py all              # всё подряд
 
 KUBECONFIG берётся из окружения, namespace — postgresql-lab.
@@ -25,6 +26,8 @@ sys.path.insert(0, str(E2E_DIR))
 
 from lab.cluster import Kubectl, KubectlError  # noqa: E402
 from lab.config import Config  # noqa: E402
+from lab.load import LoadClient  # noqa: E402
+from lab.pg import LAG_SQL, replication_lag  # noqa: E402
 from lab.report import RunReport, utc_now  # noqa: E402
 from lab.workload import ClientWorkload  # noqa: E402
 from variants.cnpg import CloudNativePG  # noqa: E402
@@ -279,6 +282,93 @@ def failover(variant, report: RunReport, config: Config) -> None:
     )
 
 
+def lag_snapshot(variant) -> dict:
+    """Снимок лага репликации; ошибка не должна ронять сценарий."""
+
+    try:
+        payload = variant.sql_json(LAG_SQL)
+    except (KubectlError, TimeoutError, ValueError):
+        return {}
+    return replication_lag(payload or {})
+
+
+def merge_lag(samples: list[dict]) -> dict:
+    merged: dict[str, float | int | None] = {}
+    for key, aggregate in (
+        ("max_write_lag_s", max),
+        ("max_flush_lag_s", max),
+        ("max_replay_lag_s", max),
+        ("streaming", min),
+        ("synchronous", min),
+    ):
+        values = [sample[key] for sample in samples if sample.get(key) is not None]
+        merged[key] = aggregate(values) if values else None
+    return merged
+
+
+def load(variant, report: RunReport, config: Config) -> None:
+    """Нагрузочный профиль pgbench: TPS, перцентили и лаг репликации.
+
+    Это не отказ, а baseline: сколько вариант держит на постоянных
+    соединениях. Запускать по одному варианту за прогон — четыре варианта
+    одновременно делят 2 vCPU узла и искажают сравнение.
+    """
+
+    variant.psql("CREATE SCHEMA IF NOT EXISTS e2e", database="lab")
+    variant.psql(
+        "CREATE TABLE IF NOT EXISTS e2e.load ("
+        "id bigserial primary key, client int not null, payload text, "
+        "ts timestamptz default now())",
+        database="lab",
+    )
+    # Чистый старт: иначе диск заполнится прошлыми прогонами, а TPS будет
+    # падать на autovacuum.
+    variant.psql("TRUNCATE e2e.load", database="lab")
+    try:
+        variant.psql("GRANT ALL ON TABLE e2e.load TO lab", database="lab")
+        variant.psql("GRANT USAGE, CREATE ON SCHEMA e2e TO lab", database="lab")
+        variant.psql("GRANT ALL ON SEQUENCE e2e.load_id_seq TO lab", database="lab")
+    except KubectlError:
+        pass
+
+    client = LoadClient(variant.kubectl, variant.load_config())
+    client.create()
+    started = time.monotonic()
+    samples: list[dict] = []
+    finished = False
+    try:
+        while time.monotonic() - started < config.load_seconds + 180:
+            samples.append(lag_snapshot(variant))
+            if client.finished():
+                finished = True
+                break
+            time.sleep(5)
+    finally:
+        result = client.result()
+        client.delete()
+
+    metrics = {
+        **result.to_dict(),
+        "clients": config.load_clients,
+        "jobs": config.load_jobs,
+        "payload_bytes": config.load_payload_bytes,
+        "lag_samples": len(samples),
+        "replication_lag": merge_lag(samples),
+    }
+    invariants = {
+        "finished": finished,
+        "no_failed_transactions": result.failed in {0, None},
+        "throughput_measured": result.tps is not None,
+    }
+    report.add_scenario(
+        variant.name,
+        "load",
+        "pass" if all(invariants.values()) else "fail",
+        metrics=metrics,
+        invariants=invariants,
+    )
+
+
 def rpo(variant, report: RunReport, config: Config) -> None:
     name = variant.name
     variant.psql("CREATE SCHEMA IF NOT EXISTS e2e", database="lab")
@@ -305,10 +395,15 @@ def rpo(variant, report: RunReport, config: Config) -> None:
 
     workload = ClientWorkload(
         variant.kubectl,
-        variant.client_config(threads=2, payload_bytes=256, write_seconds=60),
+        variant.client_config(
+            threads=config.threads,
+            payload_bytes=config.payload_bytes,
+            write_seconds=int(config.write_seconds),
+        ),
     )
     workload.create()
-    time.sleep(8)
+    time.sleep(config.warmup_seconds)
+    lag_before = lag_snapshot(variant)
 
     old = variant.primary_pod()
     started = time.monotonic()
@@ -349,6 +444,13 @@ def rpo(variant, report: RunReport, config: Config) -> None:
     from lab.rpo import compute_loss
 
     loss = compute_loss(summary.confirmed, present, summary.errors)
+    elapsed = time.monotonic() - started
+    confirmed_total = loss.confirmed_total
+    # Скорость считаем по времени жизни писателя, а не по всему сценарию:
+    # в elapsed входит ожидание failover и восстановления.
+    write_duration = None
+    if summary.started_at is not None and summary.stopped_at is not None:
+        write_duration = summary.stopped_at - summary.started_at
     report.add_scenario(
         name,
         "rpo",
@@ -357,7 +459,16 @@ def rpo(variant, report: RunReport, config: Config) -> None:
             "old_primary": old,
             "t_first_write_s": round(write_elapsed, 2) if write_elapsed >= 0 else None,
             "write_error": write_error[:300] if write_error else "",
-            "duration_s": round(time.monotonic() - started, 2),
+            "duration_s": round(elapsed, 2),
+            "write_duration_s": round(write_duration, 2) if write_duration else None,
+            "threads": config.threads,
+            "payload_bytes": config.payload_bytes,
+            "confirmed_per_s": (
+                round(confirmed_total / write_duration, 1)
+                if write_duration and write_duration > 0
+                else None
+            ),
+            "replication_lag_before": lag_before,
             **loss.to_dict(),
         },
     )
@@ -366,7 +477,7 @@ def rpo(variant, report: RunReport, config: Config) -> None:
 def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument(
-        "command", choices=["install", "collect", "failover", "rpo", "all"]
+        "command", choices=["install", "collect", "failover", "rpo", "load", "all"]
     )
     parser.add_argument("--variants", default="")
     parser.add_argument("--no-install", action="store_true")
@@ -411,6 +522,16 @@ def main() -> int:
         for variant in variants.values():
             if variant.auto_failover:
                 rpo(variant, report, config)
+
+    if args.command == "load":
+        if len(variants) > 1:
+            print(
+                "предупреждение: нагрузочный профиль лучше гонять по одному "
+                "варианту (--variants), иначе варианты делят CPU узлов",
+                file=sys.stderr,
+            )
+        for variant in variants.values():
+            load(variant, report, config)
 
     report.run["finished_at"] = utc_now()
     report_dir = config.report_dir / (config.run_id or time.strftime("%Y%m%d-%H%M%S"))

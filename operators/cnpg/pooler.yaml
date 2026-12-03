@@ -36,7 +36,8 @@ spec:
     # все четыре варианта работают в session; transaction — отдельный прогон.
     poolMode: session
     parameters:
-      # 3 реплики × 20 серверных соединений ≈ 60 при max_connections = 100.
+      # 3 реплики × 20 серверных соединений ≈ 60; max_connections = 200
+      # оставляет запас на прямые клиентские подключения.
       default_pool_size: "20"
 
   template:
