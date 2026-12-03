@@ -384,7 +384,6 @@ python3 run.py rpo  --variants postgres-cnpg    # отказ под нагруз
 **Что изменилось в issue с прошлого прогона:**
 
 - Percona [#1850](https://github.com/percona/percona-postgresql-operator/issues/1850) — pgBouncer после смены лидера ждёт `server_login_retry` секунд, клиент получает `FATAL: SSL required`. В стенде обойдено настройкой `server_login_retry: "1"`; в 3.1.1 исправления нет. 2026-11-25 мейнтейнеры решили не уменьшать ретрай, а слать `RECONNECT` по колбэку Patroni при смене роли; настройка остаётся в CR до реализации.
-- Zalando [#3251](https://github.com/zalando/postgres-operator/issues/3251) — запрос поддержки PostgreSQL 19. Оператор 2.0.3 по-прежнему ставит Spilo с 18-й линейкой, тега `spilo-19` нет; вариант остаётся на 18.3 до сборки Spilo.
 - Bugs5382/helm-postgres-ha [#94](https://github.com/Bugs5382/helm-postgres-ha/issues/94) — issue остаётся открытым: PR #95 убрал гонку switchover в e2e-тестах чарта, но таймауты записи через пулер и переполнение диска в матрице не воспроизведены. В 1.0.3 исправления нет; в стенде `drain --dry-run=server` и удаление primary проходят без ошибок чарта.
 - В самом репозитории открытых issue нет: четырнадцать PR смержены. Прогон нашёл дефект в манифесте пулера CloudNativePG — устаревшую группу `pooler.cnpg.io/v1`; он исправлен в этом PR вместе с обновлением Percona до 3.1.1.
 
