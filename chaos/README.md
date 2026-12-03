@@ -1,0 +1,136 @@
+# Chaos Mesh на стенде
+
+Раздел «Отказ пода, узла и зоны» в корневом README описывает отказы вручную.
+Chaos Mesh делает их воспроизводимыми: эксперимент — это CR с selector,
+duration и статусом, а не последовательность команд в терминале. Здесь
+лежат значения Helm и обёртка `run.sh`; сами сценарии остаются в статье,
+потому что их результат — часть сравнения вариантов.
+
+## Что ставится
+
+```bash
+helm repo add chaos-mesh https://charts.chaos-mesh.org
+helm repo update
+helm install chaos-mesh chaos-mesh/chaos-mesh \
+  --version 2.8.9 -n chaos-mesh --create-namespace \
+  -f chaos/values.yaml
+kubectl -n chaos-mesh rollout status deployment/chaos-mesh-controller-manager
+kubectl -n chaos-mesh get pods
+```
+
+`values.yaml` включает namespace-scoped режим: `clusterScoped: false`,
+`controllerManager.targetNamespace: postgresql-lab`. Controller-manager видит
+только namespace стенда, dashboard и DNS-сервер выключены, `chaos-daemon`
+настроен на containerd. ClusterRole чарт всё равно создаёт: заменить его на
+Role он не умеет, это ограничение самого чарта, а не стенда.
+
+Проверка, что daemon поднялся на всех узлах:
+
+```bash
+kubectl -n chaos-mesh get daemonset chaos-daemon
+kubectl -n chaos-mesh get pods -l app.kubernetes.io/component=chaos-daemon -o wide
+```
+
+## Запуск
+
+```bash
+./chaos/run.sh help
+./chaos/run.sh pod-kill postgres-cnpg
+./chaos/run.sh pod-failure postgres-zalando 60s
+./chaos/run.sh zone-partition ru-central1-a 120s
+./chaos/run.sh primary-partition postgres-percona 120s
+./chaos/run.sh delay postgres-ha 50ms 120s
+./chaos/run.sh stress postgres-cnpg 120s
+./chaos/run.sh status
+./chaos/run.sh cleanup
+```
+
+Скрипт отказывается работать, если `kubectl config current-context` не
+заканчивается на `-e2e`: эксперименты разрушительные. Суффикс можно
+переопределить через `CHAOS_CONTEXT_SUFFIX`, namespace — через
+`CHAOS_NAMESPACE`.
+
+Длительность принимает `60s`, `2m`, `1h`; число без единицы считается
+секундами. После `apply` скрипт ждёт фазу `Finished` у эксперимента, поэтому
+команда блокируется на duration плюс запас. Для `pod-kill` ждать почти
+нечего: под убивается сразу, дальше скрипт только проверяет статус.
+
+## Сценарии
+
+| Сценарий | Что делает | Что проверять |
+|---|---|---|
+| `pod-kill <вариант>` | убивает под primary через `PodChaos` `pod-kill` | новый primary, время до первой записи через сервис и пулер, нет двух primary |
+| `pod-failure <вариант> [длит.]` | под primary остаётся, но контейнеры заменены на pause | readiness, Lease/Patroni DCS, поведение пулера, возврат после duration |
+| `primary-partition <вариант> [длит.]` | изолирует primary от реплик данных, API server доступен | деградация sync-режима, лаг, остаётся ли один primary |
+| `zone-partition <зона> [длит.]` | изолирует все поды стенда в зоне от подов в остальных зонах | кворум, primary в живой зоне, окно записи, возврат после duration |
+| `delay <вариант> [задержка] [длит.]` | добавляет latency на всех подах данных варианта | p50/p99 коммита, очередь pgBouncer, таймауты клиентов |
+| `stress <вариант> [длит.]` | грузит CPU на primary | троттлинг, продление Lease, ложный failover |
+
+Селекторы primary различаются: у CloudNativePG это `status.currentPrimary`,
+у Zalando — метка `spilo-role=master`, у Percona — метка `role=primary`,
+у postgres-ha — держатель Lease `postgres-ha`. `run.sh` резолвит их сам и
+передаёт в эксперимент явные имена подов, поэтому подмена пода во время
+эксперимента не расширяет область поражения.
+
+## Чего эти эксперименты не проверяют
+
+- **Отказ зоны как железа.** `NetworkChaos` изолирует сеть, но диски и узлы
+  остаются на месте. Потерю зоны проверяет `yc compute instance stop` с
+  выключенным `auto_repair`: под с зональным PVC останется `Pending`, пока
+  зона не вернётся.
+- **Потерю диска.** Ни `PodChaos`, ни `NetworkChaos` не удаляют данные;
+  сценарий с потерей диска требует отдельного стенда и бэкапов.
+- **Fencing при split-brain.** `primary-partition` рвёт связь primary с
+  репликами, но не с API server. Чтобы проверить, что потерявший Lease
+  primary действительно останавливает PostgreSQL, нужно дополнительно
+  изолировать под от API server или остановить kubelet.
+- **Отказ control plane.** Мастер Kubernetes зональный в `ru-central1-d`.
+  Если зона `d` недоступна, `zone-partition` отрежет от API server и поды
+  остальных зон: это уже не проверка кворума, а проверка отказа control
+  plane, и автоматического повышения в ней не будет.
+
+`NetworkChaos` работает через `tc` в network namespace пода. На Cilium в
+туннельном режиме VxLAN правила надо проверить отдельно: если `tc` не
+видит трафик до инкапсуляции, остаётся cloud-level остановка узла. Для
+`pod-failure` нужен доступный pause-образ; в `values.yaml` указан
+`registry.k8s.io/pause:3.10`.
+
+## Что записывать в отчёт
+
+До эксперимента и после него снимите одинаковый набор:
+
+```bash
+# размещение подов и зоны
+kubectl -n postgresql-lab get pods -o wide
+
+# лаг и sync-состояние на primary (подставьте свой вариант)
+kubectl -n postgresql-lab exec <primary> -c postgres -- \
+  psql -U postgres -c \
+  'SELECT client_addr, state, sync_state, write_lag, flush_lag, replay_lag FROM pg_stat_replication;'
+
+# текущий LSN до отказа
+kubectl -n postgresql-lab exec <primary> -c postgres -- \
+  psql -U postgres -Atc 'SELECT pg_current_wal_lsn();'
+```
+
+Для RPO нужен непрерывный писатель с монотонным `seq`: подтверждённый
+клиентом максимум сравнивается с фактическим после восстановления. Отдельно
+считайте записи, на которые клиент получил ошибку: они не подтверждены, но
+могли попасть в WAL. Метрики latency и ошибок снимайте на клиенте, а не на
+primary: иначе в них попадёт только серверная часть.
+
+Готового сборщика метрик в `run.sh` нет: слой Chaos Mesh отвечает за
+воспроизводимость отказа, а измерения остаются за `e2e/` и внешним
+нагрузочным клиентом. Это сознательно: `PodChaos` не должен зависеть от
+формата отчёта.
+
+## Уборка
+
+```bash
+./chaos/run.sh cleanup
+kubectl -n postgresql-lab get podchaos,networkchaos,stresschaos
+```
+
+Завершённые CR остаются в namespace до `cleanup` — по ним видно, что именно
+применялось. Удаление Chaos Mesh (`helm uninstall chaos-mesh -n chaos-mesh`)
+эксперименты не отменяет, поэтому сначала `cleanup`, потом uninstall.

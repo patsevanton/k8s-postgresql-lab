@@ -122,7 +122,7 @@ resource "yandex_kubernetes_node_group" "workers" {
 
   maintenance_policy {
     auto_upgrade = var.node_auto_upgrade
-    auto_repair  = true
+    auto_repair  = var.node_auto_repair
 
     maintenance_window {
       start_time = var.maintenance_start_time
