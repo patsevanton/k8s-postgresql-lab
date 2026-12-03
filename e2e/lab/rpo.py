@@ -45,6 +45,7 @@ class ThreadLoss:
 class LossReport:
     threads: tuple[ThreadLoss, ...]
     errors: tuple[WriteError, ...]
+    present: dict[int, int]
 
     @property
     def confirmed_total(self) -> int:
@@ -71,6 +72,31 @@ class LossReport:
             counts[error.kind] = counts.get(error.kind, 0) + 1
         return counts
 
+    @property
+    def in_doubt_total(self) -> int:
+        """Записи, на которые клиент получил ошибку, но строка есть в таблице.
+
+        Клиент не получил подтверждения (например, соединение оборвалось
+        после коммита), но запись есть: это не потеря, а неопределённый
+        исход. Считать её подтверждённой нельзя, иначе RPO занижается.
+
+        Повтор той же строки, завершившийся успехом, даёт `seq` не больше
+        максимального подтверждённого, поэтому в неопределённые попадают
+        только ошибки выше подтверждённого префикса.
+        """
+
+        confirmed = {t.thread: t.confirmed for t in self.threads}
+        rows = {
+            (error.thread, error.seq)
+            for error in self.errors
+            if error.seq > confirmed.get(error.thread, -1)
+        }
+        return sum(
+            1
+            for thread, seq in rows
+            if seq <= self.present.get(thread, 0)
+        )
+
     def to_dict(self) -> dict:
         return {
             "threads": [
@@ -86,6 +112,7 @@ class LossReport:
             "present_total": self.present_total,
             "lost_total": self.lost_total,
             "loss_ratio": round(self.loss_ratio, 6),
+            "in_doubt_total": self.in_doubt_total,
             "errors": len(self.errors),
             "errors_by_kind": self.errors_by_kind,
         }
@@ -109,6 +136,7 @@ def classify_error(message: str) -> str:
         marker in text
         for marker in (
             "connection refused",
+            "connection closed",
             "could not connect",
             "connection reset",
             "connection has been closed",
@@ -196,4 +224,8 @@ def compute_loss(
         ThreadLoss(thread=thread, confirmed=seq, present=present.get(thread, 0))
         for thread, seq in sorted(confirmed.items())
     )
-    return LossReport(threads=threads, errors=tuple(errors))
+    return LossReport(
+        threads=threads,
+        errors=tuple(errors),
+        present=dict(present),
+    )

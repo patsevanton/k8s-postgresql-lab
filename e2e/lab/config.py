@@ -42,17 +42,29 @@ def _env_bool(name: str, default: bool) -> bool:
 class Config:
     """Параметры одного прогона.
 
-    Значения по умолчанию рассчитаны на стенд из трёх узлов и 16 ГБ: одна
-    нагрузочная нить даёт около 20–50 подтверждённых коммитов в секунду,
-    чего хватает, чтобы поймать окно асинхронной репликации.
+    Значения по умолчанию рассчитаны на стенд из трёх узлов и 16 ГБ.
+    RPO-писатель держит постоянное соединение на поток, поэтому 16 потоков
+    дают на порядки больше коммитов, чем прежние 4–7 в секунду, и окно
+    асинхронной репликации становится измеримым. Нагрузочный профиль
+    pgbench запускается отдельно (`run.py load`) и рассчитан на один вариант
+    за прогон: четыре варианта одновременно на 2 vCPU делят CPU и искажают
+    сравнение.
     """
 
     namespace: str = "postgresql-lab"
     variants: tuple[str, ...] = VARIANTS
-    threads: int = 4
+    # RPO-писатель: постоянные соединения, каждый поток держит один INSERT в
+    # полёте. Это на порядки быстрее подключения на каждый INSERT, поэтому
+    # окно асинхронной репликации становится измеримым.
+    threads: int = 16
     payload_bytes: int = 1024
     warmup_seconds: float = 15.0
     write_seconds: float = 180.0
+    # Нагрузочный профиль pgbench: TPS и перцентили задержки.
+    load_clients: int = 32
+    load_jobs: int = 8
+    load_seconds: float = 300.0
+    load_payload_bytes: int = 1024
     failover_timeout: float = 180.0
     recovery_timeout: float = 300.0
     ready_timeout: float = 600.0
@@ -81,6 +93,12 @@ class Config:
             payload_bytes=_env_int("E2E_PAYLOAD_BYTES", cls.payload_bytes),
             warmup_seconds=_env_float("E2E_WARMUP_SECONDS", cls.warmup_seconds),
             write_seconds=_env_float("E2E_WRITE_SECONDS", cls.write_seconds),
+            load_clients=_env_int("E2E_LOAD_CLIENTS", cls.load_clients),
+            load_jobs=_env_int("E2E_LOAD_JOBS", cls.load_jobs),
+            load_seconds=_env_float("E2E_LOAD_SECONDS", cls.load_seconds),
+            load_payload_bytes=_env_int(
+                "E2E_LOAD_PAYLOAD_BYTES", cls.load_payload_bytes
+            ),
             failover_timeout=_env_float("E2E_FAILOVER_TIMEOUT", cls.failover_timeout),
             recovery_timeout=_env_float("E2E_RECOVERY_TIMEOUT", cls.recovery_timeout),
             ready_timeout=_env_float("E2E_READY_TIMEOUT", cls.ready_timeout),

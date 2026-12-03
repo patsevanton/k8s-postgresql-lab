@@ -82,6 +82,38 @@ SELECT CAST(json_build_object(
 """.strip()
 
 
+LAG_SQL = """
+SELECT CAST(json_build_object(
+    'max_write_lag_s', MAX(EXTRACT(EPOCH FROM write_lag)),
+    'max_flush_lag_s', MAX(EXTRACT(EPOCH FROM flush_lag)),
+    'max_replay_lag_s', MAX(EXTRACT(EPOCH FROM replay_lag)),
+    'streaming', COUNT(*) FILTER (WHERE state = 'streaming'),
+    'synchronous', COUNT(*) FILTER (WHERE sync_state IN ('sync', 'quorum'))
+) AS text)
+FROM pg_stat_replication
+""".strip()
+
+
+def replication_lag(payload: Mapping[str, Any]) -> dict[str, Any]:
+    """Снимок лага репликации под нагрузкой.
+
+    `None` в lag-полях означает, что реплика ещё не догнала primary или
+    `pg_stat_replication` пуст: это не ноль, а отсутствие измерения.
+    """
+
+    def number(name: str) -> float | None:
+        value = payload.get(name)
+        return None if value is None else float(value)
+
+    return {
+        "max_write_lag_s": number("max_write_lag_s"),
+        "max_flush_lag_s": number("max_flush_lag_s"),
+        "max_replay_lag_s": number("max_replay_lag_s"),
+        "streaming": int(payload.get("streaming") or 0),
+        "synchronous": int(payload.get("synchronous") or 0),
+    }
+
+
 def replication_health(payload: Mapping[str, Any]) -> ReplicationHealth:
     replicas = tuple(
         Replica(

@@ -22,11 +22,12 @@ spec:
     # Spilo 18:4.1-p2 несёт PostgreSQL 18.3; версия задаётся мажором.
     version: "18"
     parameters:
-      max_connections: "100"
-      shared_buffers: "256MB"
+      max_connections: "200"
+      shared_buffers: "512MB"
 
   volume:
-    size: 1Gi
+    # 20 ГиБ: нагрузочный профиль пишет сотни мегабайт за минуты.
+    size: 20Gi
     # Класс задаём явно: default StorageClass в кластере — yc-network-hdd.
     storageClass: yc-network-ssd
 
@@ -36,7 +37,7 @@ spec:
       memory: 256Mi
     limits:
       cpu: "1"
-      memory: 1Gi
+      memory: 2Gi
 
   # Прикладной пользователь и база. Пароль и строка подключения появятся в
   # секрете, который создаст оператор.
