@@ -14,12 +14,12 @@
 
 Четыре варианта делятся на два семейства. Helm-чарт запускает PostgreSQL напрямую: postgres-ha — три члена с автоматическим failover на Kubernetes Lease. Операторы управляют кластером через CR: CloudNativePG и Zalando переключают лидера сами. Пулер есть у всех четырёх, и у каждого он родной: `pgbouncer` в чарте postgres-ha, отдельный CR `Pooler` у CloudNativePG, секция `connectionPooler` в CR кластера у Zalando и `proxy.pgBouncer` у Percona.
 
-| Вариант | Способ | Режим | Поды с данными | Всего подов | PostgreSQL в стенде |
-|---|---|---|---|---|---|
-| `postgres-ha` | Helm-чарт Bugs5382/helm-postgres-ha 1.0.3 | управляемый кластер, автоfailover по Lease | 3 | 6 (3 PostgreSQL + 3 pgBouncer) | 18.7 (чарт по умолчанию 18.6) |
-| `postgres-cnpg` | Оператор CloudNativePG 1.30.2 | управляемый кластер, автоfailover, pgBouncer | 3 (primary + 2 реплики) | 6 (3 PostgreSQL + 3 pgBouncer) | 18.7 |
-| `postgres-zalando` | Оператор Zalando 2.0.3, Spilo + Patroni | управляемый кластер, автоfailover, pgBouncer | 3 | 6 (3 PostgreSQL + 3 pgBouncer) | 18.3 (Spilo 18:4.1-p2) |
-| `postgres-percona` | Оператор Percona 3.1.0, PGO-форк + Patroni | управляемый кластер, автоfailover, pgBouncer | 3 | 6 (3 PostgreSQL + 3 pgBouncer) | 18.7.1 |
+| Вариант | Режим | Поды с данными | Всего подов | PostgreSQL в стенде |
+|---|---|---|---|---|
+| `postgres-ha` — Helm-чарт Bugs5382/helm-postgres-ha 1.0.3 | управляемый кластер, автоfailover по Lease | 3 | 6 (3 PostgreSQL + 3 pgBouncer) | 18.7 (чарт по умолчанию 18.6) |
+| `postgres-cnpg` — оператор CloudNativePG 1.30.2 | управляемый кластер, автоfailover, pgBouncer | 3 (primary + 2 реплики) | 6 (3 PostgreSQL + 3 pgBouncer) | 18.7 |
+| `postgres-zalando` — оператор Zalando 2.0.3, Spilo + Patroni | управляемый кластер, автоfailover, pgBouncer | 3 | 6 (3 PostgreSQL + 3 pgBouncer) | 18.3 (Spilo 18:4.1-p2) |
+| `postgres-percona` — оператор Percona 3.1.0, PGO-форк + Patroni | управляемый кластер, автоfailover, pgBouncer | 3 | 6 (3 PostgreSQL + 3 pgBouncer) | 18.7.1 |
 
 Всего подов — поды с данными и пулеры. Поды контроллеров в подсчёт не входят: CloudNativePG, Zalando и Percona добавляют по одному поду в свои namespace, а cert-manager, нужный postgres-ha для mTLS, — ещё три в `cert-manager`. Все четыре варианта вместе — 24 пода; при жёстком spread каждый узел получает по одному поду данных каждого варианта и, как правило, по одному пулеру, поэтому одновременно на узле оказываются поды всех четырёх вариантов: около 4 Ги лимитов на данные и ещё 512 Ми на пулеры. На узлах 2 vCPU / 16 ГБ такой прогон с нагрузкой помещается: суммарный лимит подов данных на узле около 4 Ги оставляет память ядру, kubelet и Cilium, а PostgreSQL может занять shared_buffers и кэш страниц (см. «Установка вариантов»).
 
