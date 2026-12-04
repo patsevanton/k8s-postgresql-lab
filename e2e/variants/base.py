@@ -10,6 +10,7 @@ from typing import Any, Callable, Sequence
 
 from lab.cluster import Kubectl, KubectlError, Resource, selector
 from lab.config import Config, REPO_ROOT
+from lab.load import LoadConfig
 from lab.pg import HEALTH_SQL, ReplicationHealth, replication_health, split_brain
 from lab.workload import WorkloadConfig
 
@@ -254,6 +255,29 @@ class Variant(ABC):
             threads=threads or self.config.threads,
             payload_bytes=payload_bytes or self.config.payload_bytes,
             write_seconds=write_seconds or int(self.config.write_seconds),
+            node_name=node_name,
+            service_host=self.service_host,
+            user=self.user,
+            database=self.database,
+            password=secret,
+        )
+
+    def load_config(
+        self,
+        *,
+        clients: int | None = None,
+        jobs: int | None = None,
+        seconds: int | None = None,
+        payload_bytes: int | None = None,
+        node_name: str | None = None,
+    ) -> LoadConfig:
+        secret = self.password()
+        return LoadConfig(
+            namespace=self.config.namespace,
+            clients=clients or self.config.load_clients,
+            jobs=jobs or self.config.load_jobs,
+            seconds=seconds or int(self.config.load_seconds),
+            payload_bytes=payload_bytes or self.config.load_payload_bytes,
             node_name=node_name,
             service_host=self.service_host,
             user=self.user,

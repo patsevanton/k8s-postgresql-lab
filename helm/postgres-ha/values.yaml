@@ -39,10 +39,11 @@ postgresql:
     mode: quorum
     count: 1
   parameters:
-    max_connections: "100"
+    max_connections: "200"
+    shared_buffers: "512MB"
 
 storage:
-  size: 1Gi
+  size: 20Gi
   # Класс задаём явно: default StorageClass в кластере — yc-network-hdd.
   storageClassName: yc-network-ssd
 
@@ -52,8 +53,9 @@ resources:
     memory: 256Mi
   limits:
     # CPU-лимит чарт сознательно не ставит: под нагрузкой троттлинг задержал
-    # бы продление Lease и мог бы вызвать лишний failover.
-    memory: 1Gi
+    # бы продление Lease и мог бы вызвать лишний failover. Память — 2 ГиБ:
+    # shared_buffers 512 МБ и 200 соединений в 1 ГиБ не помещаются.
+    memory: 2Gi
 
 roles:
   - name: lab
@@ -73,8 +75,8 @@ databases:
 # session, и для сравнения одинаковых сценариев все четыре варианта
 # используют session. Transaction ломает состояние сессии и подготовленные
 # выражения — это отдельный прогон.
-# defaultPoolSize 20 × 3 реплики ≈ 60 серверных соединений при
-# max_connections = 100.
+# defaultPoolSize 20 × 3 реплики ≈ 60 серверных соединений; max_connections
+# = 200 оставляет запас на прямые клиентские подключения и нагрузочный профиль.
 pgbouncer:
   enabled: true
   replicas: 3

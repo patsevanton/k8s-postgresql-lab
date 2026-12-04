@@ -34,7 +34,7 @@ usage() {
   pod-kill <вариант>                 убить под primary (PodChaos pod-kill)
   pod-failure <вариант> [длит.]      primary недоступен, под жив (pod-failure)
   primary-partition <вариант> [длит.] primary изолирован от реплик
-  zone-partition <зона> [длит.]      сетевая изоляция зоны от остальных зон
+  zone-partition <зона> [длит.]      сетевая изоляция подов зоны (не отказ зоны)
   delay <вариант> [задержка] [длит.] задержка сети на подах данных
   stress <вариант> [длит.]           давление CPU на primary
   status                             показать активные эксперименты
@@ -301,6 +301,10 @@ spec:
 EOF
 }
 
+# zone-partition изолирует только сеть подов: API server и kubelet остаются
+# доступны, диски и узлы живы. Это проверка потери связи primary с репликами,
+# а не отказ зоны. Отказ железа зоны — yc compute instance stop с выключенным
+# auto_repair, см. README.
 cmd_zone_partition() {
     local zone="${1:-}" duration seconds name other docs="" doc
     [[ -n "$zone" ]] || die "zone-partition: нужна зона, например ru-central1-a"
@@ -343,7 +347,8 @@ EOF
         docs="${docs}${doc}"$'\n'
     done
 
-    info "зона $zone изолирована от остальных зон на $duration"
+    info "поды зоны $zone изолированы от подов других зон на $duration"
+    info "это сетевая изоляция, а не отказ зоны: узлы, kubelet, API server и диски живы"
     echo "$docs" | kubectl apply -f -
     for other in $zones; do
         [[ "$other" == "$zone" ]] && continue

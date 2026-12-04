@@ -6,9 +6,17 @@
 разрешён в pg_hba всех вариантов; `kubectl port-forward` пришёл бы с
 127.0.0.1 и у postgres-ha упёрся бы в mTLS-правила.
 
-Каждая нить открывает новое соединение на каждый INSERT: это медленнее
-пула, зато при отказе не нужно угадывать, жив ли старый сокет. `seq` растёт
-только после успешного коммита, поэтому подтверждённые префиксы непрерывны.
+Каждая нить держит одно постоянное соединение `psql` и отправляет в него по
+одному INSERT за раз. Это на порядки быстрее прежнего варианта, где на
+каждый INSERT открывалось новое соединение: пропадает стоимость TLS,
+аутентификации и установки сессии, а окно асинхронной репликации
+становится измеримым. `seq` растёт только после успешного коммита, поэтому
+подтверждённые префиксы непрерывны.
+
+`INSERT ... ON CONFLICT DO NOTHING` нужен для повторов: если соединение
+оборвалось после коммита, но до ответа, повтор той же строки не падает с
+duplicate key, а возвращает `count(*) = 0`. Такой ответ тоже считается
+подтверждением — строка уже лежит в таблице.
 """
 
 from __future__ import annotations
@@ -20,25 +28,68 @@ from typing import Any, Callable, Iterable
 from lab.cluster import Kubectl, KubectlError
 from lab.rpo import ConfirmedEvent, WriteError, parse_confirmed_events, parse_writer_log
 
-WRITER_SCRIPT = r"""#!/bin/sh
+WRITER_SCRIPT = r"""#!/bin/bash
 set -u
 thread=$1
 seq=0
 base=$((thread * 1000000000))
+err_log=/tmp/writer.$thread.err
+read_timeout=${READ_TIMEOUT:-15}
+
+start_psql() {
+  coproc PSQL {
+    stdbuf -oL -eL psql -X -q -A -t -v ON_ERROR_STOP=1 2>>"$err_log"
+  }
+}
+
+# Последняя строка stderr psql: по ней classify_error отличает read_only,
+# timeout и connection. Без неё в отчёт попадает только «connection lost».
+err_text() {
+  tail -n 1 "$err_log" 2>/dev/null | tr '\n' ' ' | cut -c1-200
+}
+
+stop_psql() {
+  local pid="${PSQL_PID:-}"
+  if [ -n "$pid" ]; then
+    kill "$pid" 2>/dev/null || true
+    wait "$pid" 2>/dev/null || true
+  fi
+  # bash не закрывает fd копроцесса сам: без этого реконнекты текут.
+  if [ -n "${PSQL[0]:-}" ]; then eval "exec ${PSQL[0]}<&-" 2>/dev/null || true; fi
+  if [ -n "${PSQL[1]:-}" ]; then eval "exec ${PSQL[1]}>&-" 2>/dev/null || true; fi
+}
+
+send_insert() {
+  printf "with ins as (insert into e2e.writer(thread, seq, payload) values (%d, %d, repeat('x', %d)) on conflict (thread, seq) do nothing returning 1) select extract(epoch from clock_timestamp()), count(*) from ins;\n" \
+    "$thread" "$1" "$PAYLOAD_BYTES"
+}
+
+start_psql
 while [ ! -e /tmp/stop ]; do
   n=$((base + seq))
-  out=$(psql -X -q -A -t -v ON_ERROR_STOP=1 \
-    -c "insert into e2e.writer(thread, seq, payload) values ($thread, $n, repeat('x', $PAYLOAD_BYTES)) returning extract(epoch from clock_timestamp())" 2>&1)
-  rc=$?
-  if [ "$rc" -eq 0 ]; then
-    echo "CONFIRMED $thread $n $out"
+  if ! send_insert "$n" >&"${PSQL[1]}"; then
+    echo "ERROR $thread $n $(date +%s.%N) cannot write to psql"
+    stop_psql
+    sleep 0.2
+    start_psql
+    continue
+  fi
+  if IFS= read -r -t "$read_timeout" line <&"${PSQL[0]}"; then
+    echo "CONFIRMED $thread $n ${line%%|*}"
     seq=$((seq + 1))
   else
-    msg=$(printf '%s' "$out" | tr '\n' ' ')
-    echo "ERROR $thread $n $(date +%s.%N) $msg"
+    rc=$?
+    if [ "$rc" -eq 142 ]; then reason="read timeout"; else reason="connection closed"; fi
+    detail=$(err_text)
+    if [ -n "$detail" ]; then detail=" $detail"; fi
+    echo "ERROR $thread $n $(date +%s.%N) $reason:$detail"
+    stop_psql
     sleep 0.2
+    start_psql
   fi
 done
+printf '\\q\n' >&"${PSQL[1]}" || true
+stop_psql
 """
 
 RUN_SCRIPT = r"""#!/bin/sh
@@ -91,6 +142,7 @@ def build_client_manifest(config: WorkloadConfig) -> list[dict[str, Any]]:
         {"name": "THREADS", "value": str(config.threads)},
         {"name": "PAYLOAD_BYTES", "value": str(config.payload_bytes)},
         {"name": "WRITE_SECONDS", "value": str(config.write_seconds)},
+        {"name": "READ_TIMEOUT", "value": "15"},
     ]
     pod_spec: dict[str, Any] = {
         "restartPolicy": "Never",
@@ -103,8 +155,8 @@ def build_client_manifest(config: WorkloadConfig) -> list[dict[str, Any]]:
                 "command": ["/bin/sh", "/scripts/run.sh"],
                 "env": env,
                 "resources": {
-                    "requests": {"cpu": "50m", "memory": "64Mi"},
-                    "limits": {"cpu": "500m", "memory": "256Mi"},
+                    "requests": {"cpu": "200m", "memory": "256Mi"},
+                    "limits": {"cpu": "2", "memory": "1Gi"},
                 },
                 "volumeMounts": [{"name": "scripts", "mountPath": "/scripts"}],
             }

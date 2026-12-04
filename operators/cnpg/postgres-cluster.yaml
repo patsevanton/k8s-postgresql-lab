@@ -27,7 +27,8 @@ spec:
   storage:
     # Класс задаём явно: default StorageClass в кластере — yc-network-hdd.
     storageClass: yc-network-ssd
-    size: 1Gi
+    # 20 ГиБ: нагрузочный профиль пишет сотни мегабайт за минуты.
+    size: 20Gi
 
   resources:
     requests:
@@ -35,7 +36,7 @@ spec:
       memory: 256Mi
     limits:
       cpu: "1"
-      memory: 1Gi
+      memory: 2Gi
 
   # Оператор создаёт PDB для primary и для реплик (по умолчанию включено,
   # фиксируем явно, чтобы поведение не зависело от версии).
@@ -43,8 +44,8 @@ spec:
 
   postgresql:
     parameters:
-      max_connections: "100"
-      shared_buffers: "256MB"
+      max_connections: "200"
+      shared_buffers: "512MB"
 
   bootstrap:
     initdb:
