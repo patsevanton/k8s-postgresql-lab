@@ -466,8 +466,6 @@ kubectl get pods -n chaos-mesh
 | Дублирование уже покрытого профиля | [CloudPirates `postgres`](https://github.com/CloudPirates-io/helm-charts/tree/main/charts/postgres) | Повторяет [`bitnami/postgresql`](https://github.com/bitnami/charts/tree/main/bitnami/postgresql): мастер и standby без повышения. Аналога [`bitnami/postgresql-ha`](https://github.com/bitnami/charts/tree/main/bitnami/postgresql-ha) (repmgr + Pgpool-II) в наборе нет, поэтому failover не покрывается, а [postgres-ha](https://github.com/Bugs5382/helm-postgres-ha) в стенде его уже измеряет |
 | В охвате, но не в этом прогоне | [StackGres](https://github.com/ongres/stackgres) | Проект активен (последний коммит 2026-11-18), но у него своя CRD-модель и собственный способ установки; кандидат на следующий прогон |
 
-Ошибка в чарте проект не исключает: если автор принимает исправление, вариант попадает в стенд. Остальные дефекты — отсутствие PDB, standalone вместо репликации, отсутствие пулера — к исключению не приводят. Такие варианты тестируются как есть: их поведение при `drain` и отказе и есть результат сравнения, а не причина вычеркнуть проект. Дублирование профиля — не дефект, а отдельная причина исключения.
-
 В репозитории пока собраны четыре варианта; остальные добавляются по мере подготовки манифестов, по одному-два за прогон.
 
 ## Удаление
