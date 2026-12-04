@@ -496,4 +496,5 @@ yc vpc security-group delete --id "$(yc vpc security-group list --format json \
 - CloudNativePG: <https://github.com/cloudnative-pg/cloudnative-pg>
 - Zalando Postgres Operator: <https://github.com/zalando/postgres-operator>
 - Percona Operator for PostgreSQL: <https://github.com/percona/percona-postgresql-operator>
+- PGO (Crunchy Data Postgres Operator), форк которого развивает Percona: <https://github.com/CrunchyData/postgres-operator>
 - Официальный образ PostgreSQL: <https://hub.docker.com/_/postgres>
