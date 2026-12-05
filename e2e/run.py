@@ -292,6 +292,65 @@ def lag_snapshot(variant) -> dict:
     return replication_lag(payload or {})
 
 
+def _cpu_millicores(value: str) -> int:
+    if value.endswith("m"):
+        return int(float(value[:-1]))
+    return int(float(value) * 1000)
+
+
+def _memory_mi(value: str) -> int:
+    if value.endswith("Mi"):
+        return int(float(value[:-2]))
+    if value.endswith("Gi"):
+        return int(float(value[:-2]) * 1024)
+    if value.endswith("Ki"):
+        return int(float(value[:-2]) / 1024)
+    return int(float(value) / (1024 * 1024))
+
+
+def top_snapshot(variant) -> dict[str, dict[str, int]]:
+    """Пиковое потребление подов варианта по `kubectl top`.
+
+    Снимок нужен, чтобы отличить узкое место пулера от узкого места
+    PostgreSQL: при провале pooler-пути видно, во что упирался каждый под.
+    """
+
+    try:
+        completed = variant.kubectl.run(
+            ["top", "pods", "--no-headers"],
+            namespace=variant.kubectl.namespace,
+            check=False,
+            timeout=30,
+        )
+    except (KubectlError, TimeoutError):
+        return {}
+    usage: dict[str, dict[str, int]] = {}
+    for line in completed.stdout.splitlines():
+        parts = line.split()
+        if len(parts) < 3:
+            continue
+        name, cpu, memory = parts[0], parts[1], parts[2]
+        if not name.startswith(variant.name):
+            continue
+        try:
+            usage[name] = {
+                "cpu_m": _cpu_millicores(cpu),
+                "memory_mi": _memory_mi(memory),
+            }
+        except ValueError:
+            continue
+    return usage
+
+
+def merge_usage(
+    peaks: dict[str, dict[str, int]], snapshot: dict[str, dict[str, int]]
+) -> None:
+    for pod, values in snapshot.items():
+        current = peaks.setdefault(pod, {"cpu_m": 0, "memory_mi": 0})
+        current["cpu_m"] = max(current["cpu_m"], values["cpu_m"])
+        current["memory_mi"] = max(current["memory_mi"], values["memory_mi"])
+
+
 def merge_lag(samples: list[dict]) -> dict:
     merged: dict[str, float | int | None] = {}
     for key, aggregate in (
@@ -306,12 +365,14 @@ def merge_lag(samples: list[dict]) -> dict:
     return merged
 
 
-def load(variant, report: RunReport, config: Config) -> None:
+def load(variant, report: RunReport, config: Config, path: str = "service") -> None:
     """Нагрузочный профиль pgbench: TPS, перцентили и лаг репликации.
 
     Это не отказ, а baseline: сколько вариант держит на постоянных
     соединениях. Запускать по одному варианту за прогон — четыре варианта
-    одновременно делят 2 vCPU узла и искажают сравнение.
+    одновременно делят CPU узлов и искажают сравнение. Путь `pgbouncer`
+    отдельно показывает потолок пулера: в session-режиме каждый клиент
+    занимает серверное соединение до конца сессии.
     """
 
     # Сценарий rpo только что переключил primary. Если стартовать генераторы
@@ -353,17 +414,33 @@ def load(variant, report: RunReport, config: Config) -> None:
         generators = config.load_generators or 1
         nodes = ()
 
+    if path == "pgbouncer":
+        host = variant.pgbouncer_host()
+        if not host:
+            print(f"[{variant.name}] пулера нет, путь pgbouncer пропущен")
+            return
+        pod_name = "e2e-load-pooler"
+        scenario = "load_pgbouncer"
+    else:
+        host = variant.service_host
+        pod_name = "e2e-load"
+        scenario = "load"
+
     client = LoadClient(
         variant.kubectl,
-        variant.load_config(generators=generators, nodes=nodes),
+        variant.load_config(
+            generators=generators, nodes=nodes, host=host, name=pod_name
+        ),
     )
     client.create()
     started = time.monotonic()
     samples: list[dict] = []
+    usage_peaks: dict[str, dict[str, int]] = {}
     finished = False
     try:
         while time.monotonic() - started < config.load_seconds + 180:
             samples.append(lag_snapshot(variant))
+            merge_usage(usage_peaks, top_snapshot(variant))
             if client.finished():
                 finished = True
                 break
@@ -374,6 +451,8 @@ def load(variant, report: RunReport, config: Config) -> None:
 
     metrics = {
         **result.to_dict(),
+        "path": path,
+        "target_host": host,
         "clients": config.load_clients,
         "jobs": config.load_jobs,
         "clients_total": config.load_clients * result.generators,
@@ -382,6 +461,7 @@ def load(variant, report: RunReport, config: Config) -> None:
         "load_nodes": list(nodes),
         "lag_samples": len(samples),
         "replication_lag": merge_lag(samples),
+        "pod_peak_usage": usage_peaks,
     }
     invariants = {
         "finished": finished,
@@ -390,7 +470,7 @@ def load(variant, report: RunReport, config: Config) -> None:
     }
     report.add_scenario(
         variant.name,
-        "load",
+        scenario,
         "pass" if all(invariants.values()) else "fail",
         metrics=metrics,
         invariants=invariants,
@@ -486,6 +566,12 @@ def rpo(variant, report: RunReport, config: Config) -> None:
     write_duration = None
     if markers_ok:
         write_duration = summary.stopped_at - summary.started_at
+    elif summary.events:
+        # На длинном логе kubectl logs иногда отдаёт его частями, и маркеры
+        # START/STOP теряются, хотя подтверждённые события на месте. Скорость
+        # тогда считаем по времени между первым и последним подтверждением —
+        # иначе confirmed_per_s остаётся None при валидном результате.
+        write_duration = summary.events[-1].epoch - summary.events[0].epoch
     report.add_scenario(
         name,
         "rpo",
@@ -568,7 +654,17 @@ def main() -> int:
                 file=sys.stderr,
             )
         for variant in variants.values():
-            load(variant, report, config)
+            seen_hosts: set[str] = set()
+            for path in config.load_paths:
+                host = (
+                    variant.pgbouncer_host()
+                    if path == "pgbouncer"
+                    else variant.service_host
+                )
+                if host is None or host in seen_hosts:
+                    continue
+                seen_hosts.add(host)
+                load(variant, report, config, path=path)
 
     report.run["finished_at"] = utc_now()
     report_dir = config.report_dir / (config.run_id or time.strftime("%Y%m%d-%H%M%S"))

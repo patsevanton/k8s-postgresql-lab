@@ -42,13 +42,15 @@ def _env_bool(name: str, default: bool) -> bool:
 class Config:
     """Параметры одного прогона.
 
-    Значения по умолчанию рассчитаны на стенд из трёх узлов и 16 ГБ.
+    Значения по умолчанию рассчитаны на стенд из шести узлов 4 vCPU / 32 ГБ.
     RPO-писатель держит постоянное соединение на поток, поэтому 16 потоков
     дают на порядки больше коммитов, чем 4–7 в секунду при подключении на
     каждый INSERT, и окно асинхронной репликации становится измеримым.
     Нагрузочный профиль pgbench запускается отдельно (`run.py load`) и
-    рассчитан на один вариант за прогон: четыре варианта одновременно на
-    2 vCPU делят CPU и искажают сравнение.
+    рассчитан на один вариант за прогон: четыре варианта одновременно делят
+    CPU и искажают сравнение. Профиль идёт по двум путям — напрямую в сервис
+    primary и через pgBouncer: второй показывает потолок пулера, который на
+    session-режиме упирается в число серверных соединений.
     """
 
     namespace: str = "postgresql-lab"
@@ -62,12 +64,17 @@ class Config:
     write_seconds: float = 180.0
     # Нагрузочный профиль pgbench: TPS и перцентили задержки. clients/jobs
     # относятся к одному генератору; E2E_LOAD_GENERATORS=0 — по генератору
-    # на каждый узел без primary.
+    # на каждый узел без primary. 32 клиента на генератор при пяти узлах без
+    # primary дают 160 соединений — это вдвое с лишним больше прежних 64 и
+    # ещё помещается в max_connections = 400 прямого пути.
     load_clients: int = 32
     load_jobs: int = 8
     load_seconds: float = 600.0
-    load_payload_bytes: int = 2048
+    load_payload_bytes: int = 4096
     load_generators: int = 0
+    # Пути нагрузки: service — прямой сервис primary, pgbouncer — пулер.
+    # У StackGres пулер это sidecar, и оба пути совпадают: второй пропускается.
+    load_paths: tuple[str, ...] = ("service", "pgbouncer")
     failover_timeout: float = 180.0
     recovery_timeout: float = 300.0
     ready_timeout: float = 600.0
@@ -89,6 +96,13 @@ class Config:
         unknown = sorted(set(variants) - set(VARIANTS))
         if unknown:
             raise ValueError(f"неизвестные варианты: {', '.join(unknown)}")
+        raw_paths = os.environ.get("E2E_LOAD_PATHS", "")
+        load_paths = tuple(p.strip() for p in raw_paths.split(",") if p.strip())
+        if not load_paths:
+            load_paths = cls.load_paths
+        unknown_paths = sorted(set(load_paths) - {"service", "pgbouncer"})
+        if unknown_paths:
+            raise ValueError(f"неизвестные пути нагрузки: {', '.join(unknown_paths)}")
         return cls(
             namespace=os.environ.get("E2E_NAMESPACE", cls.namespace),
             variants=variants,
@@ -103,6 +117,7 @@ class Config:
                 "E2E_LOAD_PAYLOAD_BYTES", cls.load_payload_bytes
             ),
             load_generators=_env_int("E2E_LOAD_GENERATORS", cls.load_generators),
+            load_paths=load_paths,
             failover_timeout=_env_float("E2E_FAILOVER_TIMEOUT", cls.failover_timeout),
             recovery_timeout=_env_float("E2E_RECOVERY_TIMEOUT", cls.recovery_timeout),
             ready_timeout=_env_float("E2E_READY_TIMEOUT", cls.ready_timeout),
