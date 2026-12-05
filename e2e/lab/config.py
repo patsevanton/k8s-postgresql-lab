@@ -10,7 +10,6 @@ REPO_ROOT = Path(__file__).resolve().parents[2]
 ARTIFACTS_DIR = REPO_ROOT / "e2e" / "artifacts"
 
 VARIANTS = (
-    "postgres-ha",
     "postgres-cnpg",
     "postgres-zalando",
     "postgres-percona",
@@ -61,11 +60,14 @@ class Config:
     payload_bytes: int = 1024
     warmup_seconds: float = 15.0
     write_seconds: float = 180.0
-    # Нагрузочный профиль pgbench: TPS и перцентили задержки.
+    # Нагрузочный профиль pgbench: TPS и перцентили задержки. clients/jobs
+    # относятся к одному генератору; E2E_LOAD_GENERATORS=0 — по генератору
+    # на каждый узел без primary.
     load_clients: int = 32
     load_jobs: int = 8
-    load_seconds: float = 300.0
-    load_payload_bytes: int = 1024
+    load_seconds: float = 600.0
+    load_payload_bytes: int = 2048
+    load_generators: int = 0
     failover_timeout: float = 180.0
     recovery_timeout: float = 300.0
     ready_timeout: float = 600.0
@@ -100,6 +102,7 @@ class Config:
             load_payload_bytes=_env_int(
                 "E2E_LOAD_PAYLOAD_BYTES", cls.load_payload_bytes
             ),
+            load_generators=_env_int("E2E_LOAD_GENERATORS", cls.load_generators),
             failover_timeout=_env_float("E2E_FAILOVER_TIMEOUT", cls.failover_timeout),
             recovery_timeout=_env_float("E2E_RECOVERY_TIMEOUT", cls.recovery_timeout),
             ready_timeout=_env_float("E2E_READY_TIMEOUT", cls.ready_timeout),

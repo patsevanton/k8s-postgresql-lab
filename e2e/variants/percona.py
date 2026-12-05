@@ -66,13 +66,29 @@ class Percona(Variant):
         self.apply_file("operators/percona/postgres-cluster.yaml")
 
     def uninstall(self) -> None:
-        self.kubectl.run(
-            ["delete", "-f", str(self.repo_path("operators/percona/postgres-cluster.yaml")),
-             "--ignore-not-found", "--timeout=300s"],
-            check=False,
-            timeout=330,
-        )
+        # Оператор снимаем первым. Пока он жив, он возвращает финализатор
+        # upstream PostgresCluster обратно, и patch финализатора не держится.
         self.helm_uninstall("pg-operator", namespace="percona")
+        # PGO заводит поверх PerconaPGCluster ещё и upstream PostgresCluster с
+        # финализатором. Без оператора удаление такого CR зависает, а
+        # namespace навсегда остаётся в Terminating. Ставим удаление без
+        # ожидания и сразу снимаем финализатор.
+        for resource in (
+            "perconapgcluster.pgv2.percona.com/postgres-percona",
+            "postgrescluster.upstream.pgv2.percona.com/postgres-percona",
+        ):
+            self.kubectl.run(
+                ["delete", resource, "--ignore-not-found", "--wait=false"],
+                check=False,
+                timeout=30,
+            )
+            if self.kubectl.run(["get", resource], check=False, timeout=30).returncode == 0:
+                self.kubectl.run(
+                    ["patch", resource, "--type=merge",
+                     "-p", '{"metadata":{"finalizers":null}}'],
+                    check=False,
+                    timeout=60,
+                )
 
     def pgbouncer_host(self) -> str:
         return f"postgres-percona-pgbouncer.{self.config.namespace}.svc.cluster.local"

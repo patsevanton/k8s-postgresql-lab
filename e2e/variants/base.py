@@ -269,6 +269,8 @@ class Variant(ABC):
         jobs: int | None = None,
         seconds: int | None = None,
         payload_bytes: int | None = None,
+        generators: int | None = None,
+        nodes: Sequence[str] = (),
         node_name: str | None = None,
     ) -> LoadConfig:
         secret = self.password()
@@ -278,6 +280,8 @@ class Variant(ABC):
             jobs=jobs or self.config.load_jobs,
             seconds=seconds or int(self.config.load_seconds),
             payload_bytes=payload_bytes or self.config.load_payload_bytes,
+            generators=self.config.load_generators if generators is None else generators,
+            nodes=tuple(nodes),
             node_name=node_name,
             service_host=self.service_host,
             user=self.user,

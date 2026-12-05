@@ -4,7 +4,7 @@
 настоящий путь приложения: DNS сервиса и его endpoints, которые переключаются
 при failover. Во-вторых, исходный IP клиента попадает в pod CIDR, который
 разрешён в pg_hba всех вариантов; `kubectl port-forward` пришёл бы с
-127.0.0.1 и у postgres-ha упёрся бы в mTLS-правила.
+127.0.0.1 и мог не пройти по правилам pg_hba.
 
 Каждая нить держит одно постоянное соединение `psql` и отправляет в него по
 одному INSERT за раз. Это на порядки быстрее прежнего варианта, где на
@@ -258,10 +258,20 @@ class ClientWorkload:
         self.kubectl.wait_for(finished, timeout=timeout, description="клиент завершился")
 
     def logs(self) -> str:
-        try:
-            return self.kubectl.logs(self.config.name)
-        except KubectlError:
-            return ""
+        # Лог читается после завершения пода. Через туннель к API server
+        # `kubectl logs` изредка отвечает ошибкой, и раньше она превращалась
+        # в пустой лог: сценарий rpo отмечался pass с нулём подтверждённых
+        # коммитов. Повторяем чтение, чтобы транзиентная ошибка не теряла лог.
+        last = ""
+        for _ in range(3):
+            try:
+                last = self.kubectl.logs(self.config.name)
+                if last.strip():
+                    return last
+            except KubectlError:
+                pass
+            time.sleep(1.0)
+        return last
 
     def summary(self) -> LogSummary:
         return summarize_log(self.logs().splitlines())

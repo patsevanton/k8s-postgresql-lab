@@ -39,7 +39,7 @@ kubectl -n chaos-mesh get pods -l app.kubernetes.io/component=chaos-daemon -o wi
 ./chaos/run.sh pod-failure postgres-zalando 60s
 ./chaos/run.sh zone-partition ru-central1-a 120s
 ./chaos/run.sh primary-partition postgres-percona 120s
-./chaos/run.sh delay postgres-ha 50ms 120s
+./chaos/run.sh delay postgres-percona 50ms 120s
 ./chaos/run.sh stress postgres-cnpg 120s
 ./chaos/run.sh status
 ./chaos/run.sh cleanup
@@ -68,8 +68,7 @@ kubectl -n chaos-mesh get pods -l app.kubernetes.io/component=chaos-daemon -o wi
 
 Селекторы primary различаются: у CloudNativePG это `status.currentPrimary`,
 у Zalando — метка `spilo-role=master`, у Percona — метка `role=primary`,
-у postgres-ha — держатель Lease `postgres-ha`, у StackGres — метка
-`role=primary` (в старых версиях Patroni — `role=master`). `run.sh` резолвит
+у StackGres — метка `role=primary` (в старых версиях Patroni — `role=master`). `run.sh` резолвит
 их сам и передаёт в эксперимент явные имена подов, поэтому подмена пода во
 время эксперимента не расширяет область поражения.
 
@@ -83,8 +82,6 @@ kubectl -n chaos-mesh get pods -l app.kubernetes.io/component=chaos-daemon -o wi
 
 Разница принципиальная:
 
-- postgres-ha продолжает продлевать Lease через API server и не теряет
-  лидерство от одной сетевой изоляции;
 - Patroni у Zalando и Percona продолжает держать лидерский ключ в
   Kubernetes, поэтому повышения может не быть;
 - CloudNativePG видит primary через API и тоже не повышает реплику.

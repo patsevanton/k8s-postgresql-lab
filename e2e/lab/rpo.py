@@ -30,15 +30,30 @@ class WriteError:
     kind: str
 
 
+# Каждая нить пишет seq с собственным смещением: thread * SEQ_BASE. Смещение
+# нужно, чтобы значения seq были уникальны при отладке, но считать потери и
+# подтверждённые строки надо по количеству, а не по абсолютному seq. Без
+# вычитания смещения сумма confirmed_total получалась в миллиардах.
+SEQ_BASE = 1_000_000_000
+
+
 @dataclass(frozen=True)
 class ThreadLoss:
     thread: int
-    confirmed: int
-    present: int
+    last_seq: int
+    present_seq: int
+
+    @property
+    def confirmed(self) -> int:
+        return max(0, self.last_seq - self.thread * SEQ_BASE + 1)
+
+    @property
+    def present(self) -> int:
+        return max(0, self.present_seq - self.thread * SEQ_BASE + 1)
 
     @property
     def lost(self) -> int:
-        return max(0, self.confirmed - self.present)
+        return max(0, self.last_seq - self.present_seq)
 
 
 @dataclass(frozen=True)
@@ -85,7 +100,7 @@ class LossReport:
         только ошибки выше подтверждённого префикса.
         """
 
-        confirmed = {t.thread: t.confirmed for t in self.threads}
+        confirmed = {t.thread: t.last_seq for t in self.threads}
         rows = {
             (error.thread, error.seq)
             for error in self.errors
@@ -221,7 +236,7 @@ def compute_loss(
     """
 
     threads = tuple(
-        ThreadLoss(thread=thread, confirmed=seq, present=present.get(thread, 0))
+        ThreadLoss(thread=thread, last_seq=seq, present_seq=present.get(thread, 0))
         for thread, seq in sorted(confirmed.items())
     )
     return LossReport(
