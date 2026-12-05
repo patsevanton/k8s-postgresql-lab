@@ -56,18 +56,23 @@ spec:
         patroni:
           requests:
             cpu: 100m
-            memory: 256Mi
+            memory: 1Gi
           limits:
-            cpu: "1"
-            memory: 2Gi
+            cpu: "2"
+            memory: 4Gi
         envoy:
           requests:
             cpu: 10m
             memory: 32Mi
         pgbouncer:
           requests:
-            cpu: 50m
-            memory: 64Mi
+            cpu: 100m
+            memory: 128Mi
+          # 160 клиентов в session-режиме проходят через PgBouncer одного
+          # primary-пода: 200m не хватало на TLS и разбор сессий.
+          limits:
+            cpu: "1"
+            memory: 512Mi
         postgres-util:
           requests:
             cpu: 10m

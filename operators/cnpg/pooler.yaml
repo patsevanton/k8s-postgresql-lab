@@ -36,9 +36,11 @@ spec:
     # все четыре варианта работают в session; transaction — отдельный прогон.
     poolMode: session
     parameters:
-      # 3 реплики × 20 серверных соединений ≈ 60; max_connections = 200
+      # 3 реплики × 60 серверных соединений = 180: столько нужно, чтобы
+      # 160 клиентов нагрузочного профиля в session-режиме не вставали в
+      # очередь и не получали query_wait_timeout. max_connections = 400
       # оставляет запас на прямые клиентские подключения.
-      default_pool_size: "20"
+      default_pool_size: "60"
 
   template:
     spec:
@@ -46,11 +48,13 @@ spec:
         - name: pgbouncer
           resources:
             requests:
-              cpu: 50m
-              memory: 64Mi
-            limits:
-              cpu: 200m
+              cpu: 100m
               memory: 128Mi
+            limits:
+              # 200m не хватало на TLS и разбор 160 клиентских сессий:
+              # пулер становился узким местом раньше PostgreSQL.
+              cpu: "1"
+              memory: 512Mi
       topologySpreadConstraints:
         - maxSkew: 1
           topologyKey: topology.kubernetes.io/zone
