@@ -32,12 +32,10 @@ from lab.report import RunReport, utc_now  # noqa: E402
 from lab.workload import ClientWorkload  # noqa: E402
 from variants.cnpg import CloudNativePG  # noqa: E402
 from variants.percona import Percona  # noqa: E402
-from variants.postgres_ha import PostgresHA  # noqa: E402
 from variants.stackgres import StackGres  # noqa: E402
 from variants.zalando import Zalando  # noqa: E402
 
 CLASSES = {
-    "postgres-ha": PostgresHA,
     "postgres-cnpg": CloudNativePG,
     "postgres-zalando": Zalando,
     "postgres-percona": Percona,
@@ -316,24 +314,49 @@ def load(variant, report: RunReport, config: Config) -> None:
     одновременно делят 2 vCPU узла и искажают сравнение.
     """
 
-    variant.psql("CREATE SCHEMA IF NOT EXISTS e2e", database="lab")
+    # Сценарий rpo только что переключил primary. Если стартовать генераторы
+    # сразу, часть клиентов не подключится к ещё не готовому кластеру, и TPS
+    # с перцентилями будут занижены. Ждём готовности явно.
+    variant.wait_ready()
+
+    variant.psql("CREATE SCHEMA IF NOT EXISTS e2e", database=variant.database)
     variant.psql(
         "CREATE TABLE IF NOT EXISTS e2e.load ("
         "id bigserial primary key, client int not null, payload text, "
         "ts timestamptz default now())",
-        database="lab",
+        database=variant.database,
     )
     # Чистый старт: иначе диск заполнится прошлыми прогонами, а TPS будет
     # падать на autovacuum.
-    variant.psql("TRUNCATE e2e.load", database="lab")
+    variant.psql("TRUNCATE e2e.load", database=variant.database)
     try:
-        variant.psql("GRANT ALL ON TABLE e2e.load TO lab", database="lab")
-        variant.psql("GRANT USAGE, CREATE ON SCHEMA e2e TO lab", database="lab")
-        variant.psql("GRANT ALL ON SEQUENCE e2e.load_id_seq TO lab", database="lab")
+        variant.psql(f"GRANT ALL ON TABLE e2e.load TO {variant.user}", database=variant.database)
+        variant.psql(f"GRANT USAGE, CREATE ON SCHEMA e2e TO {variant.user}", database=variant.database)
+        variant.psql(f"GRANT ALL ON SEQUENCE e2e.load_id_seq TO {variant.user}", database=variant.database)
     except KubectlError:
         pass
 
-    client = LoadClient(variant.kubectl, variant.load_config())
+    primary_node = None
+    try:
+        primary_node = variant.kubectl.pod_node(variant.primary_pod())
+    except (KubectlError, TimeoutError):
+        pass
+    # Генератор на узле с primary делил бы CPU с базой, поэтому нагрузка
+    # идёт с остальных узлов. Автоматически — по одному поду на узел.
+    load_nodes = [
+        node.name for node in variant.kubectl.nodes() if node.name != primary_node
+    ]
+    if load_nodes:
+        generators = min(config.load_generators or len(load_nodes), len(load_nodes))
+        nodes: tuple[str, ...] = tuple(load_nodes[:generators])
+    else:
+        generators = config.load_generators or 1
+        nodes = ()
+
+    client = LoadClient(
+        variant.kubectl,
+        variant.load_config(generators=generators, nodes=nodes),
+    )
     client.create()
     started = time.monotonic()
     samples: list[dict] = []
@@ -353,7 +376,10 @@ def load(variant, report: RunReport, config: Config) -> None:
         **result.to_dict(),
         "clients": config.load_clients,
         "jobs": config.load_jobs,
+        "clients_total": config.load_clients * result.generators,
         "payload_bytes": config.load_payload_bytes,
+        "primary_node": primary_node,
+        "load_nodes": list(nodes),
         "lag_samples": len(samples),
         "replication_lag": merge_lag(samples),
     }
@@ -373,25 +399,25 @@ def load(variant, report: RunReport, config: Config) -> None:
 
 def rpo(variant, report: RunReport, config: Config) -> None:
     name = variant.name
-    variant.psql("CREATE SCHEMA IF NOT EXISTS e2e", database="lab")
+    variant.psql("CREATE SCHEMA IF NOT EXISTS e2e", database=variant.database)
     variant.psql(
         "CREATE TABLE IF NOT EXISTS e2e.writer ("
         "thread int not null, seq bigint not null, payload text, "
         "ts timestamptz default now(), primary key (thread, seq))",
-        database="lab",
+        database=variant.database,
     )
     try:
         # Чистый старт: иначе writer с seq=0 упирается в строки прошлого
         # прогона и ни одна запись не подтверждается.
-        variant.psql("TRUNCATE e2e.writer", database="lab")
+        variant.psql("TRUNCATE e2e.writer", database=variant.database)
     except KubectlError:
         pass
     try:
-        variant.psql("GRANT ALL ON TABLE e2e.writer TO lab", database="lab")
+        variant.psql(f"GRANT ALL ON TABLE e2e.writer TO {variant.user}", database=variant.database)
     except KubectlError:
         pass
     try:
-        variant.psql("GRANT USAGE, CREATE ON SCHEMA e2e TO lab", database="lab")
+        variant.psql(f"GRANT USAGE, CREATE ON SCHEMA e2e TO {variant.user}", database=variant.database)
     except KubectlError:
         pass
 
@@ -434,7 +460,7 @@ def rpo(variant, report: RunReport, config: Config) -> None:
     try:
         raw = variant.psql(
             "SELECT thread || ':' || max(seq) FROM e2e.writer GROUP BY thread",
-            database="lab",
+            database=variant.database,
         )
         for line in raw.splitlines():
             if ":" in line:
@@ -448,22 +474,31 @@ def rpo(variant, report: RunReport, config: Config) -> None:
     loss = compute_loss(summary.confirmed, present, summary.errors)
     elapsed = time.monotonic() - started
     confirmed_total = loss.confirmed_total
+    # Критерий валидности RPO — не маркеры START/STOP, а подтверждённый
+    # префикс: если клиент подтвердил хотя бы одну строку, потери считаются
+    # по непрерывному префиксу seq и результат достоверен. Маркеры нужны
+    # только для скорости записи; при чтении большого лога через туннель
+    # они иногда теряются, и раньше это ошибочно валило прогон.
+    writer_ok = confirmed_total > 0
+    markers_ok = summary.started_at is not None and summary.stopped_at is not None
     # Скорость считаем по времени жизни писателя, а не по всему сценарию:
     # в elapsed входит ожидание failover и восстановления.
     write_duration = None
-    if summary.started_at is not None and summary.stopped_at is not None:
+    if markers_ok:
         write_duration = summary.stopped_at - summary.started_at
     report.add_scenario(
         name,
         "rpo",
-        "pass" if failover_ok else "fail",
+        "pass" if (failover_ok and writer_ok) else "fail",
         metrics={
             "old_primary": old,
             "t_first_write_s": round(write_elapsed, 2) if write_elapsed >= 0 else None,
             "write_error": write_error[:300] if write_error else "",
             "duration_s": round(elapsed, 2),
             "write_duration_s": round(write_duration, 2) if write_duration else None,
-            "threads": config.threads,
+            "writer_log": "ok" if writer_ok else "empty",
+            "writer_markers": "ok" if markers_ok else "missing",
+            "threads_configured": config.threads,
             "payload_bytes": config.payload_bytes,
             "confirmed_per_s": (
                 round(confirmed_total / write_duration, 1)

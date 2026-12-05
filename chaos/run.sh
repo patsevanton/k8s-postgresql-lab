@@ -15,7 +15,7 @@ NAMESPACE="${CHAOS_NAMESPACE:-postgresql-lab}"
 CONTEXT_SUFFIX="${CHAOS_CONTEXT_SUFFIX:--e2e}"
 DEFAULT_DURATION="${CHAOS_DEFAULT_DURATION:-120s}"
 
-VARIANTS="postgres-cnpg postgres-zalando postgres-percona postgres-ha postgres-stackgres"
+VARIANTS="postgres-cnpg postgres-zalando postgres-percona postgres-stackgres"
 
 die() {
     echo "ошибка: $*" >&2
@@ -42,7 +42,7 @@ usage() {
   help                               эта справка
 
 Аргументы:
-  вариант   postgres-cnpg | postgres-zalando | postgres-percona | postgres-ha | postgres-stackgres
+  вариант   postgres-cnpg | postgres-zalando | postgres-percona | postgres-stackgres
   длит.     длительность с единицей: 60s, 2m; без единицы — секунды
   задержка  latency для delay, по умолчанию 50ms
 
@@ -106,9 +106,6 @@ variant_label_selector() {
         postgres-percona)
             echo "postgres-operator.crunchydata.com/cluster=postgres-percona,postgres-operator.crunchydata.com/data=postgres"
             ;;
-        postgres-ha)
-            echo "app.kubernetes.io/name=postgres-ha,app.kubernetes.io/instance=postgres-ha"
-            ;;
         postgres-stackgres)
             echo "app=StackGresCluster,stackgres.io/cluster-name=postgres-stackgres,stackgres.io/cluster=true"
             ;;
@@ -125,9 +122,6 @@ variant_labels_yaml() {
             ;;
         postgres-percona)
             echo "{postgres-operator.crunchydata.com/cluster: postgres-percona, postgres-operator.crunchydata.com/data: postgres}"
-            ;;
-        postgres-ha)
-            echo "{app.kubernetes.io/name: postgres-ha, app.kubernetes.io/instance: postgres-ha}"
             ;;
         postgres-stackgres)
             echo '{app: StackGresCluster, stackgres.io/cluster-name: postgres-stackgres, stackgres.io/cluster: "true"}'
@@ -169,10 +163,6 @@ primary_pod() {
             pod="$(kubectl -n "$NAMESPACE" get pods \
                 -l postgres-operator.crunchydata.com/cluster=postgres-percona,postgres-operator.crunchydata.com/role=primary \
                 -o jsonpath='{.items[0].metadata.name}' 2>/dev/null || true)"
-            ;;
-        postgres-ha)
-            pod="$(kubectl -n "$NAMESPACE" get lease postgres-ha \
-                -o jsonpath='{.spec.holderIdentity}' 2>/dev/null || true)"
             ;;
         postgres-stackgres)
             # Patroni 4 помечает лидера role=primary, старые версии — role=master.
