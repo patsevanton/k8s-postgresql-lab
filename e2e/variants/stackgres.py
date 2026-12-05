@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import time
+
 from lab.cluster import KubectlError
 from variants.base import Variant
 
@@ -58,6 +60,19 @@ class StackGres(Variant):
             "нет пода с role=primary или role=master",
         )
 
+    def _webhook_ca_ready(self) -> bool:
+        try:
+            payload = self.kubectl.json(
+                ["get", "mutatingwebhookconfiguration", "stackgres-operator"]
+            )
+        except KubectlError:
+            return False
+        bundles = [
+            (hook.get("clientConfig") or {}).get("caBundle")
+            for hook in payload.get("webhooks", [])
+        ]
+        return bool(bundles) and all(bundles)
+
     def install(self) -> None:
         self.helm_repo_add(
             "stackgres-charts",
@@ -85,6 +100,22 @@ class StackGres(Variant):
             "sgpoolconfigs.stackgres.io",
         ):
             self.wait_crd(crd)
+        # При первом старте оператор выпускает сертификат webhook и
+        # перезапускает сам себя, чтобы подхватить его. rollout status
+        # возвращается ещё до этого перезапуска, caBundle webhook пуст, и
+        # apply CR падает с x509 unknown authority. Ждём заполнения caBundle.
+        deadline = time.monotonic() + 300
+        while time.monotonic() < deadline:
+            if self._webhook_ca_ready():
+                break
+            time.sleep(5)
+        else:
+            raise TimeoutError("stackgres webhook caBundle не заполнен за 300с")
+        self.kubectl.run(
+            ["rollout", "status", "deployment/stackgres-operator",
+             "-n", "stackgres", "--timeout=300s"],
+            timeout=330,
+        )
         self.apply_file("operators/stackgres/instance-profile.yaml")
         self.apply_file("operators/stackgres/postgres-config.yaml")
         self.apply_file("operators/stackgres/pooling-config.yaml")
@@ -119,7 +150,9 @@ class StackGres(Variant):
         # Базовый wait_ready ждёт Deployment пулера по имени хоста. У StackGres
         # пулер — sidecar, отдельного Deployment нет, поэтому проверяем только
         # готовность подов данных и потоковую репликацию.
-        timeout = timeout or self.config.ready_timeout
+        # Три пода по пять контейнеров с Patroni на 2 vCPU поднимаются дольше
+        # десяти минут, поэтому базового лимита 600с не хватает.
+        timeout = timeout or max(self.config.ready_timeout, 1200)
 
         def ready() -> bool:
             pods = {pod.name: pod for pod in self.kubectl.pods()}
