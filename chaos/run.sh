@@ -15,7 +15,7 @@ NAMESPACE="${CHAOS_NAMESPACE:-postgresql-lab}"
 CONTEXT_SUFFIX="${CHAOS_CONTEXT_SUFFIX:--e2e}"
 DEFAULT_DURATION="${CHAOS_DEFAULT_DURATION:-120s}"
 
-VARIANTS="postgres-cnpg postgres-zalando postgres-percona postgres-ha"
+VARIANTS="postgres-cnpg postgres-zalando postgres-percona postgres-ha postgres-stackgres"
 
 die() {
     echo "ошибка: $*" >&2
@@ -42,7 +42,7 @@ usage() {
   help                               эта справка
 
 Аргументы:
-  вариант   postgres-cnpg | postgres-zalando | postgres-percona | postgres-ha
+  вариант   postgres-cnpg | postgres-zalando | postgres-percona | postgres-ha | postgres-stackgres
   длит.     длительность с единицей: 60s, 2m; без единицы — секунды
   задержка  latency для delay, по умолчанию 50ms
 
@@ -109,6 +109,9 @@ variant_label_selector() {
         postgres-ha)
             echo "app.kubernetes.io/name=postgres-ha,app.kubernetes.io/instance=postgres-ha"
             ;;
+        postgres-stackgres)
+            echo "app=StackGresCluster,stackgres.io/cluster-name=postgres-stackgres,stackgres.io/cluster=true"
+            ;;
     esac
 }
 
@@ -125,6 +128,9 @@ variant_labels_yaml() {
             ;;
         postgres-ha)
             echo "{app.kubernetes.io/name: postgres-ha, app.kubernetes.io/instance: postgres-ha}"
+            ;;
+        postgres-stackgres)
+            echo '{app: StackGresCluster, stackgres.io/cluster-name: postgres-stackgres, stackgres.io/cluster: "true"}'
             ;;
     esac
 }
@@ -167,6 +173,17 @@ primary_pod() {
         postgres-ha)
             pod="$(kubectl -n "$NAMESPACE" get lease postgres-ha \
                 -o jsonpath='{.spec.holderIdentity}' 2>/dev/null || true)"
+            ;;
+        postgres-stackgres)
+            # Patroni 4 помечает лидера role=primary, старые версии — role=master.
+            pod="$(kubectl -n "$NAMESPACE" get pods \
+                -l app=StackGresCluster,stackgres.io/cluster-name=postgres-stackgres,role=primary \
+                -o jsonpath='{.items[0].metadata.name}' 2>/dev/null || true)"
+            if [[ -z "$pod" ]]; then
+                pod="$(kubectl -n "$NAMESPACE" get pods \
+                    -l app=StackGresCluster,stackgres.io/cluster-name=postgres-stackgres,role=master \
+                    -o jsonpath='{.items[0].metadata.name}' 2>/dev/null || true)"
+            fi
             ;;
     esac
     [[ -n "$pod" ]] || die "не удалось определить primary у $variant"

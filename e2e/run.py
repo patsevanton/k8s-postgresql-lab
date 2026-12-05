@@ -33,6 +33,7 @@ from lab.workload import ClientWorkload  # noqa: E402
 from variants.cnpg import CloudNativePG  # noqa: E402
 from variants.percona import Percona  # noqa: E402
 from variants.postgres_ha import PostgresHA  # noqa: E402
+from variants.stackgres import StackGres  # noqa: E402
 from variants.zalando import Zalando  # noqa: E402
 
 CLASSES = {
@@ -40,6 +41,7 @@ CLASSES = {
     "postgres-cnpg": CloudNativePG,
     "postgres-zalando": Zalando,
     "postgres-percona": Percona,
+    "postgres-stackgres": StackGres,
 }
 
 

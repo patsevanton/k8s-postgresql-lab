@@ -1,0 +1,18 @@
+# Параметры PostgreSQL для StackGres. Значения совпадают с остальными
+# вариантами, чтобы нагрузочный профиль шёл в одинаковых условиях:
+# 512 МБ shared_buffers и 200 соединений на 2 ГиБ памяти.
+#
+#   kubectl apply -f operators/stackgres/postgres-config.yaml
+
+apiVersion: stackgres.io/v1
+kind: SGPostgresConfig
+metadata:
+  name: postgres-stackgres
+  namespace: postgresql-lab
+  labels:
+    app.kubernetes.io/part-of: postgresql-lab
+spec:
+  postgresVersion: "18"
+  postgresql.conf:
+    max_connections: "200"
+    shared_buffers: "512MB"

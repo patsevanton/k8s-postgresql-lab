@@ -1,0 +1,111 @@
+# PostgreSQL-кластер под управлением StackGres 1.19.7.
+#
+#   kubectl apply -f operators/stackgres/instance-profile.yaml
+#   kubectl apply -f operators/stackgres/postgres-config.yaml
+#   kubectl apply -f operators/stackgres/pooling-config.yaml
+#   kubectl apply -f operators/stackgres/postgres-cluster.yaml
+#
+# instances: 3 — primary и две реплики, переключение делает Patroni внутри
+# оператора через Kubernetes. PostgreSQL 18.7 — тот же минор, что у остальных
+# вариантов; StackGres добавил его в 1.19.6.
+#
+# PgBouncer здесь не отдельный CR, а sidecar в каждом поде с базой:
+# postgresServices.primary создаёт сервис postgres-stackgres:5432, который
+# через Envoy ведёт в PgBouncer sidecar; :5433 — порт репликации. replicas —
+# postgres-stackgres-replicas. Поэтому подов у варианта три, а не шесть, как у
+# операторов с отдельными репликами пулера.
+#
+# Пользователя lab StackGres не создаёт: оператор заводит только superuser,
+# replication и authenticator. Стенд ходит суперпользователем postgres, его
+# пароль лежит в секрете postgres-stackgres, ключ superuser-password.
+
+apiVersion: stackgres.io/v1
+kind: SGCluster
+metadata:
+  name: postgres-stackgres
+  namespace: postgresql-lab
+  labels:
+    app.kubernetes.io/part-of: postgresql-lab
+spec:
+  instances: 3
+
+  postgres:
+    # 18.7 — последний минор ветки 18, тот же, что у остальных вариантов.
+    version: "18.7"
+
+  sgInstanceProfile: postgres-stackgres
+  configurations:
+    sgPostgresConfig: postgres-stackgres
+    sgPoolingConfig: postgres-stackgres
+
+  pods:
+    persistentVolume:
+      # 20 ГиБ: нагрузочный профиль пишет сотни мегабайт за минуты.
+      size: 20Gi
+      # Класс задаём явно: default StorageClass в кластере — yc-network-hdd.
+      storageClass: yc-network-ssd
+
+    # Лимиты patroni берутся из SGInstanceProfile. Запросы заданы здесь явно:
+    # профиль production иначе ставит patroni запрос и лимит равными 1 CPU /
+    # 2Gi, и вариант запрашивал бы втрое больше остальных. Sidecar-контейнеры
+    # тоже получают небольшие запросы, чтобы на трёх узлах поместились все
+    # пять вариантов. Fluent-bit в поде не запускается: он включается только
+    # при настроенном distributedLogs.
+    resources:
+      containers:
+        patroni:
+          requests:
+            cpu: 100m
+            memory: 256Mi
+          limits:
+            cpu: "1"
+            memory: 2Gi
+        envoy:
+          requests:
+            cpu: 10m
+            memory: 32Mi
+        pgbouncer:
+          requests:
+            cpu: 50m
+            memory: 64Mi
+        postgres-util:
+          requests:
+            cpu: 10m
+            memory: 32Mi
+        prometheus-postgres-exporter:
+          requests:
+            cpu: 10m
+            memory: 32Mi
+        cluster-controller:
+          requests:
+            cpu: 20m
+            memory: 128Mi
+      # setup-filesystem — единственный init-контейнер, который запускается
+      # при обычном старте; остальные появляются только под dbops и обновление
+      # мажорной версии. Профиль init-контейнерам ресурсы не задаёт, поэтому
+      # маленький запрос выставлен здесь явно, чтобы контейнер не оказался
+      # BestEffort. На планирование пода он не влияет: сумма контейнеров выше.
+      initContainers:
+        setup-filesystem:
+          requests:
+            cpu: 10m
+            memory: 32Mi
+
+    # По одному поду в каждой зоне. Жёсткую anti-affinity по хосту StackGres
+    # включает сам в production-профиле; zone spread задаёт разложение по
+    # трём зонам стенда.
+    scheduling:
+      topologySpreadConstraints:
+        - maxSkew: 1
+          topologyKey: topology.kubernetes.io/zone
+          whenUnsatisfiable: DoNotSchedule
+          labelSelector:
+            matchLabels:
+              app: StackGresCluster
+              stackgres.io/cluster-name: postgres-stackgres
+
+  postgresServices:
+    primary:
+      type: ClusterIP
+    replicas:
+      type: ClusterIP

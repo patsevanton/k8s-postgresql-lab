@@ -68,9 +68,10 @@ kubectl -n chaos-mesh get pods -l app.kubernetes.io/component=chaos-daemon -o wi
 
 Селекторы primary различаются: у CloudNativePG это `status.currentPrimary`,
 у Zalando — метка `spilo-role=master`, у Percona — метка `role=primary`,
-у postgres-ha — держатель Lease `postgres-ha`. `run.sh` резолвит их сам и
-передаёт в эксперимент явные имена подов, поэтому подмена пода во время
-эксперимента не расширяет область поражения.
+у postgres-ha — держатель Lease `postgres-ha`, у StackGres — метка
+`role=primary` (в старых версиях Patroni — `role=master`). `run.sh` резолвит
+их сам и передаёт в эксперимент явные имена подов, поэтому подмена пода во
+время эксперимента не расширяет область поражения.
 
 ### `zone-partition` — это не отказ зоны
 

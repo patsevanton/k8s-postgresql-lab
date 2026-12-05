@@ -1,0 +1,18 @@
+# Профиль ресурсов для подов StackGres. В SGInstanceProfile задаются лимиты
+# контейнера patroni, который запускает и Patroni, и PostgreSQL; запросы
+# уменьшены в SGCluster через pods.resources, чтобы под занимал столько же,
+# сколько у остальных вариантов: 210m / 576Mi в запросе на под и 1 CPU / 2Gi
+# в лимите patroni.
+#
+#   kubectl apply -f operators/stackgres/instance-profile.yaml
+
+apiVersion: stackgres.io/v1
+kind: SGInstanceProfile
+metadata:
+  name: postgres-stackgres
+  namespace: postgresql-lab
+  labels:
+    app.kubernetes.io/part-of: postgresql-lab
+spec:
+  cpu: "1"
+  memory: 2Gi
