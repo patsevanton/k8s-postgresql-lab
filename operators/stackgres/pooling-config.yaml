@@ -1,0 +1,25 @@
+# Настройка встроенного PgBouncer StackGres. Пулер — sidecar в поде с базой,
+# а не отдельный Deployment: сервис postgres-stackgres:5432 идёт через Envoy
+# в PgBouncer этого же пода. Порт 5433 в сервисе — репликация, не клиентский.
+#
+# session — значение по умолчанию PgBouncer; у postgres-ha и Zalando в дефолте
+# чарта и CR стоит transaction, поэтому для одинаковых условий замера режим
+# задан явно и здесь. 20 серверных соединений на под × 3 пода ≈ 60;
+# max_connections = 200 оставляет запас на прямые клиентские подключения и
+# нагрузочный профиль.
+#
+#   kubectl apply -f operators/stackgres/pooling-config.yaml
+
+apiVersion: stackgres.io/v1
+kind: SGPoolingConfig
+metadata:
+  name: postgres-stackgres
+  namespace: postgresql-lab
+  labels:
+    app.kubernetes.io/part-of: postgresql-lab
+spec:
+  pgBouncer:
+    pgbouncer.ini:
+      pgbouncer:
+        pool_mode: session
+        default_pool_size: "20"

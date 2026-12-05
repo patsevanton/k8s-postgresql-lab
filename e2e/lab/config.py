@@ -14,6 +14,7 @@ VARIANTS = (
     "postgres-cnpg",
     "postgres-zalando",
     "postgres-percona",
+    "postgres-stackgres",
 )
 
 
