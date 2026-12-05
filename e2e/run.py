@@ -407,8 +407,8 @@ def rpo(variant, report: RunReport, config: Config) -> None:
         database=variant.database,
     )
     try:
-        # Чистый старт: иначе writer с seq=0 упирается в строки прошлого
-        # прогона и ни одна запись не подтверждается.
+        # Чистый старт: иначе writer с seq=0 упирается в уже записанные
+        # строки и ни одна запись не подтверждается.
         variant.psql("TRUNCATE e2e.writer", database=variant.database)
     except KubectlError:
         pass
@@ -478,7 +478,7 @@ def rpo(variant, report: RunReport, config: Config) -> None:
     # префикс: если клиент подтвердил хотя бы одну строку, потери считаются
     # по непрерывному префиксу seq и результат достоверен. Маркеры нужны
     # только для скорости записи; при чтении большого лога через туннель
-    # они иногда теряются, и раньше это ошибочно валило прогон.
+    # они иногда теряются, и это ошибочно валило прогон.
     writer_ok = confirmed_total > 0
     markers_ok = summary.started_at is not None and summary.stopped_at is not None
     # Скорость считаем по времени жизни писателя, а не по всему сценарию:

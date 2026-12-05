@@ -131,7 +131,7 @@ def _us_to_ms(value: int | None) -> float | None:
 
 
 def pod_names(config: LoadConfig) -> list[str]:
-    """Имена подов-генераторов. Один под сохраняет прежнее имя `e2e-load`."""
+    """Имена подов-генераторов. При одном генераторе под называется `e2e-load`."""
 
     count = max(config.generators, len(config.nodes), 1)
     if count == 1:
