@@ -31,6 +31,12 @@ spec:
     - name: instance1
       replicas: 3
 
+      # Метка нужна VMPodScrape, чтобы выбрать только поды с базой, а не
+      # pgBouncer. Сам оператор эту метку не ставит.
+      metadata:
+        labels:
+          postgres-exporter: "true"
+
       resources:
         requests:
           cpu: 100m
@@ -68,7 +74,44 @@ spec:
               postgres-operator.crunchydata.com/cluster: percona
               postgres-operator.crunchydata.com/data: postgres
 
+      # PGO не ставит postgres_exporter и не публикует порт 9187 в своих
+      # сервисах. Экспортёр добавляем sidecar'ом: он ходит в PostgreSQL на
+      # localhost:5432, поэтому отдельный под не подошёл бы. Пароль берём из
+      # секрета суперпользователя, который создаёт оператор; для прода нужна
+      # отдельная роль с pg_monitor.
+      sidecars:
+        - name: postgres-exporter
+          image: quay.io/prometheuscommunity/postgres-exporter:v0.20.1
+          ports:
+            - name: metrics
+              containerPort: 9187
+              protocol: TCP
+          env:
+            - name: DATA_SOURCE_URI
+              value: "localhost:5432/postgres?sslmode=require"
+            - name: DATA_SOURCE_USER
+              valueFrom:
+                secretKeyRef:
+                  name: percona-pguser-postgres
+                  key: user
+            - name: DATA_SOURCE_PASS
+              valueFrom:
+                secretKeyRef:
+                  name: percona-pguser-postgres
+                  key: password
+          resources:
+            requests:
+              cpu: 10m
+              memory: 32Mi
+            limits:
+              cpu: 100m
+              memory: 128Mi
+
   users:
+    # PGO не создаёт postgres-пользователя по умолчанию: без этой строки нет
+    # секрета percona-pguser-postgres, из которого postgres_exporter берёт
+    # логин суперпользователя.
+    - name: postgres
     - name: lab
       databases:
         - lab

@@ -6,5 +6,9 @@ terraform {
       source  = "yandex-cloud/yandex"
       version = "~> 0.248.0"
     }
+    helm = {
+      source  = "hashicorp/helm"
+      version = "~> 3.0"
+    }
   }
 }

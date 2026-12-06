@@ -131,6 +131,14 @@ resource "yandex_vpc_security_group" "nodes" {
     predefined_target = "loadbalancer_healthchecks"
   }
 
+  ingress {
+    description    = "NodePort range for LoadBalancer services (Traefik ingress)"
+    protocol       = "TCP"
+    from_port      = 30000
+    to_port        = 32767
+    v4_cidr_blocks = ["0.0.0.0/0"]
+  }
+
   dynamic "ingress" {
     for_each = var.allow_ssh_from_admin ? [1] : []
 
