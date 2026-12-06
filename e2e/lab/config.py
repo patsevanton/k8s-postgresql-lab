@@ -79,6 +79,15 @@ class Config:
     recovery_timeout: float = 300.0
     drain_timeout: float = 120.0
     ready_timeout: float = 600.0
+    # Бэкап и восстановление: базовый бэкап 20-гигабайтного PVC и PITR в
+    # новый кластер укладываются в полчаса, но на холодном образе плагина
+    # дольше. Таймауты раздельные, чтобы ожидание бэкапа не съедало лимит
+    # восстановления.
+    backup_timeout: float = 1800.0
+    restore_timeout: float = 1800.0
+    # Плагин CloudNativePG выбирается флагом: Barman Cloud и WAL-G — два
+    # разных CNPG-I плагина, одновременно они на одном кластере не живут.
+    cnpg_plugin: str = "barman"
     report_dir: Path = field(default_factory=lambda: ARTIFACTS_DIR)
     run_id: str = ""
     destructive: bool = False
@@ -103,6 +112,12 @@ class Config:
         unknown_paths = sorted(set(load_paths) - {"service", "pgbouncer"})
         if unknown_paths:
             raise ValueError(f"неизвестные пути нагрузки: {', '.join(unknown_paths)}")
+        cnpg_plugin = os.environ.get("E2E_CNPG_PLUGIN", cls.cnpg_plugin)
+        if cnpg_plugin not in {"barman", "walg"}:
+            raise ValueError(
+                f"неизвестный плагин CloudNativePG: {cnpg_plugin} "
+                "(ожидался barman или walg)"
+            )
         return cls(
             namespace=os.environ.get("E2E_NAMESPACE", cls.namespace),
             variants=variants,
@@ -122,6 +137,9 @@ class Config:
             recovery_timeout=_env_float("E2E_RECOVERY_TIMEOUT", cls.recovery_timeout),
             drain_timeout=_env_float("E2E_DRAIN_TIMEOUT", cls.drain_timeout),
             ready_timeout=_env_float("E2E_READY_TIMEOUT", cls.ready_timeout),
+            backup_timeout=_env_float("E2E_BACKUP_TIMEOUT", cls.backup_timeout),
+            restore_timeout=_env_float("E2E_RESTORE_TIMEOUT", cls.restore_timeout),
+            cnpg_plugin=cnpg_plugin,
             report_dir=Path(os.environ.get("E2E_REPORT_DIR", ARTIFACTS_DIR)),
             run_id=os.environ.get("E2E_RUN_ID", ""),
             destructive=_env_bool("E2E_DESTRUCTIVE", False),

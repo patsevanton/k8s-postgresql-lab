@@ -419,6 +419,55 @@ TPS и число транзакций — сумма по пяти генера
 - Percona [#1850](https://github.com/percona/percona-postgresql-operator/issues/1850) — pgBouncer после смены лидера ждёт `server_login_retry` секунд, клиент получает `FATAL: SSL required`. В стенде обойдено настройкой `server_login_retry: "1"`; в 3.1.1 исправления нет. 2026-11-25 мейнтейнеры решили не уменьшать ретрай, а слать `RECONNECT` по колбэку Patroni при смене роли; настройка остаётся в CR до реализации.
 - Открытых issue, кроме этой задачи, в репозитории нет; все PR смержены.
 
+## Бэкапы и восстановление
+
+Стенд проверяет не только отказ, но и полный цикл бэкапа: снять базовый бэкап в объектное хранилище, изменить данные, восстановить кластер на момент сразу после бэкапа и убедиться, что контрольная строка вернулась, а изменение после точки восстановления — нет. Хранилище — S3-совместимый [Yandex Object Storage](https://yandex.cloud/ru/docs/storage/), у каждого оператора свой штатный инструмент.
+
+| Вариант | Бэкап | Восстановление |
+|---|---|---|
+| `postgres-cnpg` | CNPG-I плагин: [Barman Cloud](https://github.com/cloudnative-pg/plugin-barman-cloud) (`ObjectStore` + CR `Backup`) или WAL-G (`BackupConfig` + CR `Backup`) | `bootstrap.recovery` из `externalClusters[].plugin`, PITR по `targetTime` |
+| `postgres-zalando` | WAL-G в поде мастера: `postgres_backup.sh` + `wal-g backup-push` | `spec.clone` с `timestamp` и `s3_wal_path` |
+| `postgres-percona` | [pgBackRest](https://github.com/pgbackrest/pgbackrest): CR `PerconaPGBackup` и репозиторий `repo1` | `dataSource.postgresCluster` и `--type=time --target` |
+| `postgres-stackgres` | WAL-G через `SGObjectStorage`: CR `SGBackup` | `initialData.restore.fromBackup` и `pointInTimeRecovery.restoreToTimestamp` |
+
+Встроенный `barmanObjectStore` в CloudNativePG здесь намеренно не используется: в 1.30 он оставлен для совместимости, а развитие перешло к CNPG-I плагинам. Оба плагина — Barman Cloud и WAL-G — требуют cert-manager, ставятся в namespace оператора (`cnpg-system`) и включаются флагом: два WAL-архиватора на одном кластере не уживаются. Базовой установке (`run.py install`) плагины и S3-ключи не нужны.
+
+**Хранилище.** Terraform создаёт бакет и отдельный сервисный аккаунт бэкапов со статическим ключом:
+
+```bash
+cd terraform
+terraform apply
+terraform output -raw backup_bucket
+terraform output -raw backup_access_key
+terraform output -raw backup_secret_key
+```
+
+Имя бакета по умолчанию — `<cluster_name>-pg-backups-<folder_id>`, переопределяется переменной `backup_bucket`. У сервисного аккаунта только `storage.editor` на этот бакет, а не на весь каталог. `force_destroy` намеренно не выставлен: `terraform destroy` удаляет кластер стенда, но не бэкапы — бакет нужно очистить вручную. Endpoint — `https://storage.yandexcloud.net`, регион — `ru-central1`, стиль адресации — path-style: Object Storage не поддерживает виртуальный стиль `bucket.endpoint`.
+
+**Параметры и ключи.** Общие для всех четырёх вариантов значения лежат в ConfigMap и Secret `pg-backup-s3`; операторы читают их по-разному (Zalando — через `spec.env`, CloudNativePG — ссылками на Secret, остальные — в CR):
+
+```bash
+cp operators/backup/s3-configmap.example.yaml operators/backup/s3-configmap.yaml
+cp operators/backup/s3-secret.example.yaml operators/backup/s3-secret.yaml
+# подставьте бакет и ключи из terraform output
+kubectl apply -f operators/backup/s3-configmap.yaml
+kubectl apply -f operators/backup/s3-secret.yaml
+```
+
+Заполненные `s3-configmap.yaml`, `s3-secret.yaml` и `operators/percona/backup-pgbackrest-secret.yaml` в `.gitignore`: имя бакета и ключ в репозиторий не попадают.
+
+**Сценарий.** `e2e` патчит живой CR оператора, снимает бэкап штатным инструментом, пишет строку `id = 2` после точки восстановления, поднимает клон в новый кластер и проверяет, что строка `id = 1` вернулась, а `id = 2` — нет. Исходный `spec` восстанавливается в `finally`, поэтому базовые CR в репозитории не меняются:
+
+```bash
+cd e2e
+python3 run.py backup --variants postgres-cnpg
+python3 run.py backup --variants postgres-cnpg --cnpg-plugin walg
+```
+
+Сценарий рассчитан на один вариант за прогон: каждый прогон создаёт клон в хранилище. Отчёт с `backup_s` и `restore_s` пишется в `artifacts/<run_id>/`. Это не замер RTO/RPO: сценарий проверяет корректность восстановления, а не время и допустимую потерю данных.
+
+**Живого прогона бэкапов не было.** В репозитории нет бакета и ключей, поэтому манифесты и код проверены статически (`py_compile`, разбор YAML и JSON), а не запуском. RTO и RPO бэкапов тоже не измерялись — для этого нужен отдельный прогон на стенде.
+
 ## E2E-прогон
 
 Сценарии из раздела «Сценарии сравнения» собраны в скрипты `e2e/`. Зависимостей кроме `kubectl` и `helm` нет: только стандартная библиотека Python 3.11+. Стенд должен быть уже поднят, имя кластера по умолчанию `postgres-lab-e2e` (суффикс `-e2e` — обещание, что стенд одноразовый).
@@ -432,11 +481,13 @@ python3 run.py failover    # удалить primary и замерить окно
 python3 run.py sync-failover  # удалить sync-реплику и проверить переезд
 python3 run.py rpo         # писать под нагрузкой и посчитать потери
 python3 run.py load        # pgbench: TPS и перцентили задержки
+python3 run.py backup      # бэкап в Object Storage и восстановление в клон
 python3 run.py all         # install + collect + failover + sync-failover
 ```
 
-`rpo`, `load` и `drain` меняют данные или вытесняют поды, поэтому в `all`
-не входят. Отчёт (`report.json` и `report.md` с таблицами) пишется в
+`rpo`, `load`, `drain` и `backup` меняют данные или вытесняют поды, поэтому в
+`all` не входят. `backup` вдобавок требует бакет и ключи `pg-backup-s3`.
+Отчёт (`report.json` и `report.md` с таблицами) пишется в
 `e2e/artifacts/<run_id>/`; каталог в `.gitignore`, потому что содержит адреса
 подов. Подробности и переменные окружения — в `e2e/README.md`.
 
@@ -476,7 +527,7 @@ kubectl get pods -n chaos-mesh
 ## Ограничения стенда
 
 - **У PostgreSQL нет официального Helm-чарта.** В Helm есть только community-чарты. Операторы дают больше готовых сценариев и управление через CR, поэтому в стенде четыре оператора.
-- **Бэкапы у Percona выключены.** У [Percona](https://github.com/percona/percona-postgresql-operator) в CR стоит `backups.enabled: false`: с [pgBackRest](https://github.com/pgbackrest/pgbackrest) добавляются объектное хранилище, PVC и отдельные задания. Для сравнения базового кластера они не нужны, включаются отдельно.
+- **Бэкапы у Percona по умолчанию выключены.** У [Percona](https://github.com/percona/percona-postgresql-operator) в CR стоит `backups.enabled: false`: с [pgBackRest](https://github.com/pgbackrest/pgbackrest) добавляются объектное хранилище, PVC и отдельные задания. Для сравнения базового кластера они не нужны; сценарий `run.py backup` включает их merge-патчем на время прогона и возвращает исходный `spec` в `finally`.
 - **RPO 0 не выводится из отказа зоны.** Подтверждённый коммит лежит на primary и sync-реплике. В строгом режиме отказ зоны с sync-репликой не теряет подтверждённое: sync-роль переходит на живую реплику, а до этого запись стоит. Если живых реплик не осталось, запись не возобновится до возврата зоны. Потеря двух зон, региона или диска — это уже бэкапы и PITR; стенд их не проверяет.
 - **Нагрузочный профиль — один вариант за прогон.** Честное сравнение TPS получается только при `--variants <один>`. PVC в манифестах — 20 ГиБ: `helm upgrade` оператора не расширяет уже созданный PVC.
 - **[Zalando](https://github.com/zalando/postgres-operator) тянет образ [Spilo](https://github.com/zalando/spilo) целиком.** Обновление до 18.7 требует новой сборки Spilo.
