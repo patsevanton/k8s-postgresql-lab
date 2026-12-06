@@ -5,15 +5,16 @@
 #   kubectl create namespace postgresql-lab
 #   kubectl apply -f operators/cnpg/postgres-cluster.yaml
 #   kubectl apply -f operators/cnpg/pooler.yaml
+#   kubectl apply -f operators/cnpg/poddisruptionbudget-pooler.yaml
 #
 # Сервис cnpg-pooler:5432 смотрит на primary через rw-сервис
 # кластера. Пользователя cnpg_pooler_pgbouncer, функцию user_search и
 # сертификат для auth_query оператор создаёт сам и убирает, когда у кластера
 # не остаётся ни одного пулера.
 #
-# PDB оператор для пулера не создаёт — в отличие от подов данных. Drain
-# вытесняет под пулера без проверки бюджета; три реплики в разных зонах
-# оставляют две живых.
+# PDB оператор для пулера не создаёт — в отличие от подов данных, — поэтому
+# бюджет добавлен отдельным манифестом poddisruptionbudget-pooler.yaml
+# (maxUnavailable: 1). Без него drain вытесняет под пулера без проверки.
 
 apiVersion: postgresql.cnpg.io/v1
 kind: Pooler

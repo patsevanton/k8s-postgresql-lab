@@ -57,8 +57,20 @@ class Zalando(Variant):
         )
         self.wait_crd("postgresqls.acid.zalan.do")
         self.apply_file("operators/zalando/postgres-cluster.yaml")
+        self.apply_file("operators/zalando/poddisruptionbudget-pooler.yaml")
 
     def uninstall(self) -> None:
+        self.kubectl.run(
+            [
+                "delete",
+                "-f",
+                str(self.repo_path("operators/zalando/poddisruptionbudget-pooler.yaml")),
+                "--ignore-not-found",
+                "--timeout=300s",
+            ],
+            check=False,
+            timeout=330,
+        )
         self.kubectl.run(
             ["delete", "-f", str(self.repo_path("operators/zalando/postgres-cluster.yaml")),
              "--ignore-not-found", "--timeout=300s"],
