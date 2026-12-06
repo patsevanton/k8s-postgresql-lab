@@ -316,7 +316,7 @@ RPO 0 в таблице относится к отказу пода: подтв�
 
 Замеры сняты до включения синхронной репликации во всех вариантах: тогда `synchronous_mode` был только у Zalando, а остальные три работали в async. После изменения конфигурации TPS, лаг и окна записи нужно перемерять; таблицы ниже — результат того прогона, а не текущего режима.
 
-Кластер `postgres-lab-e2e`, Kubernetes 1.35.1, зональный мастер в `ru-central1-d`, шесть узлов `rc1a-pg-ibyn`, `rc1a-pg-izux`, `rc1d-pg-etoq`, `rc1d-pg-idin`, `rc1e-pg-egiw` и `rc1e-pg-irys` (4 vCPU / 32 ГБ, по два в `ru-central1-a`, `ru-central1-d` и `ru-central1-e`), публичных IP у узлов нет. Три варианта с отдельными пулерами развернулись по 6 подов, [StackGres](https://github.com/ongres/stackgres) — по 3: 21 под с данными и пулерами вместе. Замеры сняты при включённых пулерах: у CloudNativePG, Zalando и Percona три реплики pgBouncer, у StackGres — sidecar в поде с базой; путь через пулер проверен отдельным нагрузочным профилем, а также в `functional` и `failover`.
+Кластер `postgres-lab-e2e`, Kubernetes 1.35.1, зональный мастер в `ru-central1-d`, шесть узлов (4 vCPU / 32 ГБ, по два в `ru-central1-a`, `ru-central1-d` и `ru-central1-e`), публичных IP у узлов нет. Три варианта с отдельными пулерами развернулись по 6 подов, [StackGres](https://github.com/ongres/stackgres) — по 3: 21 под с данными и пулерами вместе. Замеры сняты при включённых пулерах: у CloudNativePG, Zalando и Percona три реплики pgBouncer, у StackGres — sidecar в поде с базой; путь через пулер проверен отдельным нагрузочным профилем, а также в `functional` и `failover`.
 
 **Память.** Requests подов данных — 1 ГиБ у CloudNativePG, Zalando и Percona и 1,34 ГиБ у StackGres (сумма шести контейнеров); лимит контейнера с PostgreSQL — 4 ГиБ у всех. Пулеры запрашивают 128 МиБ при лимите 512 МиБ; у StackGres PgBouncer — sidecar с 128 МиБ запроса и 512 МиБ лимита. Запас нужен на `shared_buffers = 1GB` и 400 соединений: при 512 МБ буферов и 200 соединениях лимита 2 ГиБ хватало впритык, и 160 клиентов профиля упирались в память бэкендов.
 
@@ -389,12 +389,12 @@ TPS и число транзакций — сумма по пяти генера
 
 | Узел | Что стоит на узле | Результат |
 |---|---|---|
-| `rc1a-pg-ibyn` | primary [CloudNativePG](https://github.com/cloudnative-pg/cloudnative-pg) (в момент замера), реплика [Percona](https://github.com/percona/percona-postgresql-operator) | заблокирован PDB `cnpg-primary` |
-| `rc1a-pg-izux` | реплика Zalando и пулер CloudNativePG | drain проходит |
-| `rc1d-pg-etoq` | primary Zalando и StackGres | заблокирован PDB `postgres-zalando-pdb` |
-| `rc1d-pg-idin` | primary Percona, пулер CloudNativePG | drain проходит |
-| `rc1e-pg-egiw` | реплики Percona и StackGres, пулер CloudNativePG и pgBouncer Percona | drain проходит |
-| `rc1e-pg-irys` | реплика CloudNativePG, пулер Zalando, системные поды | drain проходит |
+| узел 1, `ru-central1-a` | primary [CloudNativePG](https://github.com/cloudnative-pg/cloudnative-pg) (в момент замера), реплика [Percona](https://github.com/percona/percona-postgresql-operator) | заблокирован PDB `cnpg-primary` |
+| узел 2, `ru-central1-a` | реплика Zalando и пулер CloudNativePG | drain проходит |
+| узел 3, `ru-central1-d` | primary Zalando и StackGres | заблокирован PDB `postgres-zalando-pdb` |
+| узел 4, `ru-central1-d` | primary Percona, пулер CloudNativePG | drain проходит |
+| узел 5, `ru-central1-e` | реплики Percona и StackGres, пулер CloudNativePG и pgBouncer Percona | drain проходит |
+| узел 6, `ru-central1-e` | реплика CloudNativePG, пулер Zalando, системные поды | drain проходит |
 
 Остальные PDB eviction разрешают: у [Percona](https://github.com/percona/percona-postgresql-operator) оба PDB (`set-instance1` и `pgbouncer`) допускают 2 eviction из 3, у [StackGres](https://github.com/ongres/stackgres) — 1 из 3, у [CloudNativePG](https://github.com/cloudnative-pg/cloudnative-pg) PDB реплик — 1 из 2. PDB `cnpg-primary` (`minAvailable: 1` на одном поде) и PDB мастера [Zalando](https://github.com/zalando/postgres-operator) (`disruptionsAllowed: 0`) не дают выселить лидера, поэтому `drain` узла с primary встаёт.
 
