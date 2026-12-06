@@ -475,6 +475,19 @@ TPS и число транзакций — сумма по пяти генера
 
 Встроенный `barmanObjectStore` в CloudNativePG здесь намеренно не используется: в 1.30 он оставлен для совместимости, а развитие перешло к CNPG-I плагинам. Оба плагина — Barman Cloud и WAL-G — требуют cert-manager, ставятся в namespace оператора (`cnpg-system`) и включаются флагом: два WAL-архиватора на одном кластере не уживаются. Базовой установке (`run.py install`) плагины и S3-ключи не нужны.
 
+**Отличия Barman Cloud и WAL-G.** Базовый цикл — базовый бэкап, WAL-архив, PITR и восстановление в новый кластер — у обоих плагинов одинаковый. Выбор зависит от того, что нужно сверх него: инкрементальные бэкапы и клиентское шифрование есть у WAL-G, поддержка Azure в плагине — у Barman Cloud. Часть возможностей WAL-G (`wal-verify`, частичное восстановление, `wal-g copy`) живёт в CLI и через CNPG-плагин не выставляется.
+
+| Возможность | Barman Cloud | WAL-G |
+|---|---|---|
+| Инкрементальный бэкап | нет, запрос открыт в [plugin-barman-cloud#403](https://github.com/cloudnative-pg/plugin-barman-cloud/issues/403); инкремент из Barman 3.18 работает только в режиме Barman-сервера (`backup_method=postgres`), а не в `barman-cloud-*` ([Barman docs](https://github.com/EnterpriseDB/barman/blob/release/3.21.0/docs/user_guide/barman_cloud.rst)) | да, delta-бэкапы (`WALG_DELTA_MAX_STEPS`), в плагине заявлены full и incremental ([README](https://github.com/wal-g/cnpg-plugin-wal-g)) |
+| Шифрование | только серверное: SSE-S3, SSE-KMS, SSE-C и Azure encryption scope; клиентского нет ([cloud_backup.py](https://github.com/EnterpriseDB/barman/blob/release/3.21.0/src/barman/clients/cloud_backup.py)) | клиентское: libsodium, PGP и KMS, в плагине — libsodium ([README](https://github.com/wal-g/cnpg-plugin-wal-g)) |
+| Хранилища в плагине | S3, GCS, Azure ([docs](https://cloudnative-pg.io/plugin-barman-cloud/docs/intro/)) | S3 и GCS; Azure есть в ядре WAL-G, но в плагине не планируется ([README](https://github.com/wal-g/cnpg-plugin-wal-g)) |
+| Политика хранения | одно окно восстановления (`retentionPolicy: 30d`), GFS-политик нет ([docs](https://cloudnative-pg.io/plugin-barman-cloud/docs/retention/), [#677](https://github.com/cloudnative-pg/plugin-barman-cloud/issues/677)) | `minBackupsToKeep`, `deleteBackupsAfter`, `ignoreForManualBackups`; в CLI — `retain`/`before`/`target` и permanent-метки ([docs](https://github.com/wal-g/wal-g/blob/master/docs/PostgreSQL.md)) |
+| Сжатие | gzip, bzip2, lz4, snappy, zstd (xz только для WAL), по умолчанию без сжатия ([docs](https://cloudnative-pg.io/plugin-barman-cloud/docs/compression/)) | lz4, lzma, zstd, brotli, по умолчанию lz4 ([README](https://github.com/wal-g/wal-g)) |
+| Проверка целостности | `barman-cloud-check-wal-archive` — проверяет, что WAL-архив пригоден для нового сервера ([исходник](https://github.com/EnterpriseDB/barman/blob/release/3.21.0/src/barman/clients/cloud_check_wal_archive.py)) | `wal-verify integrity`/`timeline` и `--verify` page checksums при бэкапе ([docs](https://github.com/wal-g/wal-g/blob/master/docs/PostgreSQL.md)) |
+| Формат и совместимость | совместим со встроенным `barmanObjectStore`: бэкапы in-tree поддерживаются и читаются ([docs](https://cloudnative-pg.io/plugin-barman-cloud/docs/migration/)) | свой формат; тот же WAL-G используется в варианте Zalando |
+| Статус плагина | официальный плагин CloudNativePG, замена in-tree | помечен EXPERIMENTAL ([README](https://github.com/wal-g/cnpg-plugin-wal-g)) |
+
 **Хранилище.** Terraform создаёт бакет и отдельный сервисный аккаунт бэкапов со статическим ключом:
 
 ```bash
