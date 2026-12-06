@@ -14,7 +14,7 @@ metadata:
   labels:
     app.kubernetes.io/part-of: postgresql-lab
 spec:
-  # 2 CPU / 4 GiB: 400 соединений и 1 GiB shared_buffers. На 1 CPU / 2 GiB
-  # 160 клиентов нагрузочного профиля упирались в CPU и память бэкендов.
-  cpu: "2"
+  # 3 CPU / 4 GiB: 400 соединений и 1 GiB shared_buffers. На 2 CPU профиль
+  # из 160 клиентов упирался в процессор primary; 240 клиентов требуют запаса.
+  cpu: "3"
   memory: 4Gi

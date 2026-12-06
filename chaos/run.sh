@@ -14,6 +14,10 @@ set -euo pipefail
 NAMESPACE="${CHAOS_NAMESPACE:-postgresql-lab}"
 CONTEXT_SUFFIX="${CHAOS_CONTEXT_SUFFIX:--e2e}"
 DEFAULT_DURATION="${CHAOS_DEFAULT_DURATION:-120s}"
+# S3-эндпоинт бэкапов. Без него изолированная реплика продолжает получать WAL
+# из архива, replay lag не растёт, и проверка «реплика отстала» врёт (issue #67).
+S3_ENDPOINT="${CHAOS_S3_ENDPOINT:-storage.yandexcloud.net}"
+FORCE=0
 
 VARIANTS="cnpg zalando percona stackgres"
 
@@ -31,10 +35,12 @@ usage() {
 Использование: chaos/run.sh <сценарий> [аргументы]
 
 Сценарии:
-  pod-kill <вариант>                 убить под primary (PodChaos pod-kill)
+  pod-kill <вариант> [--force]       убить под primary (PodChaos pod-kill)
   pod-failure <вариант> [длит.]      primary недоступен, под жив (pod-failure)
-  primary-partition <вариант> [длит.] primary изолирован от реплик
-  zone-partition <зона> [длит.]      сетевая изоляция подов зоны (не отказ зоны)
+  primary-partition <вариант> [длит.] [--force]
+                                     primary изолирован от реплик и S3
+  zone-partition <зона> [длит.] [--force]
+                                     сетевая изоляция подов зоны (не отказ зоны)
   delay <вариант> [задержка] [длит.] задержка сети на подах данных
   stress <вариант> [длит.]           давление CPU на primary
   status                             показать активные эксперименты
@@ -50,6 +56,11 @@ usage() {
   CHAOS_NAMESPACE         namespace стенда, по умолчанию postgresql-lab
   CHAOS_CONTEXT_SUFFIX    суффикс context, по умолчанию -e2e
   CHAOS_DEFAULT_DURATION  длительность по умолчанию, 120s
+  CHAOS_S3_ENDPOINT       эндпоинт S3 для изоляции WAL-архива,
+                          по умолчанию storage.yandexcloud.net
+
+  --force                 запустить эксперимент даже при плохом зональном
+                          spread; по умолчанию preflight отказывает
 EOF
 }
 
@@ -89,6 +100,15 @@ duration_seconds() {
         *s) echo "${value%s}" ;;
         *) echo "$value" ;;
     esac
+}
+
+# externalTargets у NetworkChaos принимает IP и CIDR, а не hostname:
+# резолвим имя S3 в адреса на момент эксперимента.
+s3_targets() {
+    local host="$1" ips
+    ips="$(getent ahostsv4 "$host" 2>/dev/null | awk '{print $1}' | sort -u)"
+    [[ -n "$ips" ]] || ips="$host"
+    printf '%s\n' "$ips" | sed 's/^/    - "/; s/$/"/'
 }
 
 unique_name() {
@@ -199,6 +219,84 @@ node_zones() {
         sort -u | sed '/^$/d'
 }
 
+pod_role_label() {
+    case "$1" in
+        cnpg) echo "cnpg.io/instanceRole" ;;
+        zalando) echo "spilo-role" ;;
+        percona) echo "postgres-operator.crunchydata.com/role" ;;
+        stackgres) echo "role" ;;
+    esac
+}
+
+# Таблица «под → узел → зона → роль»: без неё primary-partition и
+# zone-partition могут изолировать весь кластер и ничего не проверить.
+spread_rows() {
+    local variant="$1" role_label
+    role_label="$(pod_role_label "$variant")"
+    kubectl -n "$NAMESPACE" get pods \
+        -l "$(variant_label_selector "$variant")" -o json |
+    jq -r --arg role "$role_label" \
+        '.items[] | [.metadata.name, .spec.nodeName,
+          (.metadata.labels[$role] // "unknown")] | @tsv' |
+    while IFS=$'\t' read -r pod node role; do
+        [[ -z "$pod" ]] && continue
+        zone="$(kubectl get node "$node" \
+            -o jsonpath='{.metadata.labels.topology\.kubernetes\.io/zone}' 2>/dev/null || true)"
+        printf '%s\t%s\t%s\t%s\n' "$pod" "$node" "${zone:-unknown}" "${role:-unknown}"
+    done
+}
+
+preflight_spread() {
+    local variant="$1" mode="${2:-general}" rows primary_zone="" total=0 in_zone=0
+    local zone primary="" pod node role replica_outside=0
+    rows="$(spread_rows "$variant")"
+    [[ -n "$rows" ]] || die "$variant: не удалось получить поды для preflight"
+
+    info "$variant: раскладка под → узел → зона → роль"
+    printf '%-42s %-28s %-18s %s\n' POD NODE ZONE ROLE
+    while IFS=$'\t' read -r pod node zone role; do
+        printf '%-42s %-28s %-18s %s\n' "$pod" "$node" "$zone" "$role"
+        total=$(( total + 1 ))
+        case "$role" in
+            primary|master) primary="$pod"; primary_zone="$zone" ;;
+        esac
+    done <<< "$rows"
+
+    [[ -n "$primary" ]] || die "$variant: в раскладке нет primary (роль не определилась)"
+    while IFS=$'\t' read -r pod node zone role; do
+        case "$role" in
+            primary|master) ;;
+            *)
+                [[ "$zone" != "$primary_zone" ]] && replica_outside=$(( replica_outside + 1 ))
+                ;;
+        esac
+        if [[ "$mode" == "zone" && "$zone" == "${3:-}" ]]; then
+            in_zone=$(( in_zone + 1 ))
+        fi
+    done <<< "$rows"
+
+    if (( replica_outside == 0 )); then
+        if (( FORCE )); then
+            echo "предупреждение: у $variant нет реплики вне зоны primary ($primary_zone); --force" >&2
+        else
+            die "$variant: все реплики в одной зоне с primary ($primary_zone) — эксперимент бессмысленен, повторите с --force"
+        fi
+    fi
+
+    if [[ "$mode" == "zone" ]]; then
+        local zone_arg="${3:-}"
+        local zone_total
+        zone_total="$(awk -F'\t' -v z="$zone_arg" '$3 == z {count++} END {print count+0}' <<< "$rows")"
+        if (( zone_total == total )); then
+            if (( FORCE )); then
+                echo "предупреждение: зона $zone_arg содержит весь кластер $variant; --force" >&2
+            else
+                die "$variant: в зоне $zone_arg находятся все поды кластера — это не проверка отказа зоны, повторите с --force"
+            fi
+        fi
+    fi
+}
+
 wait_finished() {
     local kind="$1" name="$2" timeout="$3"
     local deadline=$(( SECONDS + timeout )) phase=""
@@ -228,6 +326,7 @@ cmd_pod_kill() {
     local variant="${1:-}" pod name
     [[ -n "$variant" ]] || die "pod-kill: нужен вариант"
     check_variant "$variant"
+    preflight_spread "$variant"
     pod="$(primary_pod "$variant")"
     name="$(unique_name pod-kill "$variant")"
     info "$variant: pod-kill $pod"
@@ -277,14 +376,15 @@ cmd_primary_partition() {
     local variant="${1:-}" duration primary replicas name seconds
     [[ -n "$variant" ]] || die "primary-partition: нужен вариант"
     check_variant "$variant"
+    preflight_spread "$variant"
     duration="$(normalize_duration "${2:-$DEFAULT_DURATION}")"
     seconds="$(duration_seconds "$duration")"
     primary="$(primary_pod "$variant")"
-    replicas="$(replica_pods "$variant" "$primary" | json_list)"
-    [[ "$replicas" != "[]" ]] || die "$variant: не найдено реплик для изоляции primary"
+    replicas="$(replica_pods "$variant" "$primary")"
+    [[ -n "$replicas" ]] || die "$variant: не найдено реплик для изоляции primary"
     name="$(unique_name primary-partition "$variant")"
-    info "$variant: primary $primary изолирован от $replicas на $duration"
-    apply_and_wait networkchaos "$name" $(( seconds + 120 )) <<EOF
+    info "$variant: primary $primary изолирован от реплик на $duration"
+    kubectl apply -f - <<EOF
 apiVersion: chaos-mesh.org/v1alpha1
 kind: NetworkChaos
 metadata:
@@ -304,8 +404,31 @@ spec:
     selector:
       namespaces: [$NAMESPACE]
       pods:
-        $NAMESPACE: $replicas
+        $NAMESPACE: $(echo "$replicas" | json_list)
 EOF
+    # Изолированная реплика не должна добирать WAL из S3: иначе receive_lsn
+    # замирает, а replay_lsn продолжает расти (issue #67). Режем трафик
+    # реплик к объектному хранилищу отдельным экспериментом.
+    info "$variant: реплики изолированы от S3 $S3_ENDPOINT на $duration"
+    apply_and_wait networkchaos "$name-s3" $(( seconds + 120 )) <<EOF
+apiVersion: chaos-mesh.org/v1alpha1
+kind: NetworkChaos
+metadata:
+  name: $name-s3
+  namespace: $NAMESPACE
+spec:
+  action: partition
+  mode: all
+  duration: $duration
+  direction: both
+  externalTargets:
+$(s3_targets "$S3_ENDPOINT")
+  selector:
+    namespaces: [$NAMESPACE]
+    pods:
+      $NAMESPACE: $(echo "$replicas" | json_list)
+EOF
+    wait_finished networkchaos "$name" $(( seconds + 120 ))
 }
 
 # zone-partition изолирует только сеть подов: API server и kubelet остаются
@@ -324,6 +447,13 @@ cmd_zone_partition() {
     [[ -n "$zones" ]] || die "не удалось получить зоны узлов"
     echo "$zones" | grep -qx "$zone" ||
         die "зоны '$zone' нет среди узлов: $(echo "$zones" | tr '\n' ' ')"
+
+    # Проверяем spread всех вариантов: если в изолируемой зоне лежит весь
+    # кластер, эксперимент проверяет только его изоляцию, а не отказ зоны.
+    local variant
+    for variant in $VARIANTS; do
+        preflight_spread "$variant" zone "$zone"
+    done
 
     for other in $zones; do
         [[ "$other" == "$zone" ]] && continue
@@ -357,6 +487,27 @@ EOF
     info "поды зоны $zone изолированы от подов других зон на $duration"
     info "это сетевая изоляция, а не отказ зоны: узлы, kubelet, API server и диски живы"
     echo "$docs" | kubectl apply -f -
+    # WAL-архив выносим за пределы изоляции: иначе поды добирают WAL из S3,
+    # и lag не показывает потерю связи (issue #67).
+    info "поды зоны $zone изолированы от S3 $S3_ENDPOINT на $duration"
+    apply_and_wait networkchaos "$name-s3" $(( seconds + 120 )) <<EOF
+apiVersion: chaos-mesh.org/v1alpha1
+kind: NetworkChaos
+metadata:
+  name: $name-s3
+  namespace: $NAMESPACE
+spec:
+  action: partition
+  mode: all
+  duration: $duration
+  direction: both
+  externalTargets:
+$(s3_targets "$S3_ENDPOINT")
+  selector:
+    namespaces: [$NAMESPACE]
+    nodeSelectors:
+      topology.kubernetes.io/zone: $zone
+EOF
     for other in $zones; do
         [[ "$other" == "$zone" ]] && continue
         wait_finished networkchaos "$name-$other" $(( seconds + 120 ))
@@ -454,7 +605,17 @@ main() {
             require_e2e_context
             require_chaos_mesh
             shift
-            "cmd_${command//-/_}" "$@"
+            # --force можно ставить в любом месте после команды.
+            local -a rest=()
+            local arg
+            for arg in "$@"; do
+                if [[ "$arg" == "--force" ]]; then
+                    FORCE=1
+                else
+                    rest+=("$arg")
+                fi
+            done
+            "cmd_${command//-/_}" "${rest[@]}"
             ;;
         *)
             usage >&2

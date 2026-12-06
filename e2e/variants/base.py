@@ -337,6 +337,7 @@ class Variant(ABC):
         node_name: str | None = None,
         host: str | None = None,
         name: str = "e2e-load",
+        sync_commit: str = "",
     ) -> LoadConfig:
         secret = self.password()
         return LoadConfig(
@@ -353,6 +354,7 @@ class Variant(ABC):
             user=self.user,
             database=self.database,
             password=secret,
+            sync_commit=sync_commit,
         )
 
     # -- описание --------------------------------------------------------

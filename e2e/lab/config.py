@@ -64,17 +64,23 @@ class Config:
     write_seconds: float = 180.0
     # Нагрузочный профиль pgbench: TPS и перцентили задержки. clients/jobs
     # относятся к одному генератору; E2E_LOAD_GENERATORS=0 — по генератору
-    # на каждый узел без primary. 32 клиента на генератор при пяти узлах без
-    # primary дают 160 соединений — это вдвое с лишним больше прежних 64 и
-    # ещё помещается в max_connections = 400 прямого пути.
-    load_clients: int = 32
-    load_jobs: int = 8
+    # на каждый узел без primary. 48 клиентов на генератор при пяти узлах без
+    # primary дают 240 соединений: это больше прежних 160 и всё ещё помещается
+    # в max_connections = 400 прямого пути и в пул 270 серверных соединений.
+    load_clients: int = 48
+    load_jobs: int = 12
     load_seconds: float = 600.0
     load_payload_bytes: int = 4096
     load_generators: int = 0
     # Пути нагрузки: service — прямой сервис primary, pgbouncer — пулер.
     # У StackGres пулер это sidecar, и оба пути совпадают: второй пропускается.
     load_paths: tuple[str, ...] = ("service", "pgbouncer")
+    # synchronous_commit клиентской сессии для сравнения режимов (issue #65).
+    # Пустая строка — дефолт кластера (обычно on).
+    load_sync_commit: str = ""
+    # Сколько ждать COMMIT при проверке понижения synchronous_commit (#66).
+    # Достаточно, чтобы отличить «commit не проходит» от «commit медленный».
+    sync_commit_block_seconds: float = 6.0
     failover_timeout: float = 180.0
     recovery_timeout: float = 300.0
     drain_timeout: float = 120.0
@@ -133,6 +139,10 @@ class Config:
             ),
             load_generators=_env_int("E2E_LOAD_GENERATORS", cls.load_generators),
             load_paths=load_paths,
+            load_sync_commit=os.environ.get("E2E_LOAD_SYNC_COMMIT", cls.load_sync_commit),
+            sync_commit_block_seconds=_env_float(
+                "E2E_SYNC_COMMIT_BLOCK_SECONDS", cls.sync_commit_block_seconds
+            ),
             failover_timeout=_env_float("E2E_FAILOVER_TIMEOUT", cls.failover_timeout),
             recovery_timeout=_env_float("E2E_RECOVERY_TIMEOUT", cls.recovery_timeout),
             drain_timeout=_env_float("E2E_DRAIN_TIMEOUT", cls.drain_timeout),

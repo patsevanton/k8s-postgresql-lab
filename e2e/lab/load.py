@@ -62,10 +62,10 @@ class LoadConfig:
     name: str = "e2e-load"
     image: str = "postgres:18.7-bookworm"
     # clients/jobs — на один генератор, а не на весь флот.
-    clients: int = 32
-    jobs: int = 8
+    clients: int = 48
+    jobs: int = 12
     seconds: int = 600
-    payload_bytes: int = 2048
+    payload_bytes: int = 4096
     generators: int = 1
     nodes: tuple[str, ...] = ()
     node_name: str | None = None
@@ -74,6 +74,10 @@ class LoadConfig:
     user: str = "lab"
     database: str = "lab"
     password: str = ""
+    # Режим synchronous_commit для клиентской сессии (issue #65). Пустая
+    # строка — дефолт кластера; on/remote_apply/remote_write/local — явный
+    # выбор для сравнения стоимости режимов.
+    sync_commit: str = ""
 
 
 @dataclass(frozen=True)
@@ -145,6 +149,13 @@ def _node_for(config: LoadConfig, index: int) -> str | None:
     return config.node_name
 
 
+def _pg_options(config: LoadConfig) -> str:
+    options = "-c statement_timeout=30000 -c lock_timeout=5000"
+    if config.sync_commit:
+        options += f" -c synchronous_commit={config.sync_commit}"
+    return options
+
+
 def build_load_manifests(config: LoadConfig) -> list[dict[str, Any]]:
     load_sql = (
         "INSERT INTO e2e.load(client, payload) "
@@ -158,7 +169,7 @@ def build_load_manifests(config: LoadConfig) -> list[dict[str, Any]]:
         {"name": "PGDATABASE", "value": config.database},
         {"name": "PGSSLMODE", "value": "require"},
         {"name": "PGCONNECT_TIMEOUT", "value": "3"},
-        {"name": "PGOPTIONS", "value": "-c statement_timeout=30000 -c lock_timeout=5000"},
+        {"name": "PGOPTIONS", "value": _pg_options(config)},
         {"name": "CLIENTS", "value": str(config.clients)},
         {"name": "JOBS", "value": str(config.jobs)},
         {"name": "DURATION", "value": str(config.seconds)},

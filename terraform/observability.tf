@@ -24,6 +24,31 @@ provider "helm" {
   }
 }
 
+# PriorityClass создаётся до Helm-релиза: поды мониторинга должны получить её
+# при первом старте, иначе при MemoryPressure их вытеснит apps-нагрузка.
+provider "kubernetes" {
+  host                   = yandex_kubernetes_cluster.this.master[0].external_v4_endpoint
+  cluster_ca_certificate = yandex_kubernetes_cluster.this.master[0].cluster_ca_certificate
+  exec {
+    api_version = "client.authentication.k8s.io/v1beta1"
+    args        = ["k8s", "create-token"]
+    command     = "yc"
+  }
+}
+
+resource "kubernetes_priority_class_v1" "vmks_critical" {
+  metadata {
+    name = "vmks-critical"
+  }
+  value       = 1000000
+  description = "Monitoring stack survives eviction before PostgreSQL lab workloads"
+
+  depends_on = [
+    yandex_kubernetes_cluster.this,
+    yandex_kubernetes_node_group.workers,
+  ]
+}
+
 # Статичный публичный адрес балансировщика Traefik. Адрес зональный, поэтому
 # берём зону мастера: она уже ограничена живыми зонами ADE.
 resource "yandex_vpc_address" "ingress" {
@@ -70,6 +95,7 @@ resource "helm_release" "victoriametrics" {
   values = [
     yamlencode({
       grafana = {
+        priorityClassName = "vmks-critical"
         # PVC не нужен: дашборды приходят из values чарта и скачиваются
         # init-контейнером при старте, пароль администратора — из Secret.
         # Без зонального диска под после отказа зоны переезжает на живой узел;
@@ -138,6 +164,7 @@ resource "helm_release" "victoriametrics" {
       kubeControllerManager = { enabled = false }
 
       kube-state-metrics = {
+        priorityClassName = "vmks-critical"
         resources = {
           requests = { cpu = "10m", memory = "32Mi" }
           limits   = { cpu = "100m", memory = "128Mi" }
@@ -145,6 +172,9 @@ resource "helm_release" "victoriametrics" {
       }
 
       prometheus-node-exporter = {
+        priorityClassName = "vmks-critical"
+        # node-exporter работает через hostNetwork: при eviction он не
+        # переезжает, но приоритет всё равно защищает от вытеснения.
         resources = {
           requests = { cpu = "10m", memory = "32Mi" }
           limits   = { cpu = "100m", memory = "128Mi" }
@@ -154,7 +184,8 @@ resource "helm_release" "victoriametrics" {
       # Две реплики с leader election: при отказе зоны оператор остаётся
       # доступен из живой зоны и продолжает reconcile.
       victoria-metrics-operator = {
-        replicaCount = 2
+        priorityClassName = "vmks-critical"
+        replicaCount      = 2
         podDisruptionBudget = {
           enabled      = true
           minAvailable = 1
@@ -182,6 +213,7 @@ resource "helm_release" "victoriametrics" {
           replicationFactor = 2
 
           vmstorage = {
+            priorityClassName = "vmks-critical"
             # Иначе оператор подмешает свои requests/limits поверх наших.
             useDefaultResources = false
             replicaCount        = 3
@@ -228,6 +260,7 @@ resource "helm_release" "victoriametrics" {
           }
 
           vmselect = {
+            priorityClassName   = "vmks-critical"
             useDefaultResources = false
             replicaCount        = 2
             podDisruptionBudget = {
@@ -255,14 +288,21 @@ resource "helm_release" "victoriametrics" {
             }
             extraArgs = {
               "dedup.minScrapeInterval" = "20s"
+              # Дефолт maxConcurrentRequests=2 и maxQueueDuration=10s: vmalert
+              # с правилами чарта и Postgres-алертами получал 429 и терял
+              # вычисления. 8 параллельных запросов на реплику и очередь 30s
+              # снимают пик, не отдавая vmselect весь процессор узла.
+              "search.maxConcurrentRequests" = "8"
+              "search.maxQueueDuration"      = "30s"
             }
             resources = {
-              requests = { cpu = "50m", memory = "128Mi" }
-              limits   = { cpu = "500m", memory = "1Gi" }
+              requests = { cpu = "100m", memory = "128Mi" }
+              limits   = { cpu = "1", memory = "1Gi" }
             }
           }
 
           vminsert = {
+            priorityClassName   = "vmks-critical"
             useDefaultResources = false
             replicaCount        = 2
             podDisruptionBudget = {
@@ -300,7 +340,8 @@ resource "helm_release" "victoriametrics" {
       # схлопывает Alertmanager.
       vmalert = {
         spec = {
-          replicaCount = 2
+          priorityClassName = "vmks-critical"
+          replicaCount      = 2
           podDisruptionBudget = {
             minAvailable = 1
           }
@@ -309,7 +350,8 @@ resource "helm_release" "victoriametrics" {
 
       vmagent = {
         spec = {
-          replicaCount = 2
+          priorityClassName = "vmks-critical"
+          replicaCount      = 2
           # Явно, чтобы dedup.minScrapeInterval совпадал с фактическим
           # интервалом скрейпинга, а не зависел от дефолта чарта.
           scrapeInterval = "20s"
@@ -323,7 +365,8 @@ resource "helm_release" "victoriametrics" {
       # переживают отказ зоны вместе со вторым подом.
       alertmanager = {
         spec = {
-          replicaCount = 2
+          priorityClassName = "vmks-critical"
+          replicaCount      = 2
           podDisruptionBudget = {
             minAvailable = 1
           }
