@@ -9,6 +9,7 @@ resource "yandex_resourcemanager_folder_iam_member" "cluster" {
     "k8s.clusters.agent",       # создание узлов, дисков и внутренних балансировщиков
     "vpc.publicAdmin",          # публичный IP мастера
     "k8s.tunnelClusters.agent", # туннельный режим Cilium (VxLAN)
+    "load-balancer.admin",      # внешний балансировщик для Traefik (Service type LoadBalancer)
   ])
 
   folder_id = local.folder_id

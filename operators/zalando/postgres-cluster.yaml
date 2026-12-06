@@ -94,6 +94,40 @@ spec:
     synchronous_mode_strict: true
     synchronous_node_count: 1
 
+  # Экспортёра метрик в Spilo нет, поэтому добавляем его sidecar'ом. Отдельный
+  # под не подходит: postgres_exporter ходит в PostgreSQL на localhost:5432,
+  # а из другого пода этот адрес указывает на сам себя. Пароль берём из
+  # секрета суперпользователя, который оператор создаёт сам; для прода нужна
+  # отдельная роль с pg_monitor.
+  sidecars:
+    - name: postgres-exporter
+      image: quay.io/prometheuscommunity/postgres-exporter:v0.20.1
+      ports:
+        - name: exporter
+          containerPort: 9187
+          protocol: TCP
+      env:
+        # Spilo включает SSL и по умолчанию кладёт в pg_hba.conf
+        # `hostnossl ... reject` (ALLOW_NOSSL не выставлен), поэтому без TLS
+        # экспортёр не подключится. Сертификат самоподписанный, но sslmode=require
+        # его не проверяет — только шифрует.
+        - name: DATA_SOURCE_URI
+          value: "localhost:5432/postgres?sslmode=require"
+        - name: DATA_SOURCE_USER
+          value: "postgres"
+        - name: DATA_SOURCE_PASS
+          valueFrom:
+            secretKeyRef:
+              name: postgres.zalando.credentials.postgresql.acid.zalan.do
+              key: password
+      resources:
+        requests:
+          cpu: 10m
+          memory: 32Mi
+        limits:
+          cpu: 100m
+          memory: 128Mi
+
   # По одному поду в каждой зоне и на каждом узле. Селектор по cluster-name
   # обязателен: application: spilo стоит у всех кластеров Zalando в namespace.
   topologySpreadConstraints:

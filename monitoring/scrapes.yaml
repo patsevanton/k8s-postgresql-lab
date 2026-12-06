@@ -1,0 +1,90 @@
+# Скрейпы PostgreSQL-метрик для VMAgent из VictoriaMetrics K8s Stack.
+#
+# Чарт ставит VMAgent с selectAllByDefault: true, поэтому он подхватывает
+# VMPodScrape из любого namespace. Кладём их в vmks — рядом с агентом, чтобы
+# отбор не зависел от того, как настроены селекторы VMAgent. У каждого объекта
+# namespaceSelector выбирает поды в postgresql-lab — по одному VMPodScrape на
+# вариант.
+#
+# Экспортёр у каждого варианта разный:
+#   * cnpg     — встроенный instance manager на 9187, порт metrics;
+#   * zalando  — sidecar postgres-exporter, порт exporter;
+#   * percona  — sidecar postgres-exporter, порт metrics;
+#   * stackgres — встроенный prometheus-postgres-exporter, порт pgexporter.
+#
+#   kubectl apply -f monitoring/scrapes.yaml
+
+apiVersion: operator.victoriametrics.com/v1beta1
+kind: VMPodScrape
+metadata:
+  name: cnpg
+  namespace: vmks
+spec:
+  namespaceSelector:
+    matchNames:
+      - postgresql-lab
+  selector:
+    matchLabels:
+      cnpg.io/cluster: cnpg
+  podMetricsEndpoints:
+    - port: metrics
+      path: /metrics
+      interval: 30s
+      scrapeTimeout: 25s
+---
+apiVersion: operator.victoriametrics.com/v1beta1
+kind: VMPodScrape
+metadata:
+  name: zalando
+  namespace: vmks
+spec:
+  namespaceSelector:
+    matchNames:
+      - postgresql-lab
+  selector:
+    matchLabels:
+      application: spilo
+      cluster-name: zalando
+  podMetricsEndpoints:
+    - port: exporter
+      path: /metrics
+      interval: 30s
+      scrapeTimeout: 25s
+---
+apiVersion: operator.victoriametrics.com/v1beta1
+kind: VMPodScrape
+metadata:
+  name: percona
+  namespace: vmks
+spec:
+  namespaceSelector:
+    matchNames:
+      - postgresql-lab
+  selector:
+    matchLabels:
+      postgres-operator.crunchydata.com/cluster: percona
+      postgres-exporter: "true"
+  podMetricsEndpoints:
+    - port: metrics
+      path: /metrics
+      interval: 30s
+      scrapeTimeout: 25s
+---
+apiVersion: operator.victoriametrics.com/v1beta1
+kind: VMPodScrape
+metadata:
+  name: stackgres
+  namespace: vmks
+spec:
+  namespaceSelector:
+    matchNames:
+      - postgresql-lab
+  selector:
+    matchLabels:
+      app: StackGresCluster
+      stackgres.io/cluster-name: stackgres
+  podMetricsEndpoints:
+    - port: pgexporter
+      path: /metrics
+      interval: 30s
+      scrapeTimeout: 25s

@@ -39,6 +39,21 @@ output "get_credentials_command" {
   value       = "yc managed-kubernetes cluster get-credentials --id ${yandex_kubernetes_cluster.this.id} --external --force"
 }
 
+output "ingress_public_ip" {
+  description = "Статичный публичный IP балансировщика Traefik."
+  value       = local.ingress_public_ip
+}
+
+output "grafana_url" {
+  description = "URL Grafana через sslip.io и балансировщик Traefik."
+  value       = "http://grafana.${local.ingress_public_ip}.sslip.io"
+}
+
+output "vmsingle_url" {
+  description = "URL VMSingle через sslip.io и балансировщик Traefik."
+  value       = "http://vmsingle.${local.ingress_public_ip}.sslip.io"
+}
+
 output "backup_bucket" {
   description = "Бакет Object Storage для бэкапов PostgreSQL."
   value       = yandex_storage_bucket.backup.bucket
