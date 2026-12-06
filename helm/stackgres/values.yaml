@@ -19,8 +19,8 @@ deploy:
   restapi: false
   collector: false
 
-# Сертификаты webhook оператор выпускает сам, cert-manager не нужен.
-# CSR для оператора утверждает init-job чарта.
+# Сертификаты webhook оператор выпускает сам: CSR для оператора
+# утверждает init-job чарта.
 cert:
   autoapprove: true
   createForOperator: true
