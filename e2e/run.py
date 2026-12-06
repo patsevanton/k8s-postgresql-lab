@@ -6,6 +6,7 @@
     python3 run.py install          # поставить все варианты
     python3 run.py collect          # функциональные проверки и версии
     python3 run.py failover         # удалить primary у автоfailover-вариантов
+    python3 run.py sync-failover    # удалить sync-реплику и проверить переезд
     python3 run.py rpo              # запись + отказ + подсчёт потерь
     python3 run.py load             # pgbench: TPS, перцентили, лаг
     python3 run.py all              # всё подряд
@@ -20,6 +21,7 @@ import json
 import sys
 import time
 from pathlib import Path
+from typing import Any
 
 E2E_DIR = Path(__file__).resolve().parent
 sys.path.insert(0, str(E2E_DIR))
@@ -122,16 +124,20 @@ def wait_service_write(
     timeout: float,
     host: str | None = None,
     started: float | None = None,
+    sql: str = "SELECT 1",
 ) -> tuple[float, str]:
     started = time.monotonic() if started is None else started
     last = ""
     while time.monotonic() - started < timeout:
         try:
-            value = service_probe(variant, host=host, sql="SELECT 1").strip()
-            if value == "1":
-                return time.monotonic() - started, ""
+            value = service_probe(variant, host=host, sql=sql).strip()
         except (KubectlError, TimeoutError) as exc:
             last = str(exc)
+        else:
+            # INSERT не печатает результат: успешный запуск уже означает,
+            # что коммит прошёл. У SELECT проверяем само значение.
+            if sql != "SELECT 1" or value == "1":
+                return time.monotonic() - started, ""
         time.sleep(0.5)
     return -1.0, last
 
@@ -142,14 +148,19 @@ def functional(variant, report: RunReport) -> None:
     report.add_description(name, description)
     print(f"[{name}] {json.dumps(description, ensure_ascii=False)[:400]}")
 
+    health = description.get("health") or {}
+    separation = variant.sync_zone_report()
     invariants = {
         "server_version": bool(description.get("server_version")),
-        "replicas_expected": (description.get("health") or {}).get("streaming_replicas", 0)
+        "replicas_expected": health.get("streaming_replicas", 0)
         >= variant.expected_replicas,
+        "synchronous_expected": health.get("synchronous_replicas", 0)
+        == variant.expected_synchronous,
+        "sync_zone_separated": bool(separation.get("separated")),
         "all_zones": len(description.get("zones") or []) == 3,
     }
 
-    metrics = {}
+    metrics = {"sync_zone": separation}
     try:
         variant.psql(
             "CREATE TABLE IF NOT EXISTS e2e_check (id serial primary key, v text, ts timestamptz default now())",
@@ -279,6 +290,153 @@ def failover(variant, report: RunReport, config: Config) -> None:
         "pass" if healthy and direct_elapsed >= 0 else "fail",
         metrics=metrics,
         invariants={"single_primary": not variant.split_brain()},
+    )
+
+
+def sync_failover(variant, report: RunReport, config: Config) -> None:
+    """Удаляет под sync-реплики и проверяет переезд синхронности.
+
+    Требование к режиму: одна реплика `sync`, вторая `async`. После удаления
+    sync-пода вторая должна стать `sync`, а кластер — снова сойтись к одной
+    sync-реплике. Кто её держит после возврата пода, зависит от оператора:
+    Patroni оставляет sync на выжившей реплике, CloudNativePG возвращает её
+    первой по приоритету (по имени) готовой реплике. При строгом режиме
+    запись в это время стоит, поэтому отдельно меряется время до первой
+    успешной записи через сервис primary.
+    """
+
+    name = variant.name
+    metrics: dict[str, Any] = {}
+    invariants: dict[str, bool] = {}
+
+    before = variant.sync_zone_report()
+    metrics["sync_before"] = before
+    sync_before = list(before.get("sync_pods") or [])
+    invariants["sync_found"] = len(sync_before) == variant.expected_synchronous
+    invariants["separated_before"] = bool(before.get("separated"))
+    if len(sync_before) != variant.expected_synchronous:
+        report.add_scenario(
+            name, "sync_failover", "fail", metrics=metrics, invariants=invariants
+        )
+        return
+
+    victim = sync_before[0]
+    metrics["victim"] = victim
+
+    # Таблица для измерения окна записи: SELECT 1 проходит и при
+    # заблокированных коммитах, поэтому нужна настоящая запись в WAL.
+    try:
+        variant.psql("CREATE SCHEMA IF NOT EXISTS e2e", database=variant.database)
+        variant.psql(
+            "CREATE TABLE IF NOT EXISTS e2e.sync_probe (ts timestamptz default now())",
+            database=variant.database,
+        )
+        variant.psql(
+            f"GRANT ALL ON TABLE e2e.sync_probe TO {variant.user}",
+            database=variant.database,
+        )
+        variant.psql(
+            f"GRANT USAGE ON SCHEMA e2e TO {variant.user}",
+            database=variant.database,
+        )
+        probe = "INSERT INTO e2e.sync_probe DEFAULT VALUES"
+    except (KubectlError, TimeoutError) as exc:
+        metrics["probe_error"] = str(exc)[:300]
+        probe = "SELECT 1"
+
+    started = time.monotonic()
+    variant.kubectl.delete_pod(victim, wait=False)
+
+    def moved() -> list[str] | None:
+        pods = variant.synchronous_pods()
+        if len(pods) == variant.expected_synchronous and victim not in pods:
+            return pods
+        return None
+
+    try:
+        after = variant.kubectl.wait_for(
+            moved,
+            timeout=config.recovery_timeout,
+            interval=1,
+            description=f"{name}: sync-роль перешла на другую реплику",
+        )
+        invariants["sync_moved"] = True
+        metrics["t_sync_moved_s"] = round(time.monotonic() - started, 2)
+    except TimeoutError as exc:
+        invariants["sync_moved"] = False
+        metrics["sync_error"] = str(exc)[:300]
+        after = []
+    metrics["sync_after"] = after
+
+    elapsed, error = wait_service_write(
+        variant,
+        timeout=config.failover_timeout,
+        started=started,
+        sql=probe,
+    )
+    invariants["write_resumed"] = elapsed >= 0
+    metrics["t_first_write_s"] = round(elapsed, 2) if elapsed >= 0 else None
+    if error:
+        metrics["write_error"] = error[:300]
+
+    try:
+        variant.kubectl.wait_pod_ready(victim, timeout=config.recovery_timeout)
+        invariants["victim_ready"] = True
+        metrics["t_victim_ready_s"] = round(time.monotonic() - started, 2)
+    except TimeoutError:
+        invariants["victim_ready"] = False
+
+    # Кластер должен снова сойтись к одной sync-реплике. Кто именно её
+    # держит — зависит от оператора: Patroni оставляет sync на выжившей
+    # реплике, CloudNativePG возвращает её первой по приоритету (по имени)
+    # готовой реплике, поэтому вернувшаяся может снова стать sync.
+    def sync_restored() -> dict[str, str] | None:
+        states = variant.replication_states_by_pod()
+        sync_pods = [
+            pod for pod, state in states.items() if state in {"sync", "quorum"}
+        ]
+        if len(sync_pods) == variant.expected_synchronous:
+            return states
+        return None
+
+    try:
+        states_after = variant.kubectl.wait_for(
+            sync_restored,
+            timeout=config.recovery_timeout,
+            interval=1,
+            description=f"{name}: снова {variant.expected_synchronous} sync-реплика",
+        )
+        invariants["sync_restored"] = True
+        metrics["t_sync_restored_s"] = round(time.monotonic() - started, 2)
+    except TimeoutError:
+        invariants["sync_restored"] = False
+        try:
+            states_after = variant.replication_states_by_pod()
+        except (KubectlError, TimeoutError):
+            states_after = {}
+    metrics["sync_state_by_pod_after"] = states_after
+    metrics["victim_state_after"] = states_after.get(victim)
+
+    after_report = variant.sync_zone_report()
+    metrics["sync_after_report"] = after_report
+    invariants["sync_count_after"] = (
+        len(after_report.get("sync_pods") or []) == variant.expected_synchronous
+    )
+    invariants["separated_after"] = bool(after_report.get("separated"))
+
+    invariants["healthy"] = True
+    try:
+        variant.wait_healthy(timeout=config.recovery_timeout)
+        metrics["t_healthy_s"] = round(time.monotonic() - started, 2)
+    except TimeoutError:
+        invariants["healthy"] = False
+
+    report.add_scenario(
+        name,
+        "sync_failover",
+        "pass" if all(invariants.values()) else "fail",
+        metrics=metrics,
+        invariants=invariants,
     )
 
 
@@ -600,7 +758,8 @@ def rpo(variant, report: RunReport, config: Config) -> None:
 def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument(
-        "command", choices=["install", "collect", "failover", "rpo", "load", "all"]
+        "command",
+        choices=["install", "collect", "failover", "sync-failover", "rpo", "load", "all"],
     )
     parser.add_argument("--variants", default="")
     parser.add_argument("--no-install", action="store_true")
@@ -640,6 +799,10 @@ def main() -> int:
             if not variant.auto_failover:
                 continue
             failover(variant, report, config)
+
+    if args.command in {"sync-failover", "all"}:
+        for variant in variants.values():
+            sync_failover(variant, report, config)
 
     if args.command == "rpo":
         for variant in variants.values():

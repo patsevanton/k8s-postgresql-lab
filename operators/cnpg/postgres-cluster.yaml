@@ -54,6 +54,24 @@ spec:
       max_connections: "400"
       shared_buffers: "1GB"
 
+    # Синхронная репликация: коммит подтверждается на primary и одной
+    # реплике. `first` — приоритетный список, поэтому ровно одна реплика
+    # `sync`, вторая остаётся `async`; при потере sync её место сразу
+    # занимает следующая по приоритету, а вернувшаяся снова становится
+    # `async`. `dataDurability: required` — если sync-реплики нет совсем,
+    # запись останавливается, а не уходит молча в async.
+    synchronous:
+      method: first
+      number: 1
+      dataDurability: required
+
+    # Sync-реплика не может оказаться в зоне primary, даже если зональный
+    # spread когда-нибудь ослабят.
+    syncReplicaElectionConstraint:
+      enabled: true
+      nodeLabelsAntiAffinity:
+        - topology.kubernetes.io/zone
+
   bootstrap:
     initdb:
       database: lab

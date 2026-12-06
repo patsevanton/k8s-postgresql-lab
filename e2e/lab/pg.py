@@ -12,6 +12,7 @@ class Replica:
     state: str
     sync_state: str
     replay_lag_s: float | None
+    application_name: str | None = None
 
     @property
     def streaming(self) -> bool:
@@ -54,6 +55,7 @@ class ReplicationHealth:
             "replicas": [
                 {
                     "client_addr": replica.client_addr,
+                    "application_name": replica.application_name,
                     "state": replica.state,
                     "sync_state": replica.sync_state,
                     "replay_lag_s": replica.replay_lag_s,
@@ -72,6 +74,7 @@ SELECT CAST(json_build_object(
     'replicas', COALESCE((
         SELECT json_agg(json_build_object(
             'client_addr', client_addr,
+            'application_name', application_name,
             'state', state,
             'sync_state', sync_state,
             'replay_lag_s', EXTRACT(EPOCH FROM replay_lag)
@@ -121,6 +124,7 @@ def replication_health(payload: Mapping[str, Any]) -> ReplicationHealth:
             state=item.get("state") or "unknown",
             sync_state=item.get("sync_state") or "unknown",
             replay_lag_s=item.get("replay_lag_s"),
+            application_name=item.get("application_name"),
         )
         for item in payload.get("replicas", [])
     )
