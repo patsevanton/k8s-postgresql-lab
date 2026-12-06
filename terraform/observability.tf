@@ -1,9 +1,12 @@
 # Мониторинг стенда: Traefik, VictoriaMetrics K8s Stack и CRD Prometheus Operator.
 #
 # Почему это в Terraform, а не командами из README: статичный публичный IP
-# создаётся в облаке и его адрес нужен в ingress-хостах Grafana и VMSingle.
+# создаётся в облаке и его адрес нужен в ingress-хостах Grafana и vmselect.
 # Terraform передаёт адрес в values чартов, поэтому установка воспроизводима
 # одним `terraform apply`.
+#
+# Хранилище метрик — кластер VictoriaMetrics (VMCluster), а не VMSingle:
+# одна реплика с зональным диском умирает вместе со своей зоной.
 #
 # Порядок: CRD Prometheus Operator → VictoriaMetrics K8s Stack → Traefik.
 # Оператор VictoriaMetrics по умолчанию конвертирует объекты
@@ -67,13 +70,10 @@ resource "helm_release" "victoriametrics" {
   values = [
     yamlencode({
       grafana = {
-        # Без PVC Grafana держит дашборды и настройки в emptyDir: при переезде
-        # пода импортированные дашборды пропадают.
-        persistence = {
-          enabled          = true
-          storageClassName = "yc-network-ssd"
-          size             = "1Gi"
-        }
+        # PVC не нужен: дашборды приходят из values чарта и скачиваются
+        # init-контейнером при старте, пароль администратора — из Secret.
+        # Без зонального диска под после отказа зоны переезжает на живой узел;
+        # вручную импортированные в UI дашборды при этом теряются.
         resources = {
           requests = { cpu = "50m", memory = "256Mi" }
           limits   = { cpu = "200m", memory = "512Mi" }
@@ -151,29 +151,193 @@ resource "helm_release" "victoriametrics" {
         }
       }
 
+      # Две реплики с leader election: при отказе зоны оператор остаётся
+      # доступен из живой зоны и продолжает reconcile.
       victoria-metrics-operator = {
+        replicaCount = 2
+        podDisruptionBudget = {
+          enabled      = true
+          minAvailable = 1
+        }
         resources = {
           requests = { cpu = "50m", memory = "64Mi" }
           limits   = { cpu = "200m", memory = "256Mi" }
         }
       }
 
+      # VMSingle заменён кластером: одна реплика с зональным диском
+      # переживает отказ зоны только вместе с зоной.
       vmsingle = {
+        enabled = false
+      }
+
+      vmcluster = {
+        enabled = true
         spec = {
           retentionPeriod = "1"
-          storage = {
-            accessModes      = ["ReadWriteOnce"]
-            storageClassName = "yc-network-ssd"
+          # RF=2 — две копии каждой точки на трёх vmstorage. Отказ одной зоны
+          # переживают и чтение, и запись; документация требует для RF=2
+          # минимум 2N−1 = 3 vmstorage, столько здесь и есть.
+          # https://docs.victoriametrics.com/victoriametrics/cluster-victoriametrics/#replication-and-data-safety
+          replicationFactor = 2
+
+          vmstorage = {
+            # Иначе оператор подмешает свои requests/limits поверх наших.
+            useDefaultResources = false
+            replicaCount        = 3
+            # При drain вытесняется не больше одной реплики: две оставшиеся
+            # держат обе копии каждой точки.
+            podDisruptionBudget = {
+              minAvailable = 2
+            }
+            # Мягкий spread по зонам: диск зональный, поэтому под из упавшей
+            # зоны не переедет, но две живые реплики останутся в разных зонах.
+            topologySpreadConstraints = [
+              {
+                maxSkew           = 1
+                topologyKey       = "topology.kubernetes.io/zone"
+                whenUnsatisfiable = "ScheduleAnyway"
+                labelSelector = {
+                  matchLabels = {
+                    "app.kubernetes.io/name" = "vmstorage"
+                  }
+                }
+              }
+            ]
+            # 10 Gi на реплику; при RF=2 это около 15 Gi логического объёма.
+            storage = {
+              volumeClaimTemplate = {
+                spec = {
+                  storageClassName = "yc-network-ssd"
+                  accessModes      = ["ReadWriteOnce"]
+                  resources = {
+                    requests = { storage = "10Gi" }
+                  }
+                }
+              }
+            }
+            extraArgs = {
+              # Дедупликация двух копий точки (RF=2) и скрейпов двух реплик
+              # vmagent. 20s совпадает с vmagent.spec.scrapeInterval ниже.
+              "dedup.minScrapeInterval" = "20s"
+            }
             resources = {
-              requests = { storage = "20Gi" }
+              requests = { cpu = "100m", memory = "512Mi" }
+              limits   = { cpu = "1", memory = "2Gi" }
+            }
+          }
+
+          vmselect = {
+            useDefaultResources = false
+            replicaCount        = 2
+            podDisruptionBudget = {
+              minAvailable = 1
+            }
+            topologySpreadConstraints = [
+              {
+                maxSkew           = 1
+                topologyKey       = "topology.kubernetes.io/zone"
+                whenUnsatisfiable = "ScheduleAnyway"
+                labelSelector = {
+                  matchLabels = {
+                    "app.kubernetes.io/name" = "vmselect"
+                  }
+                }
+              }
+            ]
+            # Кэш запросов в emptyDir, а не на PVC: с зональным диском под
+            # не переедет в живую зону. Кэш не хранит данные, потеря допустима.
+            storage = {
+              emptyDir = {
+                sizeLimit = "2Gi"
+              }
+              volumeClaimTemplate = null
+            }
+            extraArgs = {
+              "dedup.minScrapeInterval" = "20s"
+            }
+            resources = {
+              requests = { cpu = "50m", memory = "128Mi" }
+              limits   = { cpu = "500m", memory = "1Gi" }
+            }
+          }
+
+          vminsert = {
+            useDefaultResources = false
+            replicaCount        = 2
+            podDisruptionBudget = {
+              minAvailable = 1
+            }
+            topologySpreadConstraints = [
+              {
+                maxSkew           = 1
+                topologyKey       = "topology.kubernetes.io/zone"
+                whenUnsatisfiable = "ScheduleAnyway"
+                labelSelector = {
+                  matchLabels = {
+                    "app.kubernetes.io/name" = "vminsert"
+                  }
+                }
+              }
+            ]
+            resources = {
+              requests = { cpu = "50m", memory = "128Mi" }
+              limits   = { cpu = "500m", memory = "512Mi" }
             }
           }
         }
         ingress = {
-          enabled          = true
-          ingressClassName = "traefik"
-          path             = "/"
-          hosts            = ["vmsingle.${local.ingress_public_ip}.sslip.io"]
+          select = {
+            enabled          = true
+            ingressClassName = "traefik"
+            path             = "/"
+            hosts            = ["vmselect.${local.ingress_public_ip}.sslip.io"]
+          }
+        }
+      }
+
+      # Две реплики vmalert страхуют оценку правил: дубли алертов
+      # схлопывает Alertmanager.
+      vmalert = {
+        spec = {
+          replicaCount = 2
+          podDisruptionBudget = {
+            minAvailable = 1
+          }
+        }
+      }
+
+      vmagent = {
+        spec = {
+          replicaCount = 2
+          # Явно, чтобы dedup.minScrapeInterval совпадал с фактическим
+          # интервалом скрейпинга, а не зависел от дефолта чарта.
+          scrapeInterval = "20s"
+          podDisruptionBudget = {
+            minAvailable = 1
+          }
+        }
+      }
+
+      # Две реплики в кластерном режиме: silences и notification log
+      # переживают отказ зоны вместе со вторым подом.
+      alertmanager = {
+        spec = {
+          replicaCount = 2
+          podDisruptionBudget = {
+            minAvailable = 1
+          }
+          storage = {
+            volumeClaimTemplate = {
+              spec = {
+                storageClassName = "yc-network-ssd"
+                accessModes      = ["ReadWriteOnce"]
+                resources = {
+                  requests = { storage = "1Gi" }
+                }
+              }
+            }
+          }
         }
       }
     })

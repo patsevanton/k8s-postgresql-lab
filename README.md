@@ -46,7 +46,7 @@
 - Terraform 1.5+.
 - `kubectl` и Helm 3.8+ (для OCI-чартов).
 - Квоты Yandex Cloud на шесть узлов 4 vCPU / 32 ГБ и один мастер Kubernetes.
-- Трафик и ресурсы мониторинга: статичный публичный IP, сетевой балансировщик и диски Grafana/VMSingle — платные ресурсы.
+- Трафик и ресурсы мониторинга: статичный публичный IP, сетевой балансировщик и диски vmstorage/Alertmanager — платные ресурсы.
 
 ## Быстрый старт
 
@@ -200,12 +200,14 @@ PDB оператор для `SGCluster` не создаёт, поэтому бю
 
 ### Мониторинг
 
-Terraform ставит в кластер [VictoriaMetrics K8s Stack](https://github.com/VictoriaMetrics/helm-charts/tree/master/charts/victoria-metrics-k8s-stack): VMSingle, VMAgent, vmalert, Alertmanager, Grafana, kube-state-metrics и node-exporter, а также CRD Prometheus Operator и Traefik. Стек и Grafana работают в namespace `vmks`, Traefik — в `traefik`. Наружу они выходят через статичный публичный IP балансировщика и имена `sslip.io`:
+Terraform ставит в кластер [VictoriaMetrics K8s Stack](https://github.com/VictoriaMetrics/helm-charts/tree/master/charts/victoria-metrics-k8s-stack): кластер VictoriaMetrics (VMCluster), VMAgent, vmalert, Alertmanager, Grafana, kube-state-metrics и node-exporter, а также CRD Prometheus Operator и Traefik. Стек и Grafana работают в namespace `vmks`, Traefik — в `traefik`. Наружу они выходят через статичный публичный IP балансировщика и имена `sslip.io`:
 
 ```bash
 terraform -chdir=terraform output grafana_url
-terraform -chdir=terraform output vmsingle_url
+terraform -chdir=terraform output vmselect_url
 ```
+
+Метрики хранит `VMCluster`, а не одиночный `VMSingle`: три `vmstorage` (по 10 Gi `yc-network-ssd`) с `replicationFactor: 2` и мягким spread по зонам, два `vmselect`, два `vminsert`, два `vmagent`, два `vmalert` и два Alertmanager. При отказе зоны остаются живыми реплики в двух других зонах, а уцелевшие `vmstorage` держат обе копии каждой точки — запись и чтение продолжаются. Под `vmstorage` из упавшей зоны не переезжает (диск зональный) и возвращается вместе с зоной; кэш `vmselect` лежит в emptyDir, поэтому сам `vmselect` переезжает. Grafana тоже без PVC: дашборды приходят из values чарта и скачиваются init-контейнером при старте, поэтому после отказа зоны под поднимается на живом узле, но вручную импортированные в UI дашборды теряются.
 
 Пароль администратора Grafana создаёт чарт:
 
@@ -223,7 +225,7 @@ kubectl apply -f monitoring/scrapes.yaml
 Каждый `VMPodScrape` лежит в namespace `vmks` рядом с VMAgent и через `namespaceSelector` смотрит в `postgresql-lab`. Проверка, что экспортёры во всех четырёх вариантах отвечают (по строке на под с базой):
 
 ```bash
-curl -sG "$(terraform -chdir=terraform output -raw vmsingle_url)/api/v1/query" \
+curl -sG "$(terraform -chdir=terraform output -raw vmselect_url)/select/0/prometheus/api/v1/query" \
   --data-urlencode 'query={__name__=~"pg_up|cnpg_collector_up"}' \
   | jq -r '.data.result[] | "\(.metric.pod) \(.metric.__name__)=\(.value[1])"'
 ```
@@ -232,7 +234,7 @@ curl -sG "$(terraform -chdir=terraform output -raw vmsingle_url)/api/v1/query" \
 
 В Grafana в папке `PostgreSQL` два дашборда с datasource `VictoriaMetrics`: `PostgreSQL Database` (grafana.com, id 9628) для Zalando, Percona и StackGres — он построен на метриках postgres_exporter — и `CloudNativePG` (id 20417) для варианта `cnpg`. Штатные дашборды Kubernetes ставит сам чарт.
 
-Управляемый кластер не отдаёт метрики etcd, scheduler и controller-manager, поэтому соответствующие скрейпы в values выключены — иначе их target'ы постоянно были бы в состоянии `down`. VMSingle открыт наружу без аутентификации: в одноразовом стенде это допустимо, для постоянного закройте ingress или добавьте basic auth в Traefik. Мониторинг не входит в таблицы подов и запросов выше: он добавляет балансировщик, ещё два пода Traefik и поды стека в `vmks`.
+Управляемый кластер не отдаёт метрики etcd, scheduler и controller-manager, поэтому соответствующие скрейпы в values выключены — иначе их target'ы постоянно были бы в состоянии `down`. `vmselect` открыт наружу без аутентификации: в одноразовом стенде это допустимо, для постоянного закройте ingress или добавьте basic auth в Traefik. При переходе со старого `VMSingle` исторические метрики не переносятся — на стенде они не нужны, а прежний PVC остаётся до ручного удаления. Мониторинг не входит в таблицы подов и запросов выше: он добавляет балансировщик, ещё два пода Traefik и поды стека в `vmks`.
 
 ## Сценарии сравнения
 
