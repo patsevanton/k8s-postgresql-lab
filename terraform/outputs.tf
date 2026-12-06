@@ -38,3 +38,25 @@ output "get_credentials_command" {
   description = "Команда для получения kubeconfig."
   value       = "yc managed-kubernetes cluster get-credentials --id ${yandex_kubernetes_cluster.this.id} --external --force"
 }
+
+output "backup_bucket" {
+  description = "Бакет Object Storage для бэкапов PostgreSQL."
+  value       = yandex_storage_bucket.backup.bucket
+}
+
+output "backup_s3_endpoint" {
+  description = "S3-endpoint Object Storage для бэкап-инструментов."
+  value       = "https://storage.yandexcloud.net"
+}
+
+output "backup_access_key" {
+  description = "Идентификатор статического ключа сервисного аккаунта бэкапов."
+  value       = yandex_iam_service_account_static_access_key.backup.access_key
+  sensitive   = true
+}
+
+output "backup_secret_key" {
+  description = "Секрет статического ключа сервисного аккаунта бэкапов."
+  value       = yandex_iam_service_account_static_access_key.backup.secret_key
+  sensitive   = true
+}

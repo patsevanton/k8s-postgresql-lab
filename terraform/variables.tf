@@ -15,6 +15,19 @@ variable "cluster_name" {
   }
 }
 
+variable "backup_bucket" {
+  description = "Имя бакета Object Storage для бэкапов PostgreSQL. Если не задано, берётся <cluster_name>-pg-backups-<folder_id>."
+  type        = string
+  default     = null
+
+  validation {
+    condition = var.backup_bucket == null || (
+      can(regex("^[a-z0-9][a-z0-9-]{1,61}[a-z0-9]$", var.backup_bucket))
+    )
+    error_message = "Имя бакета — 3–63 символа: строчные латинские буквы, цифры и дефис, без дефиса в начале и конце."
+  }
+}
+
 variable "zone" {
   description = "Зона доступности мастер-узла. Рабочие зоны стенда — ru-central1-a, -d и -e; rc1b не работает, rc1c выведена из эксплуатации, rc1f не входит в набор ADE."
   type        = string

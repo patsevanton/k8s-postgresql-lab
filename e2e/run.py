@@ -10,6 +10,7 @@
     python3 run.py sync-failover    # удалить sync-реплику и проверить переезд
     python3 run.py rpo              # запись + отказ + подсчёт потерь
     python3 run.py load             # pgbench: TPS, перцентили, лаг
+    python3 run.py backup           # бэкап в Object Storage и восстановление
     python3 run.py all              # всё подряд
 
 KUBECONFIG берётся из окружения, namespace — postgresql-lab.
@@ -21,12 +22,14 @@ import argparse
 import json
 import sys
 import time
+from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
 E2E_DIR = Path(__file__).resolve().parent
 sys.path.insert(0, str(E2E_DIR))
 
+from lab.backup import BackupError, BackupScenario  # noqa: E402
 from lab.cluster import Kubectl, KubectlError  # noqa: E402
 from lab.config import Config  # noqa: E402
 from lab.load import LoadClient  # noqa: E402
@@ -682,6 +685,38 @@ def load(variant, report: RunReport, config: Config, path: str = "service") -> N
     )
 
 
+def backup(variant, report: RunReport, config: Config) -> None:
+    """Бэкап в Object Storage и восстановление в новый кластер.
+
+    Сценарий прогоняется по одному варианту: оператор получает патч на живой
+    CR, снимает бэкап, пишет контрольную строку после точки восстановления и
+    поднимает клон из хранилища. Проверяется, что маркер вернулся, а запись
+    после точки восстановления — нет. Замеров RTO/RPO нет: это отдельная
+    задача, а не проверка корректности.
+    """
+
+    try:
+        metrics, invariants, error = BackupScenario(variant, config).run()
+    except BackupError as exc:
+        report.add_scenario(
+            variant.name,
+            "backup",
+            "fail",
+            metrics={"error": str(exc)[:500]},
+            note="нет ConfigMap/Secret pg-backup-s3: сценарий не запускался",
+        )
+        return
+    if error:
+        metrics["error"] = error[:500]
+    report.add_scenario(
+        variant.name,
+        "backup",
+        "pass" if not error and all(invariants.values()) else "fail",
+        metrics=metrics,
+        invariants=invariants,
+    )
+
+
 def rpo(variant, report: RunReport, config: Config) -> None:
     name = variant.name
     variant.psql("CREATE SCHEMA IF NOT EXISTS e2e", database=variant.database)
@@ -814,14 +849,23 @@ def main() -> int:
             "sync-failover",
             "rpo",
             "load",
+            "backup",
             "all",
         ],
     )
     parser.add_argument("--variants", default="")
     parser.add_argument("--no-install", action="store_true")
+    parser.add_argument(
+        "--cnpg-plugin",
+        choices=["barman", "walg"],
+        default="",
+        help="плагин бэкапов CloudNativePG (по умолчанию barman или E2E_CNPG_PLUGIN)",
+    )
     args = parser.parse_args()
 
     config = Config.from_env()
+    if args.cnpg_plugin:
+        config = replace(config, cnpg_plugin=args.cnpg_plugin)
     selected = tuple(v.strip() for v in args.variants.split(",") if v.strip()) or None
     report = RunReport(
         run={
@@ -887,6 +931,16 @@ def main() -> int:
                     continue
                 seen_hosts.add(host)
                 load(variant, report, config, path=path)
+
+    if args.command == "backup":
+        if len(variants) > 1:
+            print(
+                "предупреждение: сценарий backup лучше гонять по одному "
+                "варианту (--variants): каждый прогон создаёт клон в хранилище",
+                file=sys.stderr,
+            )
+        for variant in variants.values():
+            backup(variant, report, config)
 
     report.run["finished_at"] = utc_now()
     report_dir = config.report_dir / (config.run_id or time.strftime("%Y%m%d-%H%M%S"))
