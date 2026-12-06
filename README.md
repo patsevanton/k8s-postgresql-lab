@@ -453,11 +453,6 @@ TPS и число транзакций — сумма по пяти генера
 
 Расхождение по вине вендора осталось одно: у [Zalando](https://github.com/zalando/postgres-operator) точный минор задаёт сборка [Spilo](https://github.com/zalando/spilo), а не тег оператора. `spilo-18:4.1-p2` — это 18.3, хотя версия PostgreSQL в CR указывается мажором `18`; отдельного тега на 18.7 нет. [Percona](https://github.com/percona/percona-postgresql-operator) 3.1.1 работает на upstream 18.7, у [StackGres](https://github.com/ongres/stackgres) 1.19.7 тоже 18.7.
 
-**Состояние upstream-issue и репозитория:**
-
-- Percona [#1850](https://github.com/percona/percona-postgresql-operator/issues/1850) — pgBouncer после смены лидера ждёт `server_login_retry` секунд, клиент получает `FATAL: SSL required`. В стенде обойдено настройкой `server_login_retry: "1"`; в 3.1.1 исправления нет. 2026-11-25 мейнтейнеры решили не уменьшать ретрай, а слать `RECONNECT` по колбэку Patroni при смене роли; настройка остаётся в CR до реализации.
-- Открытых issue, кроме этой задачи, в репозитории нет; все PR смержены.
-
 ## Бэкапы и восстановление
 
 Стенд проверяет не только отказ, но и полный цикл бэкапа: снять базовый бэкап в объектное хранилище, изменить данные, восстановить кластер на момент сразу после бэкапа и убедиться, что контрольная строка вернулась, а изменение после точки восстановления — нет. Хранилище — S3-совместимый [Yandex Object Storage](https://yandex.cloud/ru/docs/storage/), у каждого оператора свой штатный инструмент.
@@ -616,19 +611,20 @@ yc vpc security-group delete --id "$(yc vpc security-group list --format json \
   | jq -r '.[] | select(.name | startswith("default-sg-")) | .id')"
 ```
 
-## Источники
+## Issue
 
-- Поддерживаемые версии Kubernetes в Yandex Cloud: <https://yandex.cloud/ru/docs/managed-kubernetes/concepts/k8s-supported-versions>
-- Сетевые политики и Cilium в Managed Service for Kubernetes: <https://yandex.cloud/ru/docs/managed-kubernetes/concepts/network-policy>
-- Настройка Cilium и Hubble UI: <https://yandex.cloud/ru/docs/managed-kubernetes/operations/cilium>
-- Рекомендации по группам безопасности кластера: <https://yandex.cloud/ru/docs/managed-kubernetes/operations/connect/security-groups>
-- Создание кластера и сервисных аккаунтов: <https://yandex.cloud/ru/docs/managed-kubernetes/operations/kubernetes-cluster/kubernetes-cluster-create>
-- Релизы PostgreSQL: <https://www.postgresql.org/support/versioning/>
-- Чарт CloudPirates: <https://github.com/CloudPirates-io/helm-charts>
-- CloudNativePG: <https://github.com/cloudnative-pg/cloudnative-pg>
-- Zalando Postgres Operator: <https://github.com/zalando/postgres-operator>
-- Percona Operator for PostgreSQL: <https://github.com/percona/percona-postgresql-operator>
-- StackGres: <https://github.com/ongres/stackgres>
-- Чарт StackGres и релизы: <https://stackgres.io/doc/latest/install/helm/> и <https://gitlab.com/ongresinc/stackgres/-/releases>
-- PGO (Crunchy Data Postgres Operator), форк которого развивает Percona: <https://github.com/CrunchyData/postgres-operator>
-- Официальный образ PostgreSQL: <https://hub.docker.com/_/postgres>
+Сгруппировано по проектам: сначала upstream-issue, из-за которых в стенде есть обходы, затем задачи этого репозитория. Состояние — на 2026-12-06.
+
+**Zalando Postgres Operator**
+
+- [#3273](https://github.com/zalando/postgres-operator/issues/3273) — `connectionPooler.numberOfInstances` создаёт Deployment pgBouncer, но поды пулера не получают `spec.topologySpreadConstraints`: все три реплики могут оказаться на одном узле или в одной зоне. Открыт.
+- [#3274](https://github.com/zalando/postgres-operator/issues/3274) — оператор не создаёт PDB для пулера; предложено поле `connectionPooler.podDisruptionBudget`. В стенде PDB добавлен отдельным манифестом. Открыт.
+
+**Percona Operator for PostgreSQL**
+
+- [#1850](https://github.com/percona/percona-postgresql-operator/issues/1850) — после смены лидера pgBouncer ждёт `server_login_retry` секунд, клиент получает `FATAL: SSL required`. В стенде обойдено настройкой `server_login_retry: "1"`; в 3.1.1 исправления нет. 2026-11-25 мейнтейнеры выбрали `RECONNECT` по колбэку Patroni вместо меньшего ретрая, до реализации настройка остаётся в CR. Открыт.
+
+**patsevanton/k8s-postgresql-lab**
+
+- [#39](https://github.com/patsevanton/k8s-postgresql-lab/issues/39) — выбор sync-реплики CloudNativePG после возврата пода: оператор сортирует реплики по имени, а не закрепляет sync за выжившей, в отличие от Patroni. Открыт.
+- [#35](https://github.com/patsevanton/k8s-postgresql-lab/issues/35) — жёсткое разнесение подов пулера Zalando по зонам; закрыт после выноса в [zalando/postgres-operator#3273](https://github.com/zalando/postgres-operator/issues/3273).
