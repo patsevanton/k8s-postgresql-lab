@@ -15,7 +15,7 @@ NAMESPACE="${CHAOS_NAMESPACE:-postgresql-lab}"
 CONTEXT_SUFFIX="${CHAOS_CONTEXT_SUFFIX:--e2e}"
 DEFAULT_DURATION="${CHAOS_DEFAULT_DURATION:-120s}"
 
-VARIANTS="postgres-cnpg postgres-zalando postgres-percona postgres-stackgres"
+VARIANTS="cnpg zalando percona stackgres"
 
 die() {
     echo "ошибка: $*" >&2
@@ -42,7 +42,7 @@ usage() {
   help                               эта справка
 
 Аргументы:
-  вариант   postgres-cnpg | postgres-zalando | postgres-percona | postgres-stackgres
+  вариант   cnpg | zalando | percona | stackgres
   длит.     длительность с единицей: 60s, 2m; без единицы — секунды
   задержка  latency для delay, по умолчанию 50ms
 
@@ -97,34 +97,34 @@ unique_name() {
 
 variant_label_selector() {
     case "$1" in
-        postgres-cnpg)
-            echo "cnpg.io/cluster=postgres-cnpg,cnpg.io/podRole=instance"
+        cnpg)
+            echo "cnpg.io/cluster=cnpg,cnpg.io/podRole=instance"
             ;;
-        postgres-zalando)
-            echo "application=spilo,cluster-name=postgres-zalando"
+        zalando)
+            echo "application=spilo,cluster-name=zalando"
             ;;
-        postgres-percona)
-            echo "postgres-operator.crunchydata.com/cluster=postgres-percona,postgres-operator.crunchydata.com/data=postgres"
+        percona)
+            echo "postgres-operator.crunchydata.com/cluster=percona,postgres-operator.crunchydata.com/data=postgres"
             ;;
-        postgres-stackgres)
-            echo "app=StackGresCluster,stackgres.io/cluster-name=postgres-stackgres,stackgres.io/cluster=true"
+        stackgres)
+            echo "app=StackGresCluster,stackgres.io/cluster-name=stackgres,stackgres.io/cluster=true"
             ;;
     esac
 }
 
 variant_labels_yaml() {
     case "$1" in
-        postgres-cnpg)
-            echo "{cnpg.io/cluster: postgres-cnpg, cnpg.io/podRole: instance}"
+        cnpg)
+            echo "{cnpg.io/cluster: cnpg, cnpg.io/podRole: instance}"
             ;;
-        postgres-zalando)
-            echo "{application: spilo, cluster-name: postgres-zalando}"
+        zalando)
+            echo "{application: spilo, cluster-name: zalando}"
             ;;
-        postgres-percona)
-            echo "{postgres-operator.crunchydata.com/cluster: postgres-percona, postgres-operator.crunchydata.com/data: postgres}"
+        percona)
+            echo "{postgres-operator.crunchydata.com/cluster: percona, postgres-operator.crunchydata.com/data: postgres}"
             ;;
-        postgres-stackgres)
-            echo '{app: StackGresCluster, stackgres.io/cluster-name: postgres-stackgres, stackgres.io/cluster: "true"}'
+        stackgres)
+            echo '{app: StackGresCluster, stackgres.io/cluster-name: stackgres, stackgres.io/cluster: "true"}'
             ;;
     esac
 }
@@ -150,28 +150,28 @@ json_list() {
 primary_pod() {
     local variant="$1" pod=""
     case "$variant" in
-        postgres-cnpg)
-            pod="$(kubectl -n "$NAMESPACE" get cluster postgres-cnpg \
+        cnpg)
+            pod="$(kubectl -n "$NAMESPACE" get cluster cnpg \
                 -o jsonpath='{.status.currentPrimary}' 2>/dev/null || true)"
             ;;
-        postgres-zalando)
+        zalando)
             pod="$(kubectl -n "$NAMESPACE" get pods \
-                -l application=spilo,cluster-name=postgres-zalando,spilo-role=master \
+                -l application=spilo,cluster-name=zalando,spilo-role=master \
                 -o jsonpath='{.items[0].metadata.name}' 2>/dev/null || true)"
             ;;
-        postgres-percona)
+        percona)
             pod="$(kubectl -n "$NAMESPACE" get pods \
-                -l postgres-operator.crunchydata.com/cluster=postgres-percona,postgres-operator.crunchydata.com/role=primary \
+                -l postgres-operator.crunchydata.com/cluster=percona,postgres-operator.crunchydata.com/role=primary \
                 -o jsonpath='{.items[0].metadata.name}' 2>/dev/null || true)"
             ;;
-        postgres-stackgres)
+        stackgres)
             # Patroni 4 помечает лидера role=primary, старые версии — role=master.
             pod="$(kubectl -n "$NAMESPACE" get pods \
-                -l app=StackGresCluster,stackgres.io/cluster-name=postgres-stackgres,role=primary \
+                -l app=StackGresCluster,stackgres.io/cluster-name=stackgres,role=primary \
                 -o jsonpath='{.items[0].metadata.name}' 2>/dev/null || true)"
             if [[ -z "$pod" ]]; then
                 pod="$(kubectl -n "$NAMESPACE" get pods \
-                    -l app=StackGresCluster,stackgres.io/cluster-name=postgres-stackgres,role=master \
+                    -l app=StackGresCluster,stackgres.io/cluster-name=stackgres,role=master \
                     -o jsonpath='{.items[0].metadata.name}' 2>/dev/null || true)"
             fi
             ;;

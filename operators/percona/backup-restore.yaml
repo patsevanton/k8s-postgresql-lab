@@ -16,12 +16,12 @@
 #
 # После проверки кластер удаляется:
 #
-#   kubectl delete perconapgcluster postgres-percona-restore -n postgresql-lab
+#   kubectl delete perconapgcluster percona-restore -n postgresql-lab
 
 apiVersion: pgv2.percona.com/v2
 kind: PerconaPGCluster
 metadata:
-  name: postgres-percona-restore
+  name: percona-restore
   namespace: postgresql-lab
   labels:
     app.kubernetes.io/part-of: postgresql-lab
@@ -35,7 +35,7 @@ spec:
 
   dataSource:
     postgresCluster:
-      clusterName: postgres-percona
+      clusterName: percona
       repoName: repo1
       options:
         - "--type=time"
@@ -71,7 +71,7 @@ spec:
     pgbackrest:
       configuration:
         - secret:
-            name: postgres-percona-pgbackrest-s3
+            name: percona-pgbackrest-s3
       global:
         repo1-s3-uri-style: path
         repo1-path: /postgresql-lab/percona

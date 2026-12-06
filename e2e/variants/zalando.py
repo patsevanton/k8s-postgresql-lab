@@ -7,7 +7,7 @@ from variants.base import Variant
 
 
 class Zalando(Variant):
-    name = "postgres-zalando"
+    name = "zalando"
     family = "operator"
     chart = "postgres-operator 2.0.3"
     image = "ghcr.io/zalando/spilo-18:4.1-p2"
@@ -20,16 +20,16 @@ class Zalando(Variant):
     expected_replicas = 2
     auto_failover = True
     durable = True
-    service_name = "postgres-zalando"
-    password_secret = "lab.postgres-zalando.credentials.postgresql.acid.zalan.do"
+    service_name = "zalando"
+    password_secret = "lab.zalando.credentials.postgresql.acid.zalan.do"
     password_key = "password"
 
     def data_pods(self) -> list[str]:
-        pods = self.kubectl.pods(selector="application=spilo,cluster-name=postgres-zalando")
+        pods = self.kubectl.pods(selector="application=spilo,cluster-name=zalando")
         return sorted(pod.name for pod in pods)
 
     def primary_pod(self) -> str:
-        pods = self.kubectl.pods(selector="application=spilo,cluster-name=postgres-zalando,spilo-role=master")
+        pods = self.kubectl.pods(selector="application=spilo,cluster-name=zalando,spilo-role=master")
         if len(pods) != 1:
             raise KubectlError(
                 ["get", "pods", "-l", "spilo-role=master"], 1,
@@ -48,7 +48,7 @@ class Zalando(Variant):
             version="2.0.3",
             namespace="postgres-operator",
             create_namespace=True,
-            values=("helm/postgres-zalando/values.yaml",),
+            values=("helm/zalando/values.yaml",),
         )
         self.kubectl.run(
             ["rollout", "status", "deployment/postgres-operator",
@@ -68,4 +68,4 @@ class Zalando(Variant):
         self.helm_uninstall("postgres-operator", namespace="postgres-operator")
 
     def pgbouncer_host(self) -> str:
-        return f"postgres-zalando-pooler.{self.config.namespace}.svc.cluster.local"
+        return f"zalando-pooler.{self.config.namespace}.svc.cluster.local"

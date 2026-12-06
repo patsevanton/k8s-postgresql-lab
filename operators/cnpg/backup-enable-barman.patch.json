@@ -5,7 +5,7 @@
         "name": "barman-cloud.cloudnative-pg.io",
         "isWALArchiver": true,
         "parameters": {
-          "barmanObjectName": "postgres-cnpg-s3"
+          "barmanObjectName": "cnpg-s3"
         }
       }
     ]

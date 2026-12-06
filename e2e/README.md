@@ -20,9 +20,9 @@ python3 run.py drain            # реально вытеснить поды с 
 python3 run.py failover         # удалить primary и замерить окно записи
 python3 run.py sync-failover    # удалить sync-реплику и проверить переезд
 python3 run.py rpo              # писать под нагрузкой и посчитать потери
-python3 run.py load --variants postgres-cnpg  # TPS, p50/p95/p99, лаг
-python3 run.py backup --variants postgres-cnpg  # бэкап в S3 и восстановление
-python3 run.py backup --variants postgres-cnpg --cnpg-plugin walg
+python3 run.py load --variants cnpg  # TPS, p50/p95/p99, лаг
+python3 run.py backup --variants cnpg  # бэкап в S3 и восстановление
+python3 run.py backup --variants cnpg --cnpg-plugin walg
 python3 run.py all              # install + collect + failover + sync-failover
 ```
 

@@ -9,18 +9,18 @@
 # `configurations.backups` нужна восстановленному кластеру, чтобы читать WAL
 # из того же SGObjectStorage.
 #
-#   export BACKUP_NAME="postgres-stackgres-backup"
+#   export BACKUP_NAME="stackgres-backup"
 #   export RESTORE_TARGET_TIME="2026-12-06T12:00:00Z"
 #   envsubst < operators/stackgres/backup-restore.yaml | kubectl apply -f -
 #
 # После проверки кластер удаляется:
 #
-#   kubectl delete sgcluster postgres-stackgres-restore -n postgresql-lab
+#   kubectl delete sgcluster stackgres-restore -n postgresql-lab
 
 apiVersion: stackgres.io/v1
 kind: SGCluster
 metadata:
-  name: postgres-stackgres-restore
+  name: stackgres-restore
   namespace: postgresql-lab
   labels:
     app.kubernetes.io/part-of: postgresql-lab
@@ -31,12 +31,12 @@ spec:
   postgres:
     version: "18.7"
 
-  sgInstanceProfile: postgres-stackgres
+  sgInstanceProfile: stackgres
   configurations:
-    sgPostgresConfig: postgres-stackgres
-    sgPoolingConfig: postgres-stackgres
+    sgPostgresConfig: stackgres
+    sgPoolingConfig: stackgres
     backups:
-      - sgObjectStorage: postgres-stackgres-s3
+      - sgObjectStorage: stackgres-s3
         retention: 30
 
   pods:

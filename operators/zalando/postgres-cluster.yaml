@@ -5,12 +5,12 @@
 #
 # numberOfInstances: 3 — три пода Spilo, Patroni выбирает лидера и хранит
 # состояние в Kubernetes. Пароль пользователя lab оператор генерирует сам:
-# секрет lab.postgres-zalando.credentials.postgresql.acid.zalan.do.
+# секрет lab.zalando.credentials.postgresql.acid.zalan.do.
 
 apiVersion: acid.zalan.do/v1
 kind: postgresql
 metadata:
-  name: postgres-zalando
+  name: zalando
   namespace: postgresql-lab
   labels:
     app.kubernetes.io/part-of: postgresql-lab
@@ -51,7 +51,7 @@ spec:
     lab: lab
 
   # Встроенный пулер оператора: pgbouncer в трёх репликах, сервис
-  # postgres-zalando-pooler:5432. Оператор сам создаёт роль pooler и схему
+  # zalando-pooler:5432. Оператор сам создаёт роль pooler и схему
   # pooler с функцией user_lookup в базе lab; приложение ходит пользователем
   # lab. Клиентские соединения к пулеру только по TLS (client_tls_sslmode =
   # require в образе), поэтому нужен sslmode=require.
@@ -102,11 +102,11 @@ spec:
       labelSelector:
         matchLabels:
           application: spilo
-          cluster-name: postgres-zalando
+          cluster-name: zalando
     - maxSkew: 1
       topologyKey: kubernetes.io/hostname
       whenUnsatisfiable: DoNotSchedule
       labelSelector:
         matchLabels:
           application: spilo
-          cluster-name: postgres-zalando
+          cluster-name: zalando

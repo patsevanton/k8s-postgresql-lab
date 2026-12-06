@@ -6,7 +6,7 @@
         "configuration": [
           {
             "secret": {
-              "name": "postgres-percona-pgbackrest-s3"
+              "name": "percona-pgbackrest-s3"
             }
           }
         ],

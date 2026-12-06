@@ -6,7 +6,7 @@
 #   kubectl apply -f operators/cnpg/postgres-cluster.yaml
 #   kubectl apply -f operators/cnpg/pooler.yaml
 #
-# Сервис postgres-cnpg-pooler:5432 смотрит на primary через rw-сервис
+# Сервис cnpg-pooler:5432 смотрит на primary через rw-сервис
 # кластера. Пользователя cnpg_pooler_pgbouncer, функцию user_search и
 # сертификат для auth_query оператор создаёт сам и убирает, когда у кластера
 # не остаётся ни одного пулера.
@@ -18,13 +18,13 @@
 apiVersion: postgresql.cnpg.io/v1
 kind: Pooler
 metadata:
-  name: postgres-cnpg-pooler
+  name: cnpg-pooler
   namespace: postgresql-lab
   labels:
     app.kubernetes.io/part-of: postgresql-lab
 spec:
   cluster:
-    name: postgres-cnpg
+    name: cnpg
 
   # По одной реплике на зону, как у пулеров остальных вариантов.
   instances: 3
@@ -61,4 +61,4 @@ spec:
           whenUnsatisfiable: DoNotSchedule
           labelSelector:
             matchLabels:
-              cnpg.io/poolerName: postgres-cnpg-pooler
+              cnpg.io/poolerName: cnpg-pooler

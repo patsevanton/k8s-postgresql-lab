@@ -21,12 +21,12 @@
 #
 # После проверки кластер удаляется:
 #
-#   kubectl delete postgresql postgres-zalando-restore -n postgresql-lab
+#   kubectl delete postgresql zalando-restore -n postgresql-lab
 
 apiVersion: acid.zalan.do/v1
 kind: postgresql
 metadata:
-  name: postgres-zalando-restore
+  name: zalando-restore
   namespace: postgresql-lab
   labels:
     app.kubernetes.io/part-of: postgresql-lab
@@ -57,7 +57,7 @@ spec:
     lab: lab
 
   clone:
-    cluster: postgres-zalando
+    cluster: zalando
     timestamp: "${RESTORE_TARGET_TIME}"
     s3_wal_path: "s3://${S3_BUCKET}/${S3_PREFIX}/zalando"
     s3_endpoint: "${S3_ENDPOINT}"

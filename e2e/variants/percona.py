@@ -8,7 +8,7 @@ from variants.base import Variant
 
 
 class Percona(Variant):
-    name = "postgres-percona"
+    name = "percona"
     family = "operator"
     chart = "pg-operator 3.1.1"
     image = "docker.io/percona/percona-distribution-postgresql:18.7.1-2"
@@ -20,8 +20,8 @@ class Percona(Variant):
     sslmode = "require"
     expected_replicas = 2
     auto_failover = True
-    service_name = "postgres-percona-primary"
-    password_secret = "postgres-percona-pguser-lab"
+    service_name = "percona-primary"
+    password_secret = "percona-pguser-lab"
     password_key = "password"
 
     def __init__(self, kubectl, config: Config):
@@ -29,14 +29,14 @@ class Percona(Variant):
 
     def data_pods(self) -> list[str]:
         pods = self.kubectl.pods(
-            selector="postgres-operator.crunchydata.com/cluster=postgres-percona,"
+            selector="postgres-operator.crunchydata.com/cluster=percona,"
             "postgres-operator.crunchydata.com/data=postgres"
         )
         return sorted(pod.name for pod in pods)
 
     def primary_pod(self) -> str:
         pods = self.kubectl.pods(
-            selector="postgres-operator.crunchydata.com/cluster=postgres-percona,"
+            selector="postgres-operator.crunchydata.com/cluster=percona,"
             "postgres-operator.crunchydata.com/role=primary"
         )
         if len(pods) != 1:
@@ -54,7 +54,7 @@ class Percona(Variant):
             version="3.1.1",
             namespace="percona",
             create_namespace=True,
-            values=("helm/postgres-percona/values.yaml",),
+            values=("helm/percona/values.yaml",),
         )
         self.kubectl.run(
             ["rollout", "status", "deployment/pg-operator",
@@ -73,8 +73,8 @@ class Percona(Variant):
         # namespace навсегда остаётся в Terminating. Ставим удаление без
         # ожидания и сразу снимаем финализатор.
         for resource in (
-            "perconapgcluster.pgv2.percona.com/postgres-percona",
-            "postgrescluster.upstream.pgv2.percona.com/postgres-percona",
+            "perconapgcluster.pgv2.percona.com/percona",
+            "postgrescluster.upstream.pgv2.percona.com/percona",
         ):
             self.kubectl.run(
                 ["delete", resource, "--ignore-not-found", "--wait=false"],
@@ -90,4 +90,4 @@ class Percona(Variant):
                 )
 
     def pgbouncer_host(self) -> str:
-        return f"postgres-percona-pgbouncer.{self.config.namespace}.svc.cluster.local"
+        return f"percona-pgbouncer.{self.config.namespace}.svc.cluster.local"
