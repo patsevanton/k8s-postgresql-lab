@@ -1,8 +1,8 @@
 # Профиль ресурсов для подов StackGres. В SGInstanceProfile задаются лимиты
 # контейнера patroni, который запускает и Patroni, и PostgreSQL; запросы
 # уменьшены в SGCluster через pods.resources, чтобы production-профиль не
-# ставил patroni запрос равным лимиту 1 CPU / 2Gi. Суммарный запрос пода —
-# 200m / 544Mi, лимит patroni — 1 CPU / 2Gi.
+# ставил patroni запрос равным лимиту 2 CPU / 4Gi. Суммарный запрос пода —
+# 250m / 1,34 ГиБ, лимит patroni — 2 CPU / 4 ГиБ.
 #
 #   kubectl apply -f operators/stackgres/instance-profile.yaml
 
