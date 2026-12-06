@@ -175,6 +175,13 @@ class Kubectl:
     def node(self, name: str) -> Resource:
         return self.get("nodes", name)
 
+    def pods_on_node(self, node: str) -> list[str]:
+        return sorted(
+            pod.name
+            for pod in self.pods()
+            if (pod.raw.get("spec") or {}).get("nodeName") == node
+        )
+
     # -- exec и логи -----------------------------------------------------
 
     def exec(
@@ -383,22 +390,6 @@ class Kubectl:
         return self.wait_for(ready, timeout=timeout, interval=5, description=f"узел {node} Ready")
 
     # -- PDB и drain ------------------------------------------------------
-
-    def drain_dry_run(self, node: str, *, timeout: float = 90) -> tuple[bool, str]:
-        completed = self.run(
-            [
-                "drain",
-                node,
-                "--ignore-daemonsets",
-                "--delete-emptydir-data",
-                "--dry-run=server",
-                f"--timeout={int(timeout)}s",
-            ],
-            check=False,
-            timeout=timeout + 30,
-        )
-        output = (completed.stdout + completed.stderr).strip()
-        return completed.returncode == 0, output
 
     def drain(self, node: str, *, timeout: float = 120) -> tuple[bool, str]:
         completed = self.run(

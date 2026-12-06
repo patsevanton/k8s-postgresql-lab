@@ -77,11 +77,11 @@ class Config:
     load_paths: tuple[str, ...] = ("service", "pgbouncer")
     failover_timeout: float = 180.0
     recovery_timeout: float = 300.0
+    drain_timeout: float = 120.0
     ready_timeout: float = 600.0
     report_dir: Path = field(default_factory=lambda: ARTIFACTS_DIR)
     run_id: str = ""
     destructive: bool = False
-    real_drain: bool = False
     auto_install: bool = False
     cluster_name: str = "postgres-lab-e2e"
     kubeconfig: str | None = None
@@ -120,11 +120,11 @@ class Config:
             load_paths=load_paths,
             failover_timeout=_env_float("E2E_FAILOVER_TIMEOUT", cls.failover_timeout),
             recovery_timeout=_env_float("E2E_RECOVERY_TIMEOUT", cls.recovery_timeout),
+            drain_timeout=_env_float("E2E_DRAIN_TIMEOUT", cls.drain_timeout),
             ready_timeout=_env_float("E2E_READY_TIMEOUT", cls.ready_timeout),
             report_dir=Path(os.environ.get("E2E_REPORT_DIR", ARTIFACTS_DIR)),
             run_id=os.environ.get("E2E_RUN_ID", ""),
             destructive=_env_bool("E2E_DESTRUCTIVE", False),
-            real_drain=_env_bool("E2E_REAL_DRAIN", False),
             auto_install=_env_bool("E2E_AUTO_INSTALL", False),
             cluster_name=os.environ.get("E2E_CLUSTER_NAME", cls.cluster_name),
             kubeconfig=os.environ.get("KUBECONFIG"),

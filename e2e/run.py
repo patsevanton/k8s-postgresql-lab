@@ -4,7 +4,8 @@
 Запуск из каталога e2e:
 
     python3 run.py install          # поставить все варианты
-    python3 run.py collect          # функциональные проверки и версии
+    python3 run.py collect          # функциональные проверки, PDB и версии
+    python3 run.py drain            # реально вытеснить поды с каждого узла
     python3 run.py failover         # удалить primary у автоfailover-вариантов
     python3 run.py sync-failover    # удалить sync-реплику и проверить переезд
     python3 run.py rpo              # запись + отказ + подсчёт потерь
@@ -214,11 +215,57 @@ def collect(variant, report: RunReport) -> None:
         "pass",
         metrics={"pdbs": variant.pdb_info()},
     )
-    drains = {}
-    for node in variant.kubectl.nodes():
-        ok, output = variant.kubectl.drain_dry_run(node.name)
-        drains[node.name] = {"ok": ok, "output": output[-400:]}
-    report.add_scenario(variant.name, "drain_dry_run", "pass", metrics={"nodes": drains})
+
+
+def drain(kubectl: Kubectl, variants, report: RunReport, config: Config) -> None:
+    """Реально вытесняет поды с каждого узла и возвращает узел в строй.
+
+    В отличие от проверки одного PDB, `kubectl drain` без `--dry-run`
+    действительно выселяет поды: видно, какие поды переехали, а где
+    вытеснение встало на бюджете (например, на primary). После каждого узла
+    узел возвращается через `uncordon`, дожидаемся Ready и готовности
+    вариантов — иначе следующий drain работал бы на полуразобранном стенде.
+    """
+
+    nodes: dict[str, Any] = {}
+    for node in kubectl.nodes():
+        name = node.name
+        before = kubectl.pods_on_node(name)
+        started = time.monotonic()
+        try:
+            ok, output = kubectl.drain(name, timeout=config.drain_timeout)
+        except KubectlError as exc:
+            ok, output = False, str(exc)
+        finally:
+            # Даже если drain встал на PDB или по таймауту, узел уже
+            # переведён в cordon: без uncordon стенд остаётся полуживым.
+            kubectl.uncordon(name)
+        elapsed = round(time.monotonic() - started, 1)
+        after = kubectl.pods_on_node(name)
+        restored = True
+        try:
+            kubectl.wait_node_ready(name, timeout=config.recovery_timeout)
+        except TimeoutError:
+            restored = False
+        for variant in variants.values():
+            try:
+                variant.wait_healthy(timeout=config.recovery_timeout)
+            except TimeoutError:
+                restored = False
+        nodes[name] = {
+            "ok": ok,
+            "elapsed_s": elapsed,
+            "evicted": sorted(set(before) - set(after)),
+            "restored": restored,
+            "output": output[-400:],
+        }
+
+    report.add_scenario(
+        "cluster",
+        "drain",
+        "pass" if all(node["restored"] for node in nodes.values()) else "fail",
+        metrics={"nodes": nodes},
+    )
 
 
 def failover(variant, report: RunReport, config: Config) -> None:
@@ -759,7 +806,16 @@ def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument(
         "command",
-        choices=["install", "collect", "failover", "sync-failover", "rpo", "load", "all"],
+        choices=[
+            "install",
+            "collect",
+            "drain",
+            "failover",
+            "sync-failover",
+            "rpo",
+            "load",
+            "all",
+        ],
     )
     parser.add_argument("--variants", default="")
     parser.add_argument("--no-install", action="store_true")
@@ -793,6 +849,9 @@ def main() -> int:
         for variant in variants.values():
             functional(variant, report)
             collect(variant, report)
+
+    if args.command == "drain":
+        drain(kubectl, variants, report, config)
 
     if args.command in {"failover", "all"}:
         for variant in variants.values():
