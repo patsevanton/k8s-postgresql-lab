@@ -29,9 +29,9 @@
 
 | Вариант | Поды | Контейнеры | PDB | Разложение по зонам |
 |---|---|---|---|---|
-| `cnpg` | `cnpg-1..3` и `cnpg-pooler-*` (3) | `postgres`; у пулера — `pgbouncer` | два PDB с `minAvailable: 1`: для реплик и отдельно для primary; у пулера PDB нет | `topologySpreadConstraints` по зоне и хосту, `DoNotSchedule`; у пулера — по зоне |
-| `zalando` | `zalando-0..2` и `zalando-pooler-*` (3) | `postgres`; у пулера — `pgbouncer` | PDB с `minAvailable: 1` выбирает только под с `spilo-role: master`, поэтому eviction лидера запрещён; плюс PDB `maxUnavailable: 0` для критических операций; у пулера PDB нет | `topologySpreadConstraints` по зоне и хосту, `DoNotSchedule`; пулер раскладывает планировщик |
-| `percona` | `percona-instance1-*` (3) и `percona-pgbouncer-*` (3) | `database` и служебные; у pgBouncer — `pgbouncer` | два PDB с `minAvailable: 1`: для PostgreSQL (3 пода, допускается 2 eviction) и для pgBouncer | spread у PostgreSQL-подов; pgBouncer — жёсткая anti-affinity по зоне |
+| `cnpg` | `cnpg-1..3` и `cnpg-pooler-*` (3) | `postgres`; у пулера — `pgbouncer` | два PDB с `minAvailable: 1`: для реплик и отдельно для primary; PDB пулера (`maxUnavailable: 1`) — отдельным манифестом | `topologySpreadConstraints` по зоне и хосту, `DoNotSchedule`; у пулера — по зоне |
+| `zalando` | `zalando-0..2` и `zalando-pooler-*` (3) | `postgres`; у пулера — `pgbouncer` | PDB с `minAvailable: 1` выбирает только под с `spilo-role: master`, поэтому eviction лидера запрещён; плюс PDB `maxUnavailable: 0` для критических операций; PDB пулера (`maxUnavailable: 1`) — отдельным манифестом | `topologySpreadConstraints` по зоне и хосту, `DoNotSchedule`; пулер раскладывает планировщик |
+| `percona` | `percona-instance1-*` (3) и `percona-pgbouncer-*` (3) | `database` и служебные; у pgBouncer — `pgbouncer` | два PDB: для PostgreSQL с `minAvailable: 1` (3 пода, допускается 2 eviction) и для pgBouncer с `minAvailable: 2` (один eviction) | spread у PostgreSQL-подов; pgBouncer — жёсткая anti-affinity по зоне |
 | `stackgres` | `stackgres-0..2` | `patroni` (PostgreSQL и Patroni), `envoy`, `pgbouncer`, `postgres-util`, `prometheus-postgres-exporter`, `cluster-controller` | PDB с `maxUnavailable: 1` на три пода создаётся отдельным манифестом `operators/stackgres/poddisruptionbudget.yaml` | `topologySpreadConstraints` по зоне, `DoNotSchedule`, плюс anti-affinity по хосту из production-профиля |
 
 Класс хранения задан явно — `yc-network-ssd`: default StorageClass в кластере `yc-network-hdd`, и без явного класса диски всех вариантов оказались бы на HDD. У операторов PVC — на каждый под с данными; пулеру диск не нужен.
@@ -109,9 +109,10 @@ helm install cnpg cnpg/cloudnative-pg \
 
 kubectl apply -f operators/cnpg/postgres-cluster.yaml
 kubectl apply -f operators/cnpg/pooler.yaml
+kubectl apply -f operators/cnpg/poddisruptionbudget-pooler.yaml
 ```
 
-Пулер — отдельный CR `Pooler` (`operators/cnpg/pooler.yaml`): три реплики по зонам и сервис `cnpg-pooler:5432`, который смотрит на primary. Роль `cnpg_pooler_pgbouncer`, функцию `user_search` и сертификат для `auth_query` оператор создаёт сам и убирает, когда пулеров у кластера не остаётся. PDB для пулера оператор не создаёт, поэтому `drain` вытесняет под пулера без бюджета. Подключение — пользователем `lab` с паролем из секрета `cnpg-lab` и `sslmode=require`; пулер принимает TLS, сертификат выдаёт оператор.
+Пулер — отдельный CR `Pooler` (`operators/cnpg/pooler.yaml`): три реплики по зонам и сервис `cnpg-pooler:5432`, который смотрит на primary. Роль `cnpg_pooler_pgbouncer`, функцию `user_search` и сертификат для `auth_query` оператор создаёт сам и убирает, когда пулеров у кластера не остаётся. PDB для пулера оператор не создаёт, поэтому бюджет добавлен отдельным манифестом `operators/cnpg/poddisruptionbudget-pooler.yaml` (`maxUnavailable: 1`). Подключение — пользователем `lab` с паролем из секрета `cnpg-lab` и `sslmode=require`; пулер принимает TLS, сертификат выдаёт оператор.
 
 ### Оператор Zalando
 
@@ -124,9 +125,10 @@ helm install postgres-operator postgres-operator-charts/postgres-operator \
   -f helm/zalando/values.yaml
 
 kubectl apply -f operators/zalando/postgres-cluster.yaml
+kubectl apply -f operators/zalando/poddisruptionbudget-pooler.yaml
 ```
 
-Пулер включён в CR кластера секцией `connectionPooler`: три реплики, сервис `zalando-pooler:5432`. Оператор сам создаёт роль `pooler` и схему `pooler` с функцией `user_lookup` в базе `lab`, приложение ходит пользователем `lab` с паролем из секрета `lab.zalando.credentials.postgresql.acid.zalan.do`. Клиентские соединения к пулеру только по TLS, поэтому `sslmode=require`. PDB для пулера оператор не создаёт: `enable_pod_disruption_budget` относится только к подам [Spilo](https://github.com/zalando/spilo). Ресурсы в CR уменьшены относительно дефолта чарта: 50m/64Mi в запросе вместо 500m/100Mi на реплику.
+Пулер включён в CR кластера секцией `connectionPooler`: три реплики, сервис `zalando-pooler:5432`. Оператор сам создаёт роль `pooler` и схему `pooler` с функцией `user_lookup` в базе `lab`, приложение ходит пользователем `lab` с паролем из секрета `lab.zalando.credentials.postgresql.acid.zalan.do`. Клиентские соединения к пулеру только по TLS, поэтому `sslmode=require`. PDB для пулера оператор не создаёт: `enable_pod_disruption_budget` относится только к подам [Spilo](https://github.com/zalando/spilo), поэтому бюджет добавлен отдельным манифестом `operators/zalando/poddisruptionbudget-pooler.yaml` (`maxUnavailable: 1`). Ресурсы в CR уменьшены относительно дефолта чарта: 50m/64Mi в запросе вместо 500m/100Mi на реплику.
 
 ### Оператор Percona
 
@@ -140,7 +142,7 @@ helm install pg-operator percona/pg-operator \
 kubectl apply -f operators/percona/postgres-cluster.yaml
 ```
 
-pgBouncer в CR включён и работает в трёх репликах; режим — `session`, как и у остальных трёх вариантов. Подключение выполняется пользователем `lab` к базе `lab`, и `sslmode=require` обязателен — без него pgBouncer отвечает `SSL required`. Пароль берётся из секрета, который оператор создаёт сам:
+pgBouncer в CR включён и работает в трёх репликах; режим — `session`, как и у остальных трёх вариантов. PDB для pgBouncer оператор создаёт сам из `proxy.pgBouncer.minAvailable`; в CR стоит `2`, и при трёх репликах это тот же бюджет, что `maxUnavailable: 1` у остальных вариантов: вытеснить можно только один под. Дефолт оператора — `1`, он разрешает вытеснить два пода из трёх. Подключение выполняется пользователем `lab` к базе `lab`, и `sslmode=require` обязателен — без него pgBouncer отвечает `SSL required`. Пароль берётся из секрета, который оператор создаёт сам:
 
 ```bash
 PGPASS=$(kubectl get secret percona-pguser-lab -n postgresql-lab \
@@ -297,7 +299,7 @@ kubectl get pods -n postgresql-lab -w
 
 Control plane Kubernetes (мастер) зональный в `ru-central1-d`: падение этой зоны уносит API server, поэтому автоматического повышения не будет ни у одного варианта. Отказ зоны проверяется на `ru-central1-a` и `ru-central1-e`; отказ `ru-central1-d` — отдельный сценарий, который стенд не покрывает.
 
-**Плановое обслуживание.** `kubectl drain` узла: проверьте PDB, время переезда и потерю данных. У [CloudNativePG](https://github.com/cloudnative-pg/cloudnative-pg), [Zalando](https://github.com/zalando/postgres-operator) и [Percona](https://github.com/percona/percona-postgresql-operator) PDB создаёт оператор. У CloudNativePG и Zalando PDB primary запрещает eviction (`disruptionsAllowed: 0`), поэтому drain узла с лидером сначала требует switchover; у Percona eviction разрешён, лидера переключает Patroni. Бюджет для пулера есть только у Percona (`minAvailable: 1`): CloudNativePG и Zalando PDB для пулера не создают, и его под вытесняется без проверки — из трёх реплик остаются две. PDB не участвует в отказе зоны: он ограничивает только добровольное вытеснение.
+**Плановое обслуживание.** `kubectl drain` узла: проверьте PDB, время переезда и потерю данных. У [CloudNativePG](https://github.com/cloudnative-pg/cloudnative-pg), [Zalando](https://github.com/zalando/postgres-operator) и [Percona](https://github.com/percona/percona-postgresql-operator) PDB создаёт оператор. У CloudNativePG и Zalando PDB primary запрещает eviction (`disruptionsAllowed: 0`), поэтому drain узла с лидером сначала требует switchover; у Percona eviction разрешён, лидера переключает Patroni. У пулеров бюджет `maxUnavailable: 1` у всех четырёх вариантов: у CloudNativePG и Zalando он добавлен отдельными манифестами, у Percona оператор берёт `minAvailable: 2` из CR, у StackGres PgBouncer — sidecar в подах, покрытых общим PDB. Из трёх реплик пулера вытесняется только одна. PDB не участвует в отказе зоны: он ограничивает только добровольное вытеснение.
 
 ### Ожидаемое поведение при отказе
 
@@ -396,7 +398,7 @@ TPS и число транзакций — сумма по пяти генера
 | узел 5, `ru-central1-e` | реплики Percona и StackGres, пулер CloudNativePG и pgBouncer Percona | drain проходит |
 | узел 6, `ru-central1-e` | реплика CloudNativePG, пулер Zalando, системные поды | drain проходит |
 
-Остальные PDB eviction разрешают: у [Percona](https://github.com/percona/percona-postgresql-operator) оба PDB (`set-instance1` и `pgbouncer`) допускают 2 eviction из 3, у [StackGres](https://github.com/ongres/stackgres) — 1 из 3, у [CloudNativePG](https://github.com/cloudnative-pg/cloudnative-pg) PDB реплик — 1 из 2. PDB `cnpg-primary` (`minAvailable: 1` на одном поде) и PDB мастера [Zalando](https://github.com/zalando/postgres-operator) (`disruptionsAllowed: 0`) не дают выселить лидера, поэтому `drain` узла с primary встаёт.
+Остальные PDB на момент замера eviction разрешали: у [Percona](https://github.com/percona/percona-postgresql-operator) оба PDB (`set-instance1` и `pgbouncer`) допускали 2 eviction из 3, у [StackGres](https://github.com/ongres/stackgres) — 1 из 3, у [CloudNativePG](https://github.com/cloudnative-pg/cloudnative-pg) PDB реплик — 1 из 2. Сейчас бюджеты пулеров строже: у CloudNativePG и Zalando они добавлены манифестами (`maxUnavailable: 1`), у Percona в CR стоит `minAvailable: 2`, поэтому из трёх подов пулера вытесняется только один. PDB `cnpg-primary` (`minAvailable: 1` на одном поде) и PDB мастера [Zalando](https://github.com/zalando/postgres-operator) (`disruptionsAllowed: 0`) не дают выселить лидера, поэтому `drain` узла с primary встаёт.
 
 Отдельно у [Zalando](https://github.com/zalando/postgres-operator) остаётся PDB `postgres-zalando-critical-op-pdb` (`maxUnavailable: 0`) со статусом `expectedPods: 3`, `currentHealthy: 1`, `disruptionsAllowed: 0`, хотя селектор `critical-operation: "true"` не матчит ни одного пода. На `drain` это не влияет, его блокирует PDB мастера, но статус PDB после снятия метки не пересчитался.
 

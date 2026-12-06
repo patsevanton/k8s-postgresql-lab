@@ -75,9 +75,22 @@ class CloudNativePG(Variant):
             )
         self.apply_file("operators/cnpg/postgres-cluster.yaml")
         self.apply_file("operators/cnpg/pooler.yaml")
+        self.apply_file("operators/cnpg/poddisruptionbudget-pooler.yaml")
 
     def uninstall(self) -> None:
-        # Пулер — отдельный CR: удаление кластера его не убирает.
+        # Пулер — отдельный CR: удаление кластера его не убирает. PDB пулера
+        # удаляем первым, иначе его селектор остаётся без подов.
+        self.kubectl.run(
+            [
+                "delete",
+                "-f",
+                str(self.repo_path("operators/cnpg/poddisruptionbudget-pooler.yaml")),
+                "--ignore-not-found",
+                "--timeout=300s",
+            ],
+            check=False,
+            timeout=330,
+        )
         self.kubectl.run(
             ["delete", "-f", str(self.repo_path("operators/cnpg/pooler.yaml")),
              "--ignore-not-found", "--timeout=300s"],

@@ -62,8 +62,9 @@ spec:
   # выражения — это отдельный прогон.
   #
   # PDB для пулера оператор не создаёт: enable_pod_disruption_budget касается
-  # только подов Spilo. Ресурсы заданы явно: дефолт чарта — 500m/100Mi на
-  # реплику, пулеру столько не нужно.
+  # только подов Spilo. Бюджет пулера (maxUnavailable: 1) добавлен отдельным
+  # манифестом poddisruptionbudget-pooler.yaml. Ресурсы заданы явно: дефолт
+  # чарта — 500m/100Mi на реплику, пулеру столько не нужно.
   enableConnectionPooler: true
   connectionPooler:
     numberOfInstances: 3
