@@ -385,7 +385,7 @@ TPS и число транзакций — сумма по пяти генера
 
 **Где упёрся стенд.** После исправления пула узким местом стал процессор primary. Пик `kubectl top` у Zalando и Percona — 1994 и 2000 m при лимите 2 CPU, у StackGres под с базой — 2309 m (2 CPU у `patroni` плюс sidecar). Пулеры при этом брали 155–288 m из 1 CPU, то есть запас пула и его лимита ещё есть. Дальнейший рост TPS на этом стенде требует поднять лимит CPU пода с базой до 3 CPU из 4 на узле (оставив запас kubelet и соседним подам) либо развести primary и генераторы по узлам с большим числом vCPU. Это ограничение профиля, а не отказ: все прогоны завершились с нулём failed-транзакций.
 
-**PDB и `drain`** (`kubectl drain --dry-run=server` по каждому узлу, состояние на момент замера):
+**PDB и `drain`** (`kubectl drain` по каждому узлу, состояние на момент замера):
 
 | Узел | Что стоит на узле | Результат |
 |---|---|---|
@@ -426,7 +426,8 @@ TPS и число транзакций — сумма по пяти генера
 ```bash
 cd e2e
 python3 run.py install     # четыре оператора и их CR
-python3 run.py collect     # версии, запись, сервис, pgBouncer, PDB, drain
+python3 run.py collect     # версии, запись, сервис, pgBouncer, PDB
+python3 run.py drain       # реально вытеснить поды с каждого узла
 python3 run.py failover    # удалить primary и замерить окно записи
 python3 run.py sync-failover  # удалить sync-реплику и проверить переезд
 python3 run.py rpo         # писать под нагрузкой и посчитать потери
@@ -434,10 +435,10 @@ python3 run.py load        # pgbench: TPS и перцентили задержк
 python3 run.py all         # install + collect + failover + sync-failover
 ```
 
-`rpo` и `load` меняют данные и в `all` не входят. Отчёт (`report.json` и
-`report.md` с таблицами) пишется в `e2e/artifacts/<run_id>/`; каталог в
-`.gitignore`, потому что содержит адреса подов. Подробности и переменные
-окружения — в `e2e/README.md`.
+`rpo`, `load` и `drain` меняют данные или вытесняют поды, поэтому в `all`
+не входят. Отчёт (`report.json` и `report.md` с таблицами) пишется в
+`e2e/artifacts/<run_id>/`; каталог в `.gitignore`, потому что содержит адреса
+подов. Подробности и переменные окружения — в `e2e/README.md`.
 
 ## Chaos Mesh
 

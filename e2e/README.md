@@ -14,7 +14,8 @@ primary и подсчёт потерь подтверждённых записе
 ```bash
 cd e2e
 python3 run.py install          # операторы и CR вариантов
-python3 run.py collect          # версии, запись/чтение, сервис, PDB, drain
+python3 run.py collect          # версии, запись/чтение, сервис, PDB
+python3 run.py drain            # реально вытеснить поды с каждого узла
 python3 run.py failover         # удалить primary и замерить окно записи
 python3 run.py sync-failover    # удалить sync-реплику и проверить переезд
 python3 run.py rpo              # писать под нагрузкой и посчитать потери
@@ -22,13 +23,14 @@ python3 run.py load --variants postgres-cnpg  # TPS, p50/p95/p99, лаг
 python3 run.py all              # install + collect + failover + sync-failover
 ```
 
-`rpo` и `load` в `all` не входят: они меняют данные и длятся минуты на
-вариант. `load` лучше запускать по одному варианту: четыре варианта на одном
-стенде делят процессор, и сравнение TPS получается нечестным. Нагрузку
-создают несколько подов-генераторов — по одному на каждый узел без primary,
-чтобы клиент не делил CPU с PostgreSQL. Профиль идёт по двум путям: `service`
-напрямую в сервис primary и `pgbouncer` через пулер; у StackGres оба пути
-совпадают, поэтому второй пропускается.
+`rpo`, `load` и `drain` в `all` не входят: `rpo` и `load` меняют данные и
+длятся минуты на вариант, а `drain` реально вытесняет поды и оставляет узел
+в восстановлении. `load` лучше запускать по одному варианту: четыре варианта
+на одном стенде делят процессор, и сравнение TPS получается нечестным.
+Нагрузку создают несколько подов-генераторов — по одному на каждый узел без
+primary, чтобы клиент не делил CPU с PostgreSQL. Профиль идёт по двум путям:
+`service` напрямую в сервис primary и `pgbouncer` через пулер; у StackGres оба
+пути совпадают, поэтому второй пропускается.
 
 Переменные окружения:
 
@@ -47,6 +49,7 @@ python3 run.py all              # install + collect + failover + sync-failover
 | `E2E_LOAD_PAYLOAD_BYTES` | `4096` | размер строки в `load` |
 | `E2E_LOAD_GENERATORS` | `0` | число подов-генераторов; `0` — по одному на узел без primary |
 | `E2E_LOAD_PATHS` | `service,pgbouncer` | пути нагрузки: сервис primary и пулер |
+| `E2E_DRAIN_TIMEOUT` | `120` | таймаут одного `kubectl drain`, секунды |
 | `KUBECONFIG` | из окружения | kubeconfig |
 
 Для нагрузочного профиля нужен запас по диску: 1 ГиБ на диске заполняется за
@@ -61,8 +64,11 @@ python3 run.py all              # install + collect + failover + sync-failover
 - `functional` — `SHOW server_version`, прямое подключение к поду и запись
   через сервис primary и через pgBouncer, а также что у кластера ровно одна
   sync-реплика и она в другой зоне, чем primary.
-- `pdb` — PDB всех вариантов в namespace и `drain --dry-run=server` по
-  каждому узлу.
+- `pdb` — PDB всех вариантов в namespace.
+- `drain` — по каждому узлу выполняется настоящий `kubectl drain` (без
+  `--dry-run`): видно, какие поды вытеснены, где вытеснение встало на PDB, а
+  после каждого узла он возвращается через `uncordon` и ожидается готовность
+  кластеров.
 - `failover` — под primary удаляется без grace-периода, замеряется время до
   первой успешной записи через сервис primary и через pgBouncer каждого
   варианта.
