@@ -10,19 +10,19 @@
 # вариантов; StackGres добавил его в 1.19.6.
 #
 # PgBouncer здесь не отдельный CR, а sidecar в каждом поде с базой:
-# postgresServices.primary создаёт сервис postgres-stackgres:5432, который
+# postgresServices.primary создаёт сервис stackgres:5432, который
 # через Envoy ведёт в PgBouncer sidecar; :5433 — порт репликации. replicas —
-# postgres-stackgres-replicas. Поэтому подов у варианта три, а не шесть, как у
+# stackgres-replicas. Поэтому подов у варианта три, а не шесть, как у
 # операторов с отдельными репликами пулера.
 #
 # Пользователя lab StackGres не создаёт: оператор заводит только superuser,
 # replication и authenticator. Стенд ходит суперпользователем postgres, его
-# пароль лежит в секрете postgres-stackgres, ключ superuser-password.
+# пароль лежит в секрете stackgres, ключ superuser-password.
 
 apiVersion: stackgres.io/v1
 kind: SGCluster
 metadata:
-  name: postgres-stackgres
+  name: stackgres
   namespace: postgresql-lab
   labels:
     app.kubernetes.io/part-of: postgresql-lab
@@ -41,10 +41,10 @@ spec:
     # 18.7 — последний минор ветки 18, тот же, что у остальных вариантов.
     version: "18.7"
 
-  sgInstanceProfile: postgres-stackgres
+  sgInstanceProfile: stackgres
   configurations:
-    sgPostgresConfig: postgres-stackgres
-    sgPoolingConfig: postgres-stackgres
+    sgPostgresConfig: stackgres
+    sgPoolingConfig: stackgres
 
   pods:
     persistentVolume:
@@ -115,7 +115,7 @@ spec:
           labelSelector:
             matchLabels:
               app: StackGresCluster
-              stackgres.io/cluster-name: postgres-stackgres
+              stackgres.io/cluster-name: stackgres
 
   postgresServices:
     primary:

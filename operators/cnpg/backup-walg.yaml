@@ -7,8 +7,8 @@
 #   kubectl apply -f https://github.com/cert-manager/cert-manager/releases/download/v1.18.2/cert-manager.yaml
 #   kubectl apply -f https://raw.githubusercontent.com/wal-g/cnpg-plugin-wal-g/v0.3.2/dist/install.yaml
 #   kubectl apply -f operators/cnpg/backup-walg.yaml
-#   kubectl patch cluster postgres-cnpg -n postgresql-lab --type=merge -p \
-#     '{"spec":{"plugins":[{"name":"cnpg-extensions.yandex.cloud","isWALArchiver":true,"parameters":{"backupConfig":"postgres-cnpg-s3"}}]}}'
+#   kubectl patch cluster cnpg -n postgresql-lab --type=merge -p \
+#     '{"spec":{"plugins":[{"name":"cnpg-extensions.yandex.cloud","isWALArchiver":true,"parameters":{"backupConfig":"cnpg-s3"}}]}}'
 #
 # Разовый бэкап:
 #
@@ -16,11 +16,11 @@
 #   apiVersion: postgresql.cnpg.io/v1
 #   kind: Backup
 #   metadata:
-#     name: postgres-cnpg-backup
+#     name: cnpg-backup
 #     namespace: postgresql-lab
 #   spec:
 #     cluster:
-#       name: postgres-cnpg
+#       name: cnpg
 #     method: plugin
 #     pluginConfiguration:
 #       name: cnpg-extensions.yandex.cloud
@@ -33,7 +33,7 @@
 apiVersion: cnpg-extensions.yandex.cloud/v1beta1
 kind: BackupConfig
 metadata:
-  name: postgres-cnpg-s3
+  name: cnpg-s3
   namespace: postgresql-lab
   labels:
     app.kubernetes.io/part-of: postgresql-lab

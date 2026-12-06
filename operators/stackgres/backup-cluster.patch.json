@@ -3,7 +3,7 @@
     "configurations": {
       "backups": [
         {
-          "sgObjectStorage": "postgres-stackgres-s3",
+          "sgObjectStorage": "stackgres-s3",
           "cronSchedule": "0 3 * * *",
           "retention": 30
         }

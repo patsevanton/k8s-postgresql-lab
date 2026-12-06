@@ -75,17 +75,17 @@ CNPG_PLUGINS: dict[str, dict[str, str]] = {
 }
 
 RESTORE_NAMES = {
-    "postgres-cnpg": ("cluster", "postgres-cnpg-restore"),
-    "postgres-zalando": ("postgresql", "postgres-zalando-restore"),
-    "postgres-percona": ("perconapgcluster", "postgres-percona-restore"),
-    "postgres-stackgres": ("sgcluster", "postgres-stackgres-restore"),
+    "cnpg": ("cluster", "cnpg-restore"),
+    "zalando": ("postgresql", "zalando-restore"),
+    "percona": ("perconapgcluster", "percona-restore"),
+    "stackgres": ("sgcluster", "stackgres-restore"),
 }
 
 RESTORE_CONTAINERS = {
-    "postgres-cnpg": "postgres",
-    "postgres-zalando": "postgres",
-    "postgres-percona": "database",
-    "postgres-stackgres": "postgres-util",
+    "cnpg": "postgres",
+    "zalando": "postgres",
+    "percona": "database",
+    "stackgres": "postgres-util",
 }
 
 
@@ -422,13 +422,13 @@ class BackupScenario:
     # -- подготовка оператора --------------------------------------------
 
     def _enable_backup(self) -> None:
-        if self.variant.name == "postgres-cnpg":
+        if self.variant.name == "cnpg":
             self._enable_cnpg()
-        elif self.variant.name == "postgres-zalando":
+        elif self.variant.name == "zalando":
             self._enable_zalando()
-        elif self.variant.name == "postgres-percona":
+        elif self.variant.name == "percona":
             self._enable_percona()
-        elif self.variant.name == "postgres-stackgres":
+        elif self.variant.name == "stackgres":
             self._enable_stackgres()
         else:
             raise BackupError(f"нет драйвера бэкапа для {self.variant.name}")
@@ -512,10 +512,10 @@ class BackupScenario:
         # SGObjectStorage регистрируется раньше, чем его увидит SGCluster:
         # без паузы патч может уйти до готовности вебхука.
         self.kubectl.wait_for(
-            lambda: _resource_exists(self.kubectl, "sgobjectstorage", "postgres-stackgres-s3"),
+            lambda: _resource_exists(self.kubectl, "sgobjectstorage", "stackgres-s3"),
             timeout=120,
             interval=2,
-            description="SGObjectStorage postgres-stackgres-s3",
+            description="SGObjectStorage stackgres-s3",
         )
         self._patch(
             "sgcluster",
@@ -528,20 +528,20 @@ class BackupScenario:
 
     def _take_backup(self) -> None:
         started = time.monotonic()
-        if self.variant.name == "postgres-cnpg":
+        if self.variant.name == "cnpg":
             self._backup_cnpg()
-        elif self.variant.name == "postgres-zalando":
+        elif self.variant.name == "zalando":
             self._backup_zalando()
-        elif self.variant.name == "postgres-percona":
+        elif self.variant.name == "percona":
             self._backup_percona()
-        elif self.variant.name == "postgres-stackgres":
+        elif self.variant.name == "stackgres":
             self._backup_stackgres()
         self.metrics["backup_s"] = round(time.monotonic() - started, 1)
         self.invariants["backup_created"] = True
 
     def _backup_cnpg(self) -> None:
         info = CNPG_PLUGINS[self.config.cnpg_plugin]
-        name = f"postgres-cnpg-backup-{self._suffix()}"
+        name = f"cnpg-backup-{self._suffix()}"
         manifest = {
             "apiVersion": "postgresql.cnpg.io/v1",
             "kind": "Backup",
@@ -607,7 +607,7 @@ class BackupScenario:
         }
 
     def _backup_percona(self) -> None:
-        name = f"postgres-percona-backup-{self._suffix()}"
+        name = f"percona-backup-{self._suffix()}"
         manifest = {
             "apiVersion": "pgv2.percona.com/v2",
             "kind": "PerconaPGBackup",
@@ -640,7 +640,7 @@ class BackupScenario:
         return state if state == "Succeeded" else None
 
     def _backup_stackgres(self) -> None:
-        name = f"postgres-stackgres-backup-{self._suffix()}"
+        name = f"stackgres-backup-{self._suffix()}"
         manifest = {
             "apiVersion": "stackgres.io/v1",
             "kind": "SGBackup",
@@ -680,10 +680,10 @@ class BackupScenario:
         kind, name = RESTORE_NAMES[self.variant.name]
         self._delete_resource(kind, name)
         relative = {
-            "postgres-cnpg": CNPG_PLUGINS[self.config.cnpg_plugin]["restore"],
-            "postgres-zalando": "operators/zalando/backup-restore.yaml",
-            "postgres-percona": "operators/percona/backup-restore.yaml",
-            "postgres-stackgres": "operators/stackgres/backup-restore.yaml",
+            "cnpg": CNPG_PLUGINS[self.config.cnpg_plugin]["restore"],
+            "zalando": "operators/zalando/backup-restore.yaml",
+            "percona": "operators/percona/backup-restore.yaml",
+            "stackgres": "operators/stackgres/backup-restore.yaml",
         }[self.variant.name]
         values = {
             **self.values,
@@ -700,27 +700,27 @@ class BackupScenario:
         }
 
     def _format_target(self, target: str) -> str:
-        if self.variant.name in {"postgres-cnpg", "postgres-percona"}:
+        if self.variant.name in {"cnpg", "percona"}:
             # pgBackRest и CNPG понимают формат PostgreSQL:
             # `YYYY-MM-DD HH:MM:SS+00`.
             return f"{target}+00"
-        if self.variant.name == "postgres-zalando":
+        if self.variant.name == "zalando":
             # Zalando проверяет RFC3339 со смещением, `Z` не подходит.
             return target.replace(" ", "T") + "+00:00"
         # StackGres: ISO 8601 UTC.
         return target.replace(" ", "T") + "Z"
 
     def _restore_primary(self) -> str | None:
-        if self.variant.name == "postgres-cnpg":
+        if self.variant.name == "cnpg":
             return self._cnpg_restore_primary()
-        if self.variant.name == "postgres-zalando":
+        if self.variant.name == "zalando":
             return self._restore_pod_by_selector(
-                "application=spilo,cluster-name=postgres-zalando-restore,"
+                "application=spilo,cluster-name=zalando-restore,"
                 "spilo-role=master"
             )
-        if self.variant.name == "postgres-percona":
+        if self.variant.name == "percona":
             return self._restore_pod_by_selector(
-                "postgres-operator.crunchydata.com/cluster=postgres-percona-restore,"
+                "postgres-operator.crunchydata.com/cluster=percona-restore,"
                 "postgres-operator.crunchydata.com/role=primary"
             )
         return self._stackgres_restore_primary()
@@ -748,7 +748,7 @@ class BackupScenario:
         for role in ("primary", "master"):
             pod = self._restore_pod_by_selector(
                 "app=StackGresCluster,"
-                "stackgres.io/cluster-name=postgres-stackgres-restore,"
+                "stackgres.io/cluster-name=stackgres-restore,"
                 f"role={role}"
             )
             if pod:

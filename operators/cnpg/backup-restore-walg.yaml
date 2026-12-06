@@ -10,12 +10,12 @@
 #
 # После проверки кластер удаляется:
 #
-#   kubectl delete cluster postgres-cnpg-restore -n postgresql-lab
+#   kubectl delete cluster cnpg-restore -n postgresql-lab
 
 apiVersion: postgresql.cnpg.io/v1
 kind: Cluster
 metadata:
-  name: postgres-cnpg-restore
+  name: cnpg-restore
   namespace: postgresql-lab
   labels:
     app.kubernetes.io/part-of: postgresql-lab
@@ -38,13 +38,13 @@ spec:
 
   bootstrap:
     recovery:
-      source: postgres-cnpg
+      source: cnpg
       recoveryTarget:
         targetTime: ${RESTORE_TARGET_TIME}
 
   externalClusters:
-    - name: postgres-cnpg
+    - name: cnpg
       plugin:
         name: cnpg-extensions.yandex.cloud
         parameters:
-          backupConfig: postgres-cnpg-s3
+          backupConfig: cnpg-s3

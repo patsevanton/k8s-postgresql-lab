@@ -10,10 +10,10 @@ REPO_ROOT = Path(__file__).resolve().parents[2]
 ARTIFACTS_DIR = REPO_ROOT / "e2e" / "artifacts"
 
 VARIANTS = (
-    "postgres-cnpg",
-    "postgres-zalando",
-    "postgres-percona",
-    "postgres-stackgres",
+    "cnpg",
+    "zalando",
+    "percona",
+    "stackgres",
 )
 
 

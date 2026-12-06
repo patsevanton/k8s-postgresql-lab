@@ -7,7 +7,7 @@
 apiVersion: stackgres.io/v1
 kind: SGPostgresConfig
 metadata:
-  name: postgres-stackgres
+  name: stackgres
   namespace: postgresql-lab
   labels:
     app.kubernetes.io/part-of: postgresql-lab

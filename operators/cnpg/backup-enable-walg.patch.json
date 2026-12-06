@@ -5,7 +5,7 @@
         "name": "cnpg-extensions.yandex.cloud",
         "isWALArchiver": true,
         "parameters": {
-          "backupConfig": "postgres-cnpg-s3"
+          "backupConfig": "cnpg-s3"
         }
       }
     ]

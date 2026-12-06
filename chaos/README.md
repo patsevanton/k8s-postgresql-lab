@@ -35,12 +35,12 @@ kubectl -n chaos-mesh get pods -l app.kubernetes.io/component=chaos-daemon -o wi
 
 ```bash
 ./chaos/run.sh help
-./chaos/run.sh pod-kill postgres-cnpg
-./chaos/run.sh pod-failure postgres-zalando 60s
+./chaos/run.sh pod-kill cnpg
+./chaos/run.sh pod-failure zalando 60s
 ./chaos/run.sh zone-partition ru-central1-a 120s
-./chaos/run.sh primary-partition postgres-percona 120s
-./chaos/run.sh delay postgres-percona 50ms 120s
-./chaos/run.sh stress postgres-cnpg 120s
+./chaos/run.sh primary-partition percona 120s
+./chaos/run.sh delay percona 50ms 120s
+./chaos/run.sh stress cnpg 120s
 ./chaos/run.sh status
 ./chaos/run.sh cleanup
 ```

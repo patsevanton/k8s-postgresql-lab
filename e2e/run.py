@@ -42,10 +42,10 @@ from variants.stackgres import StackGres  # noqa: E402
 from variants.zalando import Zalando  # noqa: E402
 
 CLASSES = {
-    "postgres-cnpg": CloudNativePG,
-    "postgres-zalando": Zalando,
-    "postgres-percona": Percona,
-    "postgres-stackgres": StackGres,
+    "cnpg": CloudNativePG,
+    "zalando": Zalando,
+    "percona": Percona,
+    "stackgres": StackGres,
 }
 
 

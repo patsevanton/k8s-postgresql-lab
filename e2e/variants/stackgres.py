@@ -9,7 +9,7 @@ from variants.base import Variant
 
 
 class StackGres(Variant):
-    name = "postgres-stackgres"
+    name = "stackgres"
     family = "operator"
     chart = "stackgres-operator 1.19.7"
     image = "quay.io/ongres/patroni:v4.1.5-pg18.7-build-6.60"
@@ -25,14 +25,14 @@ class StackGres(Variant):
     sslmode = "require"
     expected_replicas = 2
     auto_failover = True
-    service_name = "postgres-stackgres"
-    password_secret = "postgres-stackgres"
+    service_name = "stackgres"
+    password_secret = "stackgres"
     password_key = "superuser-password"
 
     def data_pods(self) -> list[str]:
         pods = self.kubectl.pods(
             selector="app=StackGresCluster,"
-            "stackgres.io/cluster-name=postgres-stackgres,"
+            "stackgres.io/cluster-name=stackgres,"
             "stackgres.io/cluster=true"
         )
         return sorted(pod.name for pod in pods)
@@ -42,7 +42,7 @@ class StackGres(Variant):
         for role in ("primary", "master"):
             pods = self.kubectl.pods(
                 selector="app=StackGresCluster,"
-                "stackgres.io/cluster-name=postgres-stackgres,"
+                "stackgres.io/cluster-name=stackgres,"
                 f"role={role}"
             )
             if len(pods) == 1:

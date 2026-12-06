@@ -11,12 +11,12 @@
 # сравнения базового кластера бэкапы не нужны, включаются отдельно.
 #
 # Пароль пользователя lab оператор генерирует сам:
-# секрет postgres-percona-pguser-lab.
+# секрет percona-pguser-lab.
 
 apiVersion: pgv2.percona.com/v2
 kind: PerconaPGCluster
 metadata:
-  name: postgres-percona
+  name: percona
   namespace: postgresql-lab
   labels:
     app.kubernetes.io/part-of: postgresql-lab
@@ -58,14 +58,14 @@ spec:
           whenUnsatisfiable: DoNotSchedule
           labelSelector:
             matchLabels:
-              postgres-operator.crunchydata.com/cluster: postgres-percona
+              postgres-operator.crunchydata.com/cluster: percona
               postgres-operator.crunchydata.com/data: postgres
         - maxSkew: 1
           topologyKey: kubernetes.io/hostname
           whenUnsatisfiable: DoNotSchedule
           labelSelector:
             matchLabels:
-              postgres-operator.crunchydata.com/cluster: postgres-percona
+              postgres-operator.crunchydata.com/cluster: percona
               postgres-operator.crunchydata.com/data: postgres
 
   users:
@@ -128,7 +128,7 @@ spec:
             - topologyKey: topology.kubernetes.io/zone
               labelSelector:
                 matchLabels:
-                  postgres-operator.crunchydata.com/cluster: postgres-percona
+                  postgres-operator.crunchydata.com/cluster: percona
                   postgres-operator.crunchydata.com/role: pgbouncer
 
   backups:
