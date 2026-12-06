@@ -44,11 +44,11 @@ configKubernetes:
 
 configPostgresPodResources:
   default_cpu_request: 100m
-  default_cpu_limit: "1"
-  default_memory_request: 256Mi
-  default_memory_limit: 2Gi
+  default_cpu_limit: "2"
+  default_memory_request: 1Gi
+  default_memory_limit: 4Gi
   min_cpu_limit: 100m
-  min_memory_limit: 256Mi
+  min_memory_limit: 1Gi
 
 resources:
   requests:

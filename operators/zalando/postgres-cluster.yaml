@@ -22,8 +22,10 @@ spec:
     # Spilo 18:4.1-p2 несёт PostgreSQL 18.3; версия задаётся мажором.
     version: "18"
     parameters:
-      max_connections: "200"
-      shared_buffers: "512MB"
+      # 400 соединений: с запасом на 160 клиентов прямого пути и до 180
+      # серверных соединений пулера (3 реплики × 60).
+      max_connections: "400"
+      shared_buffers: "1GB"
 
   volume:
     # 20 ГиБ: нагрузочный профиль пишет сотни мегабайт за минуты.
@@ -34,10 +36,11 @@ spec:
   resources:
     requests:
       cpu: 100m
-      memory: 256Mi
+      memory: 1Gi
     limits:
-      cpu: "1"
-      memory: 2Gi
+      # 4 GiB: 400 соединений и 1 GiB shared_buffers.
+      cpu: "2"
+      memory: 4Gi
 
   # Прикладной пользователь и база. Пароль и строка подключения появятся в
   # секрете, который создаст оператор.
@@ -67,13 +70,18 @@ spec:
     mode: session
     schema: pooler
     user: pooler
+    # Оператор делит max_db_connections на число реплик и берёт половину:
+    # 360 / 3 / 2 = 60 серверных соединений на реплику, 180 всего. Прежние
+    # 60 давали 10 на реплику, и 160 клиентов в session-режиме получали
+    # query_wait_timeout.
+    maxDBConnections: 360
     resources:
       requests:
-        cpu: 50m
-        memory: 64Mi
-      limits:
-        cpu: 200m
+        cpu: 100m
         memory: 128Mi
+      limits:
+        cpu: "1"
+        memory: 512Mi
 
   patroni:
     # Синхронная репликация: подтверждённая запись есть минимум на двух узлах,

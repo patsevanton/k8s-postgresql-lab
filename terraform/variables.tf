@@ -16,13 +16,13 @@ variable "cluster_name" {
 }
 
 variable "zone" {
-  description = "Зона доступности мастер-узла. rc1b в стенде не используется, rc1c выведена из эксплуатации; допустимы ru-central1-a, -d, -e и -f."
+  description = "Зона доступности мастер-узла. Рабочие зоны стенда — ru-central1-a, -d и -e; rc1b не работает, rc1c выведена из эксплуатации, rc1f не входит в набор ADE."
   type        = string
   default     = "ru-central1-d"
 
   validation {
-    condition     = contains(["ru-central1-a", "ru-central1-d", "ru-central1-e", "ru-central1-f"], var.zone)
-    error_message = "Допустимы только ru-central1-a, ru-central1-d, ru-central1-e и ru-central1-f."
+    condition     = contains(["ru-central1-a", "ru-central1-d", "ru-central1-e"], var.zone)
+    error_message = "Допустимы только зоны ADE: ru-central1-a, ru-central1-d и ru-central1-e."
   }
 }
 
@@ -34,8 +34,8 @@ variable "node_zones" {
   default     = ["ru-central1-d", "ru-central1-a", "ru-central1-e"]
 
   validation {
-    condition     = length(var.node_zones) > 0 && alltrue([for z in var.node_zones : contains(["ru-central1-a", "ru-central1-d", "ru-central1-e", "ru-central1-f"], z)])
-    error_message = "Перечислите зоны из набора ru-central1-a, -d, -e, -f."
+    condition     = length(var.node_zones) > 0 && alltrue([for z in var.node_zones : contains(["ru-central1-a", "ru-central1-d", "ru-central1-e"], z)])
+    error_message = "Перечислите зоны из набора ADE: ru-central1-a, -d и -e."
   }
 }
 
@@ -87,9 +87,9 @@ variable "allow_ssh_from_admin" {
 }
 
 variable "node_count" {
-  description = "Число узлов. Для проверки отказа зоны нужно минимум 3–4."
+  description = "Число узлов. По два узла в каждой из трёх зон ADE дают шесть узлов: отказ одного узла не равен отказу зоны, а нагрузочный профиль получает пять генераторов."
   type        = number
-  default     = 3
+  default     = 6
 
   validation {
     condition     = var.node_count >= 1 && var.node_count <= 10
@@ -106,13 +106,13 @@ variable "node_platform_id" {
 variable "node_cores" {
   description = "vCPU на узел."
   type        = number
-  default     = 2
+  default     = 4
 }
 
 variable "node_memory" {
-  description = "Память узла в ГБ. При жёстком spread каждый узел несёт по поду каждого из четырёх вариантов, поэтому 8 ГБ не хватает на одновременный прогон с нагрузкой: лимиты подов складываются, а PostgreSQL занимает shared_buffers и кэш страниц. 16 ГБ дают запас; standard-v3 на 2 vCPU допускает до 16 ГБ на ядро, то есть до 32 ГБ."
+  description = "Память узла в ГБ. При жёстком spread каждый узел несёт по поду каждого из четырёх вариантов и часть пулеров, а под данных ограничен 4 ГиБ при запросе 1 ГиБ. 32 ГБ дают запас на нагрузочный профиль и замену пода при drain; standard-v3 на 4 vCPU допускает до 32 ГБ."
   type        = number
-  default     = 16
+  default     = 32
 }
 
 variable "node_disk_type" {

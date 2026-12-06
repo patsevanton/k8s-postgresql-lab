@@ -272,10 +272,13 @@ class Variant(ABC):
         generators: int | None = None,
         nodes: Sequence[str] = (),
         node_name: str | None = None,
+        host: str | None = None,
+        name: str = "e2e-load",
     ) -> LoadConfig:
         secret = self.password()
         return LoadConfig(
             namespace=self.config.namespace,
+            name=name,
             clients=clients or self.config.load_clients,
             jobs=jobs or self.config.load_jobs,
             seconds=seconds or int(self.config.load_seconds),
@@ -283,7 +286,7 @@ class Variant(ABC):
             generators=self.config.load_generators if generators is None else generators,
             nodes=tuple(nodes),
             node_name=node_name,
-            service_host=self.service_host,
+            service_host=host or self.service_host,
             user=self.user,
             database=self.database,
             password=secret,
@@ -351,6 +354,12 @@ class Variant(ABC):
             chart,
             "-n",
             namespace or self.config.namespace,
+            # У pre-install hook свой таймаут, независимый от timeout
+            # subprocess: дефолтные 5 минут не хватает, когда образ хука
+            # (quay.io/ongres/kubectl) тянется впервые. StackGres на первом
+            # прогоне упирался в это и релиз оставался в статусе failed.
+            "--timeout",
+            "15m",
         ]
         if create_namespace:
             command.append("--create-namespace")

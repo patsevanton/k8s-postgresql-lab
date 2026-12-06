@@ -17,11 +17,11 @@
 | [`postgres-percona`](https://github.com/percona/percona-postgresql-operator) — оператор Percona 3.1.1, PGO-форк + Patroni | управляемый кластер, автоfailover, pgBouncer | 3 | 6 (3 PostgreSQL + 3 pgBouncer) | 18.7.1 |
 | [`postgres-stackgres`](https://github.com/ongres/stackgres) — оператор StackGres 1.19.7, Patroni + sidecar-контейнеры | управляемый кластер, автоfailover, pgBouncer sidecar | 3 | 3 (PgBouncer и служебные контейнеры в поде с базой) | 18.7 |
 
-Всего подов — поды с данными и отдельные поды пулеров. Поды контроллеров в подсчёт не входят: [CloudNativePG](https://github.com/cloudnative-pg/cloudnative-pg), [Zalando](https://github.com/zalando/postgres-operator), [Percona](https://github.com/percona/percona-postgresql-operator) и [StackGres](https://github.com/ongres/stackgres) добавляют по одному поду в свои namespace. Три варианта с отдельными пулерами вместе — 18 подов, [StackGres](https://github.com/ongres/stackgres) добавляет три пода без отдельных пулеров: всего 21. Расчёт памяти на узле 2 vCPU / 16 ГБ, раскладка при жёстком spread и ограничение нагрузочного профиля — в разделе «Установка вариантов».
+Всего подов — поды с данными и отдельные поды пулеров. Поды контроллеров в подсчёт не входят: [CloudNativePG](https://github.com/cloudnative-pg/cloudnative-pg), [Zalando](https://github.com/zalando/postgres-operator), [Percona](https://github.com/percona/percona-postgresql-operator) и [StackGres](https://github.com/ongres/stackgres) добавляют по одному поду в свои namespace. Три варианта с отдельными пулерами вместе — 18 подов, [StackGres](https://github.com/ongres/stackgres) добавляет три пода без отдельных пулеров: всего 21. Расчёт памяти на узле 4 vCPU / 32 ГБ, раскладка при жёстком spread и ограничение нагрузочного профиля — в разделе «Установка вариантов».
 
 **Пулер.** У трёх вариантов — три отдельные реплики [pgBouncer](https://github.com/pgbouncer/pgbouncer), столько же, сколько подов с данными; у [StackGres](https://github.com/ongres/stackgres) PgBouncer — sidecar в каждом из трёх подов с базой, отдельных подов пулера нет. Режим везде `session`. Жёсткий зональный spread задан у [CloudNativePG](https://github.com/cloudnative-pg/cloudnative-pg), [Percona](https://github.com/percona/percona-postgresql-operator) и [StackGres](https://github.com/ongres/stackgres); у [Zalando](https://github.com/zalando/postgres-operator) ограничений нет и поды разводит планировщик.
 
-Режим `session` выбран для одинаковых условий замера: у [Zalando](https://github.com/zalando/postgres-operator) в дефолте `transaction`, у [CloudNativePG](https://github.com/cloudnative-pg/cloudnative-pg) режим задаётся в CR, PGO собирает `pgbouncer.ini` с `pool_mode = session` и отдельного поля в CR не имеет, а [StackGres](https://github.com/ongres/stackgres) получает `pool_mode` через `SGPoolingConfig`, хотя у PgBouncer значение по умолчанию и так `session`. `transaction` даёт настоящее мультиплексирование, но ломает состояние сессии и подготовленные выражения — это отдельный сценарий, а не базовый. Размер пула: 20 серверных соединений на реплику у CloudNativePG и Percona, у Zalando оператор делит `max_db_connections = 60` на три реплики и берёт половину — 10 на реплику с потолком 60 на кластер, у StackGres — 70 на PgBouncer primary-пода. Запись у StackGres идёт только через PgBouncer того пода, который сейчас primary, поэтому его пул должен покрывать всех клиентов один: 64 клиента нагрузочного профиля держат по соединению в режиме `session`, и при пуле 20 очередь упиралась в `query_wait_timeout`, а один генератор оставался без соединений. `max_connections = 200` оставляет запас на прямые клиентские подключения и этот профиль.
+Режим `session` выбран для одинаковых условий замера: у [Zalando](https://github.com/zalando/postgres-operator) в дефолте `transaction`, у [CloudNativePG](https://github.com/cloudnative-pg/cloudnative-pg) режим задаётся в CR, PGO собирает `pgbouncer.ini` с `pool_mode = session` и отдельного поля в CR не имеет, а [StackGres](https://github.com/ongres/stackgres) получает `pool_mode` через `SGPoolingConfig`, хотя у PgBouncer значение по умолчанию и так `session`. `transaction` даёт настоящее мультиплексирование, но ломает состояние сессии и подготовленные выражения — это отдельный сценарий, а не базовый. Размер пула: 60 серверных соединений на реплику у CloudNativePG и Percona (3 × 60 = 180 на вариант), у Zalando оператор делит `max_db_connections = 360` на три реплики и берёт половину — 60 на реплику с потолком 180 на кластер, у StackGres — 180 на PgBouncer primary-пода. Запись у StackGres идёт только через PgBouncer того пода, который сейчас primary, поэтому его пул должен покрывать всех клиентов один. Нагрузочный профиль открывает 160 клиентов по 32 на каждом из пяти узлов без primary, и в режиме `session` каждый держит серверное соединение: при прежних пулах 20/10/70 у CloudNativePG, Zalando и StackGres клиенты получали `query_wait_timeout` и обрывались, а у Percona путь через пулер не поднимался из-за startup-параметра `options` со `statement_timeout`. `max_connections = 400` оставляет запас на прямые клиентские подключения и этот профиль.
 
 Для сравнения выбран PostgreSQL 18.7 — последний минор ветки 18 (релиз 2026-11-12). Upstream 19.0 вышел 2026-11-19; в стенде он не запущен, чтобы сравнивать одинаковый минор: [CloudNativePG](https://github.com/cloudnative-pg/cloudnative-pg) 1.30 поставляет 18.7, [Spilo](https://github.com/zalando/spilo) собран с 18.3, [Percona](https://github.com/percona/percona-postgresql-operator) 3.1.1 уже умеет 19.0.1 (образ 19.0.1-2), но здесь запущен 18.7 (образ 18.7.1-2), а [StackGres](https://github.com/ongres/stackgres) 1.19.6+ поставляет 18.7. Поэтому в таблице две колонки: что реально запустится и насколько упаковка отстаёт от upstream.
 
@@ -72,7 +72,7 @@ yc managed-kubernetes cluster get-credentials \
 kubectl get nodes -o wide
 ```
 
-Узлы должны распределиться по трём зонам, по одному в каждой. Control plane зональный, поэтому отказ зоны с мастером стенд не покрывает (см. «Отказ пода, узла и зоны»).
+Узлы должны распределиться по трём зонам, по два в каждой: `terraform` допускает только зоны ADE — `ru-central1-a`, `ru-central1-d` и `ru-central1-e`. Control plane зональный, поэтому отказ зоны с мастером стенд не покрывает (см. «Отказ пода, узла и зоны»).
 
 ## Установка вариантов
 
@@ -174,26 +174,26 @@ kubectl apply -f operators/stackgres/postgres-cluster.yaml
 kubectl apply -f operators/stackgres/poddisruptionbudget.yaml
 ```
 
-Чарт ставит только оператор: REST API, веб-консоль и collector в `helm/stackgres/values.yaml` выключены. Сертификаты для webhook оператор выпускает сам, [cert-manager](https://github.com/cert-manager/cert-manager) ему не нужен. Кластер описывается CR `SGCluster`: три инстанса, PostgreSQL 18.7, `SGInstanceProfile` с лимитом 1 CPU / 2 ГиБ, `SGPostgresConfig` с `shared_buffers = 512MB` и `max_connections = 200`, `SGPoolingConfig` с `pool_mode = session` и `default_pool_size = 70`.
+Чарт ставит только оператор: REST API, веб-консоль и collector в `helm/stackgres/values.yaml` выключены. Сертификаты для webhook оператор выпускает сам, [cert-manager](https://github.com/cert-manager/cert-manager) ему не нужен. Кластер описывается CR `SGCluster`: три инстанса, PostgreSQL 18.7, `SGInstanceProfile` с лимитом 2 CPU / 4 ГиБ, `SGPostgresConfig` с `shared_buffers = 1GB` и `max_connections = 400`, `SGPoolingConfig` с `pool_mode = session`, `default_pool_size = 180` и `max_client_conn = 400`.
 
-[StackGres](https://github.com/ongres/stackgres) раскладывает поды по зонам через `pods.scheduling.topologySpreadConstraints`, а запросы уменьшает через `pods.resources.containers`: без этого production-профиль ставит запрос равным лимиту и каждый под с базой просил бы 1 CPU / 2 ГиБ. Сервис `postgres-stackgres:5432` ведёт через Envoy в PgBouncer sidecar, реплики доступны через `postgres-stackgres-replicas`; отдельного порта для прямого PostgreSQL у сервиса нет — порт 5433 в сервисе предназначен для репликации. PgBouncer — sidecar, отдельных подов пулера нет. TLS включён по умолчанию с самоподписанным сертификатом, поэтому клиент подключается с `sslmode=require`. Пользователя `lab` оператор не создаёт — стенд ходит суперпользователем `postgres`, пароль лежит в секрете `postgres-stackgres` (ключ `superuser-password`).
+[StackGres](https://github.com/ongres/stackgres) раскладывает поды по зонам через `pods.scheduling.topologySpreadConstraints`, а запросы уменьшает через `pods.resources.containers`: без этого production-профиль ставит запрос равным лимиту и каждый под с базой просил бы 2 CPU / 4 ГиБ. Сервис `postgres-stackgres:5432` ведёт через Envoy в PgBouncer sidecar, реплики доступны через `postgres-stackgres-replicas`; отдельного порта для прямого PostgreSQL у сервиса нет — порт 5433 в сервисе предназначен для репликации. PgBouncer — sidecar, отдельных подов пулера нет. TLS включён по умолчанию с самоподписанным сертификатом, поэтому клиент подключается с `sslmode=require`. Пользователя `lab` оператор не создаёт — стенд ходит суперпользователем `postgres`, пароль лежит в секрете `postgres-stackgres` (ключ `superuser-password`).
 
 PDB оператор для `SGCluster` не создаёт, поэтому бюджет на три пода добавлен отдельным манифестом `operators/stackgres/poddisruptionbudget.yaml` (`maxUnavailable: 1`). PVC при удалении кластера StackGres не чистит: диски остаются, пока их не удалить вручную.
 
 ### Ресурсы и раскладка
 
-Все четыре варианта на трёх узлах помещаются с запасом по памяти на 2 vCPU / 16 ГБ (`node_memory`); изменение этого параметра пересоздаёт узлы группы. При жёстких spread-ограничениях каждый вариант занимает по одному поду в каждой зоне, поэтому на каждом узле должно найтись место под 4 пода данных и, как правило, по пулеру от трёх вариантов: у [StackGres](https://github.com/ongres/stackgres) пулер — sidecar и отдельного пода не занимает. Если хотя бы на одном узле памяти не хватит, под этого варианта останется `Pending`, а не съедет в другую зону. При 16 Ги на узел запросы подов данных трёх вариантов с отдельными пулерами занимают 0,75–1,5 ГиБ на вариант, StackGres — около 1,6 ГиБ на три пода; запас есть и под замену пода при `drain`, но не под четыре варианта с нагрузочным профилем одновременно. Для сценариев с отказом зоны запускайте по одному-два варианта и удаляйте предыдущие, либо увеличьте `node_count` до 4–5. Поды с зональными PVC при отказе зоны никуда не переезжают: диск привязан к зоне, поэтому пересозданный под остаётся `Pending`, пока узел не вернётся.
+Все четыре варианта на шести узлах 4 vCPU / 32 ГБ (`node_cores`, `node_memory`; по два узла в каждой из зон `ru-central1-a`, `ru-central1-d` и `ru-central1-e`) помещаются с запасом: суммарные запросы подов данных и пулеров — около 2,6 CPU и 14 ГиБ на 24 CPU и 192 ГиБ кластера. При жёстких spread-ограничениях каждый вариант занимает по одному поду в каждой зоне, поэтому на каждом узле должно найтись место под 4 пода данных и, как правило, по пулеру от трёх вариантов: у [StackGres](https://github.com/ongres/stackgres) пулер — sidecar и отдельного пода не занимает. Если хотя бы на одном узле памяти не хватит, под этого варианта останется `Pending`, а не съедет в другую зону. Запас есть и под замену пода при `drain`, и под нагрузочный профиль. Для сценариев с отказом зоны запускайте по одному-два варианта и удаляйте предыдущие. Поды с зональными PVC при отказе зоны никуда не переезжают: диск привязан к зоне, поэтому пересозданный под остаётся `Pending`, пока узел не вернётся.
 
-**Ресурсы подов.** У трёх операторов с отдельным пулером лимиты одинаковые: под данных ограничен 1 CPU, пулер — 200m; запрос памяти у CloudNativePG 512 МиБ, у Zalando и Percona — 256 МиБ. [StackGres](https://github.com/ongres/stackgres) считает иначе: в поде с базой шесть контейнеров, поэтому в таблице указан суммарный запрос и лимит пода, а отдельных подов пулера нет; лимит 1 CPU / 2 ГиБ стоит только у `patroni`, у sidecar-контейнеров лимитов нет.
+**Ресурсы подов.** У трёх операторов с отдельным пулером лимиты одинаковые: под данных ограничен 2 CPU / 4 ГиБ, пулер — 1 CPU / 512 МиБ; запрос памяти у CloudNativePG 1 ГиБ, у Zalando и Percona — тоже 1 ГиБ (Zalando получает его из `configPostgresPodResources`, иначе производный под вернулся бы к дефолту оператора). [StackGres](https://github.com/ongres/stackgres) считает иначе: в поде с базой шесть контейнеров, поэтому в таблице указан суммарный запрос и лимит пода, а отдельных подов пулера нет; лимит 2 CPU / 4 ГиБ стоит только у `patroni`, PgBouncer sidecar ограничен 1 CPU / 512 МиБ.
 
 | Вариант | Request, под данных | Limit, под данных | Request, pgBouncer | Limit, pgBouncer | Request, все поды варианта | Limit, все поды варианта |
 |---|---|---|---|---|---|---|
-| `postgres-cnpg` | 100m / 512Mi | 1 / 2Gi | 50m / 64Mi | 200m / 128Mi | 450m / 1,69 ГиБ | 3,6 / 6,38 ГиБ |
-| `postgres-zalando` | 100m / 256Mi | 1 / 2Gi | 50m / 64Mi | 200m / 128Mi | 450m / 960Mi | 3,6 / 6,38 ГиБ |
-| `postgres-percona` | 100m / 256Mi | 1 / 2Gi | 50m / 64Mi | 200m / 128Mi | 450m / 960Mi | 3,6 / 6,38 ГиБ |
-| `postgres-stackgres` | 200m / 544Mi (шесть контейнеров) | 1 / 2Gi (только `patroni`) | sidecar в поде | sidecar в поде | 600m / 1,59 ГиБ (3 пода) | 3 / 6 ГиБ |
+| `postgres-cnpg` | 100m / 1Gi | 2 / 4Gi | 100m / 128Mi | 1 / 512Mi | 600m / 3,38 ГиБ | 9 / 13,5 ГиБ |
+| `postgres-zalando` | 100m / 1Gi | 2 / 4Gi | 100m / 128Mi | 1 / 512Mi | 600m / 3,38 ГиБ | 9 / 13,5 ГиБ |
+| `postgres-percona` | 100m / 1Gi | 2 / 4Gi | 100m / 128Mi | 1 / 512Mi | 600m / 3,38 ГиБ | 9 / 13,5 ГиБ |
+| `postgres-stackgres` | 250m / 1,34 ГиБ (шесть контейнеров) | 3 / 4,5 ГиБ | sidecar в поде | sidecar в поде | 750m / 4,03 ГиБ (3 пода) | 9 / 13,5 ГиБ |
 
-При spread на узел приходится 4 пода данных и, как правило, 3 пулера — 650m CPU и около 1,7 ГиБ запросов. Пулер добавляет к трём подам данных ещё три: +150m CPU и +192 МиБ запроса на вариант; без него те же кластеры занимали бы 300m / 1 ГиБ. На три варианта с отдельными пулерами — 18 подов, 1,35 CPU и 3,56 ГиБ в запросах, 19,1 ГиБ в лимитах памяти; StackGres добавляет 600m / 1,59 ГиБ запросов и 3 / 6 ГиБ лимитов на три пода. Сверх подов вариантов у каждого оператора идёт под контроллера (50m / 128Mi запроса, 300m / 256Mi лимита; у StackGres — 50m / 128Mi и 500m / 512Mi).
+При spread на узел приходится 4 пода данных и, как правило, 3 пулера — 700m CPU и около 4,4 ГиБ запросов. Пулер добавляет к трём подам данных ещё три: +300m CPU и +384 МиБ запроса на вариант. На три варианта с отдельными пулерами — 18 подов, 1,8 CPU и 10,1 ГиБ в запросах, 27 CPU и 40,5 ГиБ в лимитах; StackGres добавляет 750m / 4,03 ГиБ запросов и 9 / 13,5 ГиБ лимитов на три пода. Сверх подов вариантов у каждого оператора идёт под контроллера (50m / 128Mi запроса, 300m / 256Mi лимита; у StackGres — 50m / 128Mi и 500m / 512Mi).
 
 ## Сценарии сравнения
 
@@ -280,7 +280,7 @@ kubectl get pods -n postgresql-lab -w
 
 Для вывода о высокой нагрузке нужен отдельный профиль: при 4–7 коммитах в секунду окно асинхронной репликации меньше интервала между коммитами, и «потеряно 0» ничего не доказывает. В `e2e/` для этого есть `run.py load` (pgbench: TPS и p50/p95/p99) и писатель с постоянными соединениями в `run.py rpo`.
 
-**Отказ узла.** Остановить один узел (`yc compute instance stop` для инстанса из `yc managed-kubernetes node-group list-nodes`) или удалить его, затем проверить, что поды вернулись, а кворум [Patroni](https://github.com/patroni/patroni) или оператора сохранился. При `node_count = 3` в каждой зоне по одному узлу, поэтому отказ узла совпадает с отказом зоны только пока узел не вернулся. По умолчанию `node_auto_repair = true`, то есть `auto_repair` включён: остановленный инстанс может быть пересоздан автоматически. Для длительного отказа зоны `node_auto_repair` надо выключить, иначе стенд проверяет короткий рестарт, а не отказ зоны.
+**Отказ узла.** Остановить один узел (`yc compute instance stop` для инстанса из `yc managed-kubernetes node-group list-nodes`) или удалить его, затем проверить, что поды вернулись, а кворум [Patroni](https://github.com/patroni/patroni) или оператора сохранился. При `node_count = 6` в каждой зоне по два узла, поэтому отказ одного узла не равен отказу зоны: поды переезжают на второй узел той же зоны. По умолчанию `node_auto_repair = true`, то есть `auto_repair` включён: остановленный инстанс может быть пересоздан автоматически. Для длительного отказа зоны `node_auto_repair` надо выключить, иначе стенд проверяет короткий рестарт, а не отказ зоны.
 
 **Отказ зоны.** Есть два разных сценария, и их нельзя смешивать. Сетевой — это `NetworkChaos` `partition` для подов зоны: они теряют связь с остальными, но узлы, kubelet, API server и диски остаются живы. Это **не отказ зоны**, а проверка потери связи primary с репликами: кворум, окно записи и возврат после `duration`; лидерства кластер от одной изоляции не теряет, потому что Lease и лидерский ключ продлеваются через доступный API server. Отказ железа — это `yc compute instance stop` с выключенным `auto_repair`: уходят узел, kubelet и доступ к диску, под с зональным PVC остаётся `Pending`, пока зона не вернётся. Ни один из сценариев не проверяет потерю самого диска.
 
@@ -303,18 +303,18 @@ RPO 0 в таблице относится к отказу пода: подтв�
 
 **Замеры ниже относятся ко всем четырём вариантам:** `postgres-cnpg`, `postgres-zalando`, `postgres-percona` и `postgres-stackgres`. Каждый прогнан отдельно на одном и том же стенде, чтобы варианты не делили процессор.
 
-Кластер `postgres-lab-e2e`, Kubernetes 1.35.1, зональный мастер в `ru-central1-d`, узлы `rc1a-pg-ehos`, `rc1d-pg-ykuf` и `rc1e-pg-esip` (2 vCPU / 16 ГБ, по одному в `ru-central1-a`, `ru-central1-d` и `ru-central1-e`), публичных IP у узлов нет. Три варианта с отдельными пулерами развернулись по 6 подов, [StackGres](https://github.com/ongres/stackgres) — по 3: 21 под с данными и пулерами вместе. Замеры сняты при включённых пулерах: у CloudNativePG, Zalando и Percona три реплики pgBouncer, у StackGres — sidecar в поде с базой; путь через пулер проверен и в `functional`, и в `failover`.
+Кластер `postgres-lab-e2e`, Kubernetes 1.35.1, зональный мастер в `ru-central1-d`, шесть узлов `rc1a-pg-ibyn`, `rc1a-pg-izux`, `rc1d-pg-etoq`, `rc1d-pg-idin`, `rc1e-pg-egiw` и `rc1e-pg-irys` (4 vCPU / 32 ГБ, по два в `ru-central1-a`, `ru-central1-d` и `ru-central1-e`), публичных IP у узлов нет. Три варианта с отдельными пулерами развернулись по 6 подов, [StackGres](https://github.com/ongres/stackgres) — по 3: 21 под с данными и пулерами вместе. Замеры сняты при включённых пулерах: у CloudNativePG, Zalando и Percona три реплики pgBouncer, у StackGres — sidecar в поде с базой; путь через пулер проверен отдельным нагрузочным профилем, а также в `functional` и `failover`.
 
-**Память.** Requests подов данных — 512 МиБ у CloudNativePG, 256 МиБ у Zalando и Percona и 544 МиБ у StackGres (сумма шести контейнеров); лимит контейнера с PostgreSQL — 2 ГиБ у всех. Пулеры запрашивают 64 МиБ при лимите 128 МиБ; у StackGres PgBouncer — sidecar с 64 МиБ запроса. Лимит 2 ГиБ оставляет запас: 512 МБ `shared_buffers` и 200 соединений в 1 ГиБ не помещаются.
+**Память.** Requests подов данных — 1 ГиБ у CloudNativePG, Zalando и Percona и 1,34 ГиБ у StackGres (сумма шести контейнеров); лимит контейнера с PostgreSQL — 4 ГиБ у всех. Пулеры запрашивают 128 МиБ при лимите 512 МиБ; у StackGres PgBouncer — sidecar с 128 МиБ запроса и 512 МиБ лимита. Запас нужен на `shared_buffers = 1GB` и 400 соединений: при 512 МБ буферов и 200 соединениях лимита 2 ГиБ хватало впритык, и 160 клиентов профиля упирались в память бэкендов.
 
-**Версии сервера** (`SHOW server_version`; `shared_buffers` / `max_connections` — значения из манифестов: 512MB / 200 у всех четырёх):
+**Версии сервера** (`SHOW server_version`; `shared_buffers` / `max_connections` — значения из манифестов: 1GB / 400 у всех четырёх):
 
 | Вариант | Версия | `shared_buffers` / `max_connections` |
 |---|---|---|
-| `postgres-cnpg` | 18.7 (Debian 18.7-1.pgdg13+5) | 512MB / 200 |
-| `postgres-zalando` | 18.3 (Ubuntu 18.3-1.pgdg22.04+1) | 512MB / 200 |
-| `postgres-percona` | 18.7, Percona Server for PostgreSQL 18.7.1 | 512MB / 200 |
-| `postgres-stackgres` | 18.7 (OnGres 18.7-build-6.60) | 512MB / 200 |
+| `postgres-cnpg` | 18.7 (Debian 18.7-1.pgdg13+5) | 1GB / 400 |
+| `postgres-zalando` | 18.3 (Ubuntu 18.3-1.pgdg22.04+1) | 1GB / 400 |
+| `postgres-percona` | 18.7, Percona Server for PostgreSQL 18.7.1 | 1GB / 400 |
+| `postgres-stackgres` | 18.7 (OnGres 18.7-build-6.60) | 1GB / 400 |
 
 **Запись и чтение.** Все четыре варианта прошли `CREATE TABLE`, `INSERT` и `SELECT count(*)` напрямую через под, через сервис primary и через pgBouncer. У [CloudNativePG](https://github.com/cloudnative-pg/cloudnative-pg), [Percona](https://github.com/percona/percona-postgresql-operator) и [StackGres](https://github.com/ongres/stackgres) в `pg_stat_replication` по две записи `streaming` (async), у [Zalando](https://github.com/zalando/postgres-operator) — одна `sync` и одна `async` при `synchronous_mode`.
 
@@ -322,23 +322,23 @@ RPO 0 в таблице относится к отказу пода: подтв�
 
 | Вариант | Было → стало | Первая запись, с | Через pgBouncer, с | Healthy, с | Комментарий |
 |---|---|---|---|---|---|
-| `postgres-cnpg` | `postgres-cnpg-1` (E) → `postgres-cnpg-2` (D) | 23,2 | 28,2 | 57,0 | оператор дождался удаления старого пода; пулер позже на 5,0 с |
-| `postgres-zalando` | `postgres-zalando-0` (E) → тот же под | 25,3 | 44,8 | 50,2 | StatefulSet вернул под раньше, чем истёк лидерский ключ: смены лидера не было |
-| `postgres-percona` | `postgres-percona-instance1-nnkp-0` (E) → тот же под | 21,9 | 42,6 | 48,4 | Patroni; `server_login_retry = 1`; смены лидера не было |
-| `postgres-stackgres` | `postgres-stackgres-0` (E) → тот же под | 29,5 | 49,1 | 54,8 | Patroni; смены лидера не было |
+| `postgres-cnpg` | `postgres-cnpg-1` (A) → `postgres-cnpg-2` (D) | 25,8 | 31,4 | 60,9 | оператор дождался удаления старого пода; лидер сменился через 26,6 с |
+| `postgres-zalando` | `postgres-zalando-0` (D) → тот же под | 18,9 | 39,8 | 45,6 | StatefulSet вернул под раньше, чем истёк лидерский ключ: смены лидера не было |
+| `postgres-percona` | `postgres-percona-instance1-gnzd-0` (D) → тот же под | 23,2 | 43,8 | 156,0 | Patroni; `server_login_retry = 1`; смены лидера не было |
+| `postgres-stackgres` | `postgres-stackgres-0` (D) → тот же под | 25,5 | 45,9 | 52,2 | Patroni; смены лидера не было |
 
 При удалении пода StatefulSet может вернуть тот же под раньше, чем истечёт лидерский ключ, и Patroni оставит лидерство ему. У Zalando, Percona и StackGres так и произошло: это простой пода, а не смена лидера, и его окно равно запуску пода. У CloudNativePG лидер сменился на другой под в другой зоне.
 
-**Исправление pgBouncer у Percona.** С дефолтным `server_login_retry = 15` запись через пулер восстанавливалась за 15,1 и 43,0 с при прямых 9,5 и 21,2 с. С `server_login_retry = 1` — за 9,3 и 10,2 с при прямых 4,6 и 5,5 с. В этом прогоне на операторе 3.1.1 пулер дал 42,6 с при 21,9 с напрямую: настройка сокращает окно, но не убирает его, пока upstream не заменит ретрай на `RECONNECT` по колбэку Patroni (issue #1850).
+**Исправление pgBouncer у Percona.** С дефолтным `server_login_retry = 15` запись через пулер восстанавливалась за 15,1 и 43,0 с при прямых 9,5 и 21,2 с. С `server_login_retry = 1` — за 9,3 и 10,2 с при прямых 4,6 и 5,5 с. В этом прогоне на операторе 3.1.1 пулер дал 43,8 с при 23,2 с напрямую: настройка сокращает окно, но не убирает его, пока upstream не заменит ретрай на `RECONNECT` по колбэку Patroni (issue #1850).
 
 **RPO под нагрузкой** (16 потоков держат постоянные соединения и пишут подтверждённые строки через сервис, primary удаляется через 8 с, после восстановления сравнивается подтверждённый и фактически записанный `seq`; учёт — по числу строк, а не по абсолютному `seq`):
 
 | Вариант | Подтверждено строк | Найдено после отказа | Потеряно | Доля потерь | Первая запись после отказа, с |
 |---|---|---|---|---|---|
-| `postgres-cnpg` | 115 947 | 115 947 | 0 | 0,000 | 24,3 |
-| `postgres-zalando` | 37 044 | 37 044 | 0 | 0,000 | 29,2 |
-| `postgres-percona` | 200 124 | 200 124 | 0 | 0,000 | 29,9 |
-| `postgres-stackgres` | 53 147 | 53 147 | 0 | 0,000 | 47,3 |
+| `postgres-cnpg` | 159 058 | 159 058 | 0 | 0,000 | 25,8 |
+| `postgres-zalando` | 47 656 | 47 656 | 0 | 0,000 | 30,4 |
+| `postgres-percona` | 313 479 | 313 479 | 0 | 0,000 | 36,8 |
+| `postgres-stackgres` | 78 152 | 78 152 | 0 | 0,000 | 45,4 |
 
 Ошибки соединений во время переключения (`connection`, `read_only`, `timeout` в отчёте) — это клиенты, которые не дождались нового primary; подтверждёнными они не считаются. Потерь подтверждённых строк не было ни у одного варианта: у Zalando синхронная реплика была жива, у CloudNativePG, Percona и StackGres окно асинхронной репликации оказалось короче интервала между коммитами на этой нагрузке. Это результат для отказа пода, а не для отказа зоны: RPO при отказе зоны этим прогоном не измерялся.
 
@@ -350,42 +350,53 @@ python3 run.py load --variants postgres-cnpg    # TPS, p50/p95/p99, лаг
 python3 run.py rpo  --variants postgres-cnpg    # отказ под нагрузкой
 ```
 
-`load` запускает `pgbench` через сервис primary с постоянными соединениями сразу с нескольких подов-генераторов — по одному на каждый узел без primary, по 32 клиента и 8 потоков на генератор (`-c 32 -j 8 -T 600 -M prepared`, payload 2048 байт). Итого 64 клиента на вариант. TPS и число транзакций в отчёте суммарные, перцентиль — худший из генераторов: склеить выборки после завершения подов нельзя, а среднее по перцентилям занижает хвост. В отчёт попадают TPS, средняя задержка, p50/p95/p99/p99.9, число failed-транзакций, метрики каждого генератора и максимальный лаг репликации. Перед стартом `load` ждёт `wait_ready()`: после `rpo` primary уже переключён, и без ожидания генераторы стартуют раньше, чем кластер вернулся.
+`load` запускает `pgbench` с постоянными соединениями сразу с нескольких подов-генераторов — по одному на каждый узел без primary, по 32 клиента и 8 потоков на генератор (`-c 32 -j 8 -T 600 -M prepared`, payload 4096 байт). На шести узлах это пять генераторов и 160 клиентов на вариант. Профиль идёт по двум путям: `service` — напрямую в сервис primary, `pgbouncer` — в пулер; второй показывает потолок пулера, потому что в режиме `session` каждый клиент занимает серверное соединение до конца сессии. У StackGres пулер — sidecar в том же сервисе, поэтому путь `pgbouncer` совпадает с `service` и пропускается. TPS и число транзакций в отчёте суммарные, перцентиль — худший из генераторов: склеить выборки после завершения подов нельзя, а среднее по перцентилям занижает хвост. В отчёт попадают TPS, средняя задержка, p50/p95/p99/p99.9, число failed-транзакций, метрики каждого генератора, пиковое потребление подов по `kubectl top` и максимальный лаг репликации. Перед стартом `load` ждёт `wait_ready()`: после `rpo` primary уже переключён, и без ожидания генераторы стартуют раньше, чем кластер вернулся.
 
 `rpo` держит постоянное соединение на поток (по умолчанию 16 потоков, 180 секунд), поэтому подтверждённых коммитов на порядки больше 4–7 в секунду, которые даёт подключение на каждый INSERT. Отдельно считается `in_doubt_total`: записи, на которые клиент получил ошибку, но строка всё-таки оказалась в таблице.
 
-Профиль рассчитан на один вариант за прогон: четыре варианта одновременно на трёх узлах 2 vCPU делят процессор. PVC в манифестах — 20 ГиБ, `shared_buffers` — 512 МБ, `max_connections` — 200: на 1 ГиБ диск заполняется за минуты нагрузки.
+Профиль рассчитан на один вариант за прогон: четыре варианта одновременно на шести узлах делят процессор и искажают сравнение. PVC в манифестах — 20 ГиБ, `shared_buffers` — 1 ГБ, `max_connections` — 400.
 
-**Результаты нагрузки** (каждый вариант — отдельный прогон после чистой установки; 64 клиента, 600 секунд, ноль failed-транзакций у всех):
+**Результаты нагрузки** (каждый вариант — отдельный прогон после применения исправлений; 160 клиентов, 600 секунд, ноль failed-транзакций у всех):
 
-| Вариант | TPS | Транзакций | p50, мс | p95, мс | p99, мс | p99.9, мс | Макс. лаг записи, с |
-|---|---|---|---|---|---|---|---|
-| `postgres-cnpg` | 3 602,6 | 2 160 204 | 12,1 | 48,6 | 58,1 | 195,4 | 1,02 |
-| `postgres-zalando` | 3 129,1 | 1 876 497 | 18,6 | 29,2 | 40,1 | 242,4 | 0,17 |
-| `postgres-percona` | 5 023,7 | 3 012 140 | 10,1 | 28,4 | 40,9 | 357,4 | 1,58 |
-| `postgres-stackgres` | 5 230,3 | 3 135 074 | 11,4 | 17,7 | 24,4 | 512,8 | 0,015 |
+| Вариант | Путь | TPS | Транзакций | p50, мс | p95, мс | p99, мс | p99.9, мс | Макс. лаг записи, с |
+|---|---|---|---|---|---|---|---|---|
+| `postgres-cnpg` | `service` | 7 219,6 | 4 329 350 | 14,6 | 59,8 | 67,9 | 625,2 | 0,073 |
+| `postgres-cnpg` | `pgbouncer` | 7 436,3 | 4 459 069 | 15,6 | 57,6 | 65,0 | 79,9 | 2,86 |
+| `postgres-zalando` | `service` | 5 692,6 | 3 412 836 | 23,0 | 50,4 | 57,3 | 1 243,5 | 0,072 |
+| `postgres-zalando` | `pgbouncer` | 5 862,7 | 3 515 226 | 23,3 | 48,1 | 54,3 | 626,9 | 0,050 |
+| `postgres-percona` | `service` | 6 494,8 | 3 893 925 | 16,1 | 62,6 | 75,8 | 106,1 | 3,56 |
+| `postgres-percona` | `pgbouncer` | 6 814,5 | 4 086 300 | 17,5 | 56,4 | 65,8 | 85,3 | 0,571 |
+| `postgres-stackgres` | `service` | 10 854,7 | 6 503 537 | 13,4 | 28,2 | 37,5 | 706,8 | 0,590 |
 
-TPS и число транзакций — сумма по двум генераторам, перцентили — худший из них. Разница отражает не только движок: у [Zalando](https://github.com/zalando/postgres-operator) включён `synchronous_mode`, и коммит ждёт sync-реплику; у [StackGres](https://github.com/ongres/stackgres) клиентский сервис primary по устройству идёт через PgBouncer sidecar, у остальных — напрямую к PostgreSQL. Настройки WAL и checkpoint операторы задают сами: в стенде выровнены только `shared_buffers` и `max_connections`, поэтому цифры показывают их конфигурацию по умолчанию. Лаг записи у асинхронных вариантов на этой нагрузке доходит до 1–1,6 с, у StackGres и Zalando — меньше 0,2 с.
+TPS и число транзакций — сумма по пяти генераторам, перцентили — худший из них. У [StackGres](https://github.com/ongres/stackgres) путь `pgbouncer` совпадает с `service`: PgBouncer — sidecar в том же поде, отдельного сервиса пулера нет. Видно, что пулер не срезает TPS: у CloudNativePG, Zalando и Percona путь через pgBouncer дал на 2–5 % больше, чем прямой, при меньшем p99.9. Разница между вариантами отражает не только движок: у [Zalando](https://github.com/zalando/postgres-operator) включён `synchronous_mode`, и коммит ждёт sync-реплику; у StackGres клиентский сервис по устройству идёт через PgBouncer sidecar. Настройки WAL и checkpoint операторы задают сами: в стенде выровнены только `shared_buffers` и `max_connections`. Лаг записи у асинхронных вариантов доходит до 3,6 с: 180 серверных соединений и 160 клиентов держат запись, но реплика не всегда успевает за primary; у Zalando с синхронной репликой — 0,07 с.
+
+**Где упёрся стенд.** После исправления пула узким местом стал процессор primary. Пик `kubectl top` у Zalando и Percona — 1994 и 2000 m при лимите 2 CPU, у StackGres под с базой — 2309 m (2 CPU у `patroni` плюс sidecar). Пулеры при этом брали 155–288 m из 1 CPU, то есть запас пула и его лимита ещё есть. Дальнейший рост TPS на этом стенде требует поднять лимит CPU пода с базой до 3 CPU из 4 на узле (оставив запас kubelet и соседним подам) либо развести primary и генераторы по узлам с большим числом vCPU. Это ограничение профиля, а не отказ: все прогоны завершились с нулём failed-транзакций.
 
 **PDB и `drain`** (`kubectl drain --dry-run=server` по каждому узлу, состояние на момент замера):
 
 | Узел | Что стоит на узле | Результат |
 |---|---|---|
-| `rc1a-pg-ehos` | реплики [CloudNativePG](https://github.com/cloudnative-pg/cloudnative-pg), [Zalando](https://github.com/zalando/postgres-operator), [Percona](https://github.com/percona/percona-postgresql-operator) и [StackGres](https://github.com/ongres/stackgres), pgBouncer | drain проходит |
-| `rc1d-pg-ykuf` | реплики тех же вариантов, pgBouncer | drain проходит |
-| `rc1e-pg-esip` | primary всех четырёх вариантов, pgBouncer | заблокирован PDB `postgres-cnpg-primary` и `postgres-postgres-zalando-pdb`; у Percona и StackGres PDB eviction разрешают |
+| `rc1a-pg-ibyn` | primary [CloudNativePG](https://github.com/cloudnative-pg/cloudnative-pg) (в момент замера), реплика [Percona](https://github.com/percona/percona-postgresql-operator) | заблокирован PDB `postgres-cnpg-primary` |
+| `rc1a-pg-izux` | реплика Zalando и пулер CloudNativePG | drain проходит |
+| `rc1d-pg-etoq` | primary Zalando и StackGres | заблокирован PDB `postgres-postgres-zalando-pdb` |
+| `rc1d-pg-idin` | primary Percona, пулер CloudNativePG | drain проходит |
+| `rc1e-pg-egiw` | реплики Percona и StackGres, пулер CloudNativePG и pgBouncer Percona | drain проходит |
+| `rc1e-pg-irys` | реплика CloudNativePG, пулер Zalando, системные поды | drain проходит |
 
 Остальные PDB eviction разрешают: у [Percona](https://github.com/percona/percona-postgresql-operator) оба PDB (`set-instance1` и `pgbouncer`) допускают 2 eviction из 3, у [StackGres](https://github.com/ongres/stackgres) — 1 из 3, у [CloudNativePG](https://github.com/cloudnative-pg/cloudnative-pg) PDB реплик — 1 из 2. PDB `postgres-cnpg-primary` (`minAvailable: 1` на одном поде) и PDB мастера [Zalando](https://github.com/zalando/postgres-operator) (`disruptionsAllowed: 0`) не дают выселить лидера, поэтому `drain` узла с primary встаёт.
 
 Отдельно у [Zalando](https://github.com/zalando/postgres-operator) остаётся PDB `postgres-postgres-zalando-critical-op-pdb` (`maxUnavailable: 0`) со статусом `expectedPods: 3`, `currentHealthy: 1`, `disruptionsAllowed: 0`, хотя селектор `critical-operation: "true"` не матчит ни одного пода. На `drain` это не влияет, его блокирует PDB мастера, но статус PDB после снятия метки не пересчитался.
 
-**Найденные дефекты стенда.** По ходу прогонов исправлено пять проблем, из-за которых вариант не проходил проверки:
+**Найденные дефекты стенда.** По ходу прогонов исправлено шесть проблем, из-за которых вариант не проходил проверки:
 
 - [CloudNativePG](https://github.com/cloudnative-pg/cloudnative-pg): в `operators/cnpg/pooler.yaml` была устаревшая группа `pooler.cnpg.io/v1`. Оператор 1.30 ставит CRD `poolers.postgresql.cnpg.io`, поэтому `kubectl apply` падал с `no matches for kind "Pooler"`, и пулер не создавался. Манифест переведён на `postgresql.cnpg.io/v1`, e2e-харнесс после установки оператора ждёт и CRD `poolers.postgresql.cnpg.io`.
 - [StackGres](https://github.com/ongres/stackgres): `install()` возвращался после `rollout status` раньше, чем оператор выпустит сертификат webhook и перезапустится. `caBundle` был пуст, `kubectl apply` CR падал с `x509: certificate signed by unknown authority`. Теперь харнесс ждёт непустой `caBundle` у `mutatingwebhookconfiguration/stackgres-operator`.
-- [StackGres](https://github.com/ongres/stackgres): PgBouncer — sidecar только в primary-поде, и пул 20 серверных соединений не покрывал 64 клиента нагрузочного профиля в режиме `session`. Один генератор получал `query_wait_timeout` и завершался без транзакций. Пул поднят до 70, `track_extra_parameters` пропускает `statement_timeout` и `lock_timeout` из startup options pgbench.
+- Пулеры: профиль на 160 клиентов в режиме `session` упирался в пул серверных соединений (20 на реплику у CloudNativePG, 10 у Zalando, 70 у StackGres) — на пути через пулер генераторы получали `query_wait_timeout` и завершались с ошибкой. У Percona путь через пулер не поднимался вовсе: PgBouncer отклонял startup-параметр `options` со `statement_timeout` (`unsupported startup parameter in options`). Пул поднят до 60 на реплику (180 на вариант), `max_connections` — до 400, `shared_buffers` — до 1 ГБ, лимиты подов данных — 2 CPU / 4 ГиБ, пулеров — 1 CPU / 512 МиБ. У StackGres пулер — sidecar primary-пода, поэтому 180 серверных соединений и `max_client_conn = 400` стоят на один под, а `track_extra_parameters` пропускает `statement_timeout` и `lock_timeout` из startup options pgbench. Percona получила `ignore_startup_parameters = extra_float_digits,options`, как у CloudNativePG. После правки оба пути проходят без failed-транзакций.
+- [StackGres](https://github.com/ongres/stackgres): pre-install hook Helm по умолчанию ждёт 5 минут, а первый запуск тянет образ `quay.io/ongres/kubectl` дольше. Релиз оставался в статусе `failed`, хотя job завершался. Харнесс ставит `--timeout 15m`; таймаут хука не связан с таймаутом `subprocess`.
 - [Percona](https://github.com/percona/percona-postgresql-operator): `uninstall()` снимал оператор раньше, чем завершался финализатор upstream `PostgresCluster`, и namespace навсегда оставался в `Terminating`. Теперь оба CR удаляются и дожидаются, при необходимости финализатор снимается вручную.
-- E2E-харнесс: `load` стартовал сразу после `rpo`, пока primary ещё не восстановился, и генераторы не подключались; добавлено ожидание `wait_ready()`. В учёте RPO абсолютный `seq` суммировался как число строк — переведено на счётчик строк; гейт валидности требовал маркеры START/STOP, которые терялись при обрыве, — заменён на `confirmed_total > 0`.
+- E2E-харнесс: `load` стартовал сразу после `rpo`, пока primary ещё не восстановился, и генераторы не подключались; добавлено ожидание `wait_ready()`. Генератор без readiness probe мог завершиться с ошибкой подключения раньше, чем стать `Ready`, и это роняло весь прогон вместо записи результата; теперь харнесс ждёт старта или терминальной фазы и разбирает лог. В учёте RPO абсолютный `seq` суммировался как число строк — переведено на счётчик строк; гейт валидности требовал маркеры START/STOP, которые терялись при обрыве, — заменён на `confirmed_total > 0`.
+
+Отдельно про обновление на живом стенде: при жёстком зональном spread и обязательном anti-affinity rolling update не всегда может поставить новый под, пока старый занимает узел. У CloudNativePG под с PVC привязан к своей зоне, а пулеры занимают узлы: при `maxSkew: 1` новый инстанс остаётся `Pending`, и один пулер приходится удалить, чтобы освободить узел. У Percona pgBouncer-деплой не катится, пока на всех шести узлах стоят его старые поды, — их удаляют по одному. StackGres обновляет StatefulSet через `OnDelete`, поэтому поды пересоздают вручную с реплик на primary.
 
 ### Актуальность версий
 

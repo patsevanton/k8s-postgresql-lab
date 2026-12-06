@@ -373,7 +373,24 @@ class LoadClient:
         self.delete()
         self.kubectl.apply(build_load_manifests(self.config))
         for name in self.pods:
-            self.kubectl.wait_pod_ready(name, timeout=timeout)
+            # Генератор без readiness probe может завершиться с ошибкой
+            # подключения раньше, чем станет Ready. Это валидный результат
+            # провала пулера, а не повод ронять весь прогон: ждём либо
+            # готовности, либо терминальной фазы и отдаём лог сценарию.
+            self._wait_started(name, timeout=timeout)
+
+    def _wait_started(self, name: str, *, timeout: float) -> None:
+        def started() -> bool:
+            try:
+                pod = self.kubectl.pod(name)
+            except KubectlError:
+                return True
+            phase = (pod.raw.get("status") or {}).get("phase") or ""
+            return phase in {"Succeeded", "Failed"} or self.kubectl.pod_is_ready(pod)
+
+        self.kubectl.wait_for(
+            started, timeout=timeout, description=f"генератор {name} стартовал"
+        )
 
     def finished(self) -> bool:
         return all(self._phase(name) in {"Succeeded", "Failed", "Gone"} for name in self.pods)
