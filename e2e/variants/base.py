@@ -46,6 +46,7 @@ class Variant(ABC):
     container: str = "postgres"
     sslmode: str = "require"
     expected_replicas: int = 2
+    expected_synchronous: int = 1
     auto_failover: bool = True
     durable: bool = True
     service_name: str = ""
@@ -155,6 +156,65 @@ class Variant(ABC):
         payload = json.loads(raw) if raw else {}
         return replication_health(payload)
 
+    def replication_states_by_pod(self) -> dict[str, str]:
+        """Состояние репликации по подам: имя → `sync_state`.
+
+        `client_addr` в `pg_stat_replication` — это IP реплики, поэтому имя
+        пода ищется по `status.podIP`, а не по `application_name`: у разных
+        операторов имя приложения может не совпадать с именем пода. Поды без
+        IP (удалённые, ещё не запущенные) в результат не попадают.
+        """
+
+        health = self.health()
+        data_pods = set(self.data_pods())
+        by_ip: dict[str, str] = {}
+        for resource in self.kubectl.pods():
+            ip = (resource.raw.get("status") or {}).get("podIP")
+            if ip and resource.name in data_pods:
+                by_ip[ip] = resource.name
+        states: dict[str, str] = {}
+        for replica in health.replicas:
+            name = by_ip.get(replica.client_addr or "")
+            if name is None:
+                candidate = replica.application_name or ""
+                name = candidate if candidate in data_pods else None
+            if name:
+                states[name] = replica.sync_state
+        return states
+
+    def synchronous_pods(self) -> list[str]:
+        """Поды, которые primary считает синхронными репликами."""
+
+        return sorted(
+            pod
+            for pod, state in self.replication_states_by_pod().items()
+            if state in {"sync", "quorum"}
+        )
+
+    def sync_zone_report(self) -> dict[str, Any]:
+        """Где primary и sync-реплика и разнесены ли они по зонам."""
+
+        try:
+            primary = self.primary_pod()
+            primary_zone = self.kubectl.pod_zone(primary)
+        except (KubectlError, TimeoutError) as exc:
+            return {"error": str(exc)[:300], "separated": False}
+        sync_pods = self.synchronous_pods()
+        sync_zones: dict[str, str] = {}
+        for pod in sync_pods:
+            try:
+                sync_zones[pod] = self.kubectl.pod_zone(pod)
+            except (KubectlError, TimeoutError):
+                sync_zones[pod] = ""
+        return {
+            "primary": primary,
+            "primary_zone": primary_zone,
+            "sync_pods": sync_pods,
+            "sync_zones": sync_zones,
+            "separated": bool(sync_pods)
+            and all(zone and zone != primary_zone for zone in sync_zones.values()),
+        }
+
     def replication_states(self) -> dict[str, bool | None]:
         states: dict[str, bool | None] = {}
         for pod in self.data_pods():
@@ -200,7 +260,10 @@ class Variant(ABC):
                 health = self.health()
             except (KubectlError, TimeoutError):
                 return False
-            return health.streaming >= self.expected_replicas
+            return (
+                health.streaming >= self.expected_replicas
+                and health.synchronous >= self.expected_synchronous
+            )
 
         self.kubectl.wait_for(
             ready, timeout=timeout, interval=3, description=f"{self.name}: кластер готов"
@@ -312,6 +375,7 @@ class Variant(ABC):
             "auto_failover": self.auto_failover,
             "durable": self.durable,
             "expected_replicas": self.expected_replicas,
+            "expected_synchronous": self.expected_synchronous,
             "nodes": [node.to_dict() for node in nodes],
             "zones": sorted({node.zone for node in nodes}),
             "health": health_dict,
@@ -493,6 +557,7 @@ class Variant(ABC):
             return (
                 health.primary
                 and health.streaming >= self.expected_replicas
+                and health.synchronous >= self.expected_synchronous
                 and not self.split_brain()
             )
 

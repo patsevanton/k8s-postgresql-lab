@@ -20,7 +20,6 @@ class Percona(Variant):
     sslmode = "require"
     expected_replicas = 2
     auto_failover = True
-    durable = False
     service_name = "postgres-percona-primary"
     password_secret = "postgres-percona-pguser-lab"
     password_key = "password"

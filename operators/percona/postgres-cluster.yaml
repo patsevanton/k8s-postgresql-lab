@@ -78,6 +78,14 @@ spec:
   # условиях: 1 ГБ shared_buffers и 400 соединений на 4 ГиБ памяти.
   patroni:
     dynamicConfiguration:
+      # Синхронная репликация: одна реплика sync, вторая async. Это настройки
+      # Patroni, а не PostgreSQL, поэтому они лежат на верхнем уровне dynamic
+      # configuration. strict включён: без sync-реплики запись останавливается,
+      # а не уходит молча в async; при потере sync Patroni переводит на неё
+      # оставшуюся реплику.
+      synchronous_mode: true
+      synchronous_mode_strict: true
+      synchronous_node_count: 1
       postgresql:
         parameters:
           # 400 соединений: с запасом на 160 клиентов прямого пути и до 180

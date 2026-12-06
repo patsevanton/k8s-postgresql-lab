@@ -19,7 +19,6 @@ class CloudNativePG(Variant):
     sslmode = "require"
     expected_replicas = 2
     auto_failover = True
-    durable = False
     service_name = "postgres-cnpg-rw"
     password_secret = "postgres-cnpg-lab"
     password_key = "password"

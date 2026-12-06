@@ -16,9 +16,10 @@ cd e2e
 python3 run.py install          # операторы и CR вариантов
 python3 run.py collect          # версии, запись/чтение, сервис, PDB, drain
 python3 run.py failover         # удалить primary и замерить окно записи
+python3 run.py sync-failover    # удалить sync-реплику и проверить переезд
 python3 run.py rpo              # писать под нагрузкой и посчитать потери
 python3 run.py load --variants postgres-cnpg  # TPS, p50/p95/p99, лаг
-python3 run.py all              # install + collect + failover
+python3 run.py all              # install + collect + failover + sync-failover
 ```
 
 `rpo` и `load` в `all` не входят: они меняют данные и длятся минуты на
@@ -58,12 +59,20 @@ python3 run.py all              # install + collect + failover
 ## Что проверяется
 
 - `functional` — `SHOW server_version`, прямое подключение к поду и запись
-  через сервис primary и через pgBouncer.
+  через сервис primary и через pgBouncer, а также что у кластера ровно одна
+  sync-реплика и она в другой зоне, чем primary.
 - `pdb` — PDB всех вариантов в namespace и `drain --dry-run=server` по
   каждому узлу.
 - `failover` — под primary удаляется без grace-периода, замеряется время до
   первой успешной записи через сервис primary и через pgBouncer каждого
   варианта.
+- `sync-failover` — удаляется под текущей sync-реплики; проверяется, что
+  оставшаяся реплика стала `sync`, запись через сервис возобновилась (в
+  строгом режиме она стоит, пока нет sync-реплики), а после возврата пода
+  кластер снова сошёлся к одной sync-реплике, и она в другой зоне, чем
+  primary. Кто именно держит sync после возврата, зависит от оператора: у
+  Patroni это выжившая реплика, у CloudNativePG — первая по приоритету
+  (по имени), то есть вернувшаяся тоже может стать sync.
 - `rpo` — под-клиент держит постоянное соединение на поток, пишет
   подтверждённые строки через сервис, primary удаляется, после восстановления
   считается разница между подтверждённым и фактически записанным `seq`.

@@ -25,9 +25,6 @@ class StackGres(Variant):
     sslmode = "require"
     expected_replicas = 2
     auto_failover = True
-    # Репликация по умолчанию асинхронная: подтверждённая запись при отказе
-    # primary может потеряться.
-    durable = False
     service_name = "postgres-stackgres"
     password_secret = "postgres-stackgres"
     password_key = "superuser-password"
@@ -164,7 +161,10 @@ class StackGres(Variant):
                 health = self.health()
             except (KubectlError, TimeoutError):
                 return False
-            return health.streaming >= self.expected_replicas
+            return (
+                health.streaming >= self.expected_replicas
+                and health.synchronous >= self.expected_synchronous
+            )
 
         self.kubectl.wait_for(
             ready,
