@@ -27,12 +27,12 @@
 
 ### Состав подов
 
-| Вариант | Поды | Контейнеры | PDB | Разложение по зонам |
-|---|---|---|---|---|
-| `cnpg` | `cnpg-1..3` и `cnpg-pooler-*` (3) | `postgres`; у пулера — `pgbouncer` | два PDB с `minAvailable: 1`: для реплик и отдельно для primary; PDB пулера (`maxUnavailable: 1`) — отдельным манифестом | `topologySpreadConstraints` по зоне и хосту, `DoNotSchedule`; у пулера — по зоне |
-| `zalando` | `zalando-0..2` и `zalando-pooler-*` (3) | `postgres`; у пулера — `pgbouncer` | PDB с `minAvailable: 1` выбирает только под с `spilo-role: master`, поэтому eviction лидера запрещён; плюс PDB `maxUnavailable: 0` для критических операций; PDB пулера (`maxUnavailable: 1`) — отдельным манифестом | `topologySpreadConstraints` по зоне и хосту, `DoNotSchedule`; пулер раскладывает планировщик |
-| `percona` | `percona-instance1-*` (3) и `percona-pgbouncer-*` (3) | `database` и служебные; у pgBouncer — `pgbouncer` | два PDB: для PostgreSQL с `minAvailable: 1` (3 пода, допускается 2 eviction) и для pgBouncer с `minAvailable: 2` (один eviction) | spread у PostgreSQL-подов; pgBouncer — жёсткая anti-affinity по зоне |
-| `stackgres` | `stackgres-0..2` | `patroni` (PostgreSQL и Patroni), `envoy`, `pgbouncer`, `postgres-util`, `prometheus-postgres-exporter`, `cluster-controller` | PDB с `maxUnavailable: 1` на три пода создаётся отдельным манифестом `operators/stackgres/poddisruptionbudget.yaml` | `topologySpreadConstraints` по зоне, `DoNotSchedule`, плюс anti-affinity по хосту из production-профиля |
+| Вариант | PDB | Разложение по зонам |
+|---|---|---|
+| `cnpg` | два PDB с `minAvailable: 1`: для реплик и отдельно для primary; PDB пулера (`maxUnavailable: 1`) — отдельным манифестом | `topologySpreadConstraints` по зоне и хосту, `DoNotSchedule`; у пулера — по зоне |
+| `zalando` | PDB с `minAvailable: 1` выбирает только под с `spilo-role: master`, поэтому eviction лидера запрещён; плюс PDB `maxUnavailable: 0` для критических операций; PDB пулера (`maxUnavailable: 1`) — отдельным манифестом | `topologySpreadConstraints` по зоне и хосту, `DoNotSchedule`; пулер раскладывает планировщик |
+| `percona` | два PDB: для PostgreSQL с `minAvailable: 1` (3 пода, допускается 2 eviction) и для pgBouncer с `minAvailable: 2` (один eviction) | spread у PostgreSQL-подов; pgBouncer — жёсткая anti-affinity по зоне |
+| `stackgres` | PDB с `maxUnavailable: 1` на три пода создаётся отдельным манифестом `operators/stackgres/poddisruptionbudget.yaml` | `topologySpreadConstraints` по зоне, `DoNotSchedule`, плюс anti-affinity по хосту из production-профиля |
 
 Класс хранения задан явно — `yc-network-ssd`: default StorageClass в кластере `yc-network-hdd`, и без явного класса диски всех вариантов оказались бы на HDD. У операторов PVC — на каждый под с данными; пулеру диск не нужен.
 
