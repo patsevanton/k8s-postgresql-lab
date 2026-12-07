@@ -24,6 +24,15 @@ spec:
   imageName: ghcr.io/cloudnative-pg/postgresql:18.7-system-trixie
   primaryUpdateStrategy: unsupervised
 
+  # Таймеры против окна двух primary. По умолчанию smartShutdownTimeout=180
+  # и failoverDelay=0: изолированный primary может подтверждать записи ещё
+  # до трёх минут после повышения нового. Здесь наоборот — старый primary
+  # гасится сразу (0), а повышение ждёт 30 с, чтобы он гарантированно
+  # перестал писать. Цена — более длинный failover и отсутствие graceful
+  # shutdown при плановом switchover; для стенда RPO важнее секунд простоя.
+  smartShutdownTimeout: 0
+  failoverDelay: 30
+
   storage:
     # Класс задаём явно: default StorageClass в кластере — yc-network-hdd.
     storageClass: yc-network-ssd
@@ -38,9 +47,9 @@ spec:
       cpu: 100m
       memory: 1Gi
     limits:
-      # 4 GiB: 400 соединений и 1 GiB shared_buffers. На 2 GiB лимита
-      # 160 клиентов нагрузочного профиля упирались в память бэкендов.
-      cpu: "2"
+      # 3 CPU: на 2 CPU профиль из 160 клиентов упирался в процессор primary
+      # (пик 1994–2309 m). 4 GiB: 400 соединений и 1 GiB shared_buffers.
+      cpu: "3"
       memory: 4Gi
 
   # Оператор создаёт PDB для primary и для реплик (по умолчанию включено,
@@ -79,6 +88,25 @@ spec:
       secret:
         name: cnpg-lab
       encoding: UTF8
+
+  # После отказа узла kubelet снимает под только через 300 с. Толерации
+  # сокращают это окно: 15 с для unreachable, 60 с для not-ready. При отказе
+  # всей зоны под с зональным PVC всё равно останется Pending до возврата
+  # зоны; выигрыш — отказ одного узла внутри живой зоны.
+  affinity:
+    tolerations:
+      - key: node.kubernetes.io/unreachable
+        operator: Exists
+        effect: NoExecute
+        tolerationSeconds: 15
+      - key: node.kubernetes.io/not-ready
+        operator: Exists
+        effect: NoExecute
+        tolerationSeconds: 60
+      - key: node.kubernetes.io/network-unavailable
+        operator: Exists
+        effect: NoExecute
+        tolerationSeconds: 15
 
   # По одному поду в каждой зоне и на каждом узле. DoNotSchedule, а не
   # ScheduleAnyway: при трёх зонах под, которому не хватило места, лучше

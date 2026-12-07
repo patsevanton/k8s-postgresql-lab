@@ -45,6 +45,17 @@ kubectl -n chaos-mesh get pods -l app.kubernetes.io/component=chaos-daemon -o wi
 ./chaos/run.sh cleanup
 ```
 
+Перед `pod-kill`, `primary-partition` и `zone-partition` скрипт печатает
+таблицу «под → узел → зона → роль» и отказывается запускать эксперимент,
+если у primary нет реплики в другой зоне: иначе изоляция проверяет весь
+кластер сразу, а не отказоустойчивость. Для `zone-partition` проверяется,
+что изолируемая зона не содержит все поды варианта. Осознанный обход —
+флаг `--force`:
+
+```bash
+./chaos/run.sh primary-partition cnpg 10s --force
+```
+
 Скрипт отказывается работать, если `kubectl config current-context` не
 заканчивается на `-e2e`: эксперименты разрушительные. Суффикс можно
 переопределить через `CHAOS_CONTEXT_SUFFIX`, namespace — через
@@ -61,8 +72,8 @@ kubectl -n chaos-mesh get pods -l app.kubernetes.io/component=chaos-daemon -o wi
 |---|---|---|
 | `pod-kill <вариант>` | убивает под primary через `PodChaos` `pod-kill` | новый primary, время до первой записи через сервис и пулер, нет двух primary |
 | `pod-failure <вариант> [длит.]` | под primary остаётся, но контейнеры заменены на pause | readiness, Lease/Patroni DCS, поведение пулера, возврат после duration |
-| `primary-partition <вариант> [длит.]` | изолирует primary от реплик данных, API server доступен | деградация sync-режима, лаг, остаётся ли один primary |
-| `zone-partition <зона> [длит.]` | изолирует сеть подов стенда в зоне от подов в остальных зонах | потерю связи primary с репликами, кворум, окно записи, возврат после duration; это **не** отказ зоны |
+| `primary-partition <вариант> [длит.]` | изолирует primary от реплик данных и реплики от S3, API server доступен | деградация sync-режима, лаг, `pg_stat_wal_receiver`, остаётся ли один primary |
+| `zone-partition <зона> [длит.]` | изолирует сеть подов стенда в зоне от подов в остальных зонах и от S3 | потерю связи primary с репликами, кворум, окно записи, `receive_lsn`/`replay_lsn`, возврат после duration; это **не** отказ зоны |
 | `delay <вариант> [задержка] [длит.]` | добавляет latency на всех подах данных варианта | p50/p99 коммита, очередь pgBouncer, таймауты клиентов |
 | `stress <вариант> [длит.]` | грузит CPU на primary | троттлинг, продление Lease, ложный failover |
 
@@ -71,6 +82,19 @@ kubectl -n chaos-mesh get pods -l app.kubernetes.io/component=chaos-daemon -o wi
 у StackGres — метка `role=primary` (в старых версиях Patroni — `role=master`). `run.sh` резолвит
 их сам и передаёт в эксперимент явные имена подов, поэтому подмена пода во
 время эксперимента не расширяет область поражения.
+
+### WAL-архив и «отставшая» реплика
+
+Если у реплики остаётся доступ к объектному хранилищу, она продолжает
+получать WAL через `restore_command`, даже когда streaming-соединение с
+primary разорвано. `pg_last_wal_replay_lsn()` при этом растёт, replay lag
+около нуля, а `pg_stat_wal_receiver` пуст — проверка «реплика отстала»
+врёт. Поэтому `primary-partition` и `zone-partition` дополнительно режут
+трафик изолированных подов к S3 отдельным `NetworkChaos` с
+`externalTargets`; адрес задаётся `CHAOS_S3_ENDPOINT` (по умолчанию
+`storage.yandexcloud.net`) и резолвится в IPv4 перед запуском, потому что
+`externalTargets` принимает IP и CIDR, а не hostname. В отчёте фиксируйте оба LSN — `receive_lsn` и
+`replay_lsn`, а не только replay lag.
 
 ### `zone-partition` — это не отказ зоны
 
@@ -101,9 +125,9 @@ kubelet, и доступ к диску. Результаты этих двух �
 - **Потерю диска.** Ни `PodChaos`, ни `NetworkChaos` не удаляют данные;
   сценарий с потерей диска требует отдельного стенда и бэкапов.
 - **Fencing при split-brain.** `primary-partition` рвёт связь primary с
-  репликами, но не с API server. Чтобы проверить, что потерявший Lease
+  репликами и S3, но не с API server. Чтобы проверить, что потерявший Lease
   primary действительно останавливает PostgreSQL, нужно дополнительно
-  изолировать под от API server или остановить kubelet.
+  изолировать под от API server или остановить kubelet (issue #59).
 - **Отказ control plane.** Мастер Kubernetes зональный в `ru-central1-d`.
   Если узел зоны `d` выключится, вместе с ним уйдёт API server: это уже
   проверка отказа control plane, а не кворума данных, и автоматического

@@ -37,11 +37,11 @@ spec:
     # все четыре варианта работают в session; transaction — отдельный прогон.
     poolMode: session
     parameters:
-      # 3 реплики × 60 серверных соединений = 180: столько нужно, чтобы
-      # 160 клиентов нагрузочного профиля в session-режиме не вставали в
+      # 3 реплики × 90 серверных соединений = 270: столько нужно, чтобы
+      # 240 клиентов нагрузочного профиля в session-режиме не вставали в
       # очередь и не получали query_wait_timeout. max_connections = 400
       # оставляет запас на прямые клиентские подключения.
-      default_pool_size: "60"
+      default_pool_size: "90"
 
   template:
     spec:
@@ -56,6 +56,17 @@ spec:
               # пулер становился узким местом раньше PostgreSQL.
               cpu: "1"
               memory: 512Mi
+      # Пулер не держит данные, поэтому после отказа узла его можно
+      # пересоздать раньше стандартных 300 с.
+      tolerations:
+        - key: node.kubernetes.io/unreachable
+          operator: Exists
+          effect: NoExecute
+          tolerationSeconds: 15
+        - key: node.kubernetes.io/not-ready
+          operator: Exists
+          effect: NoExecute
+          tolerationSeconds: 60
       topologySpreadConstraints:
         - maxSkew: 1
           topologyKey: topology.kubernetes.io/zone

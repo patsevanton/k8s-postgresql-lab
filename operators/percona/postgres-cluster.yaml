@@ -42,8 +42,9 @@ spec:
           cpu: 100m
           memory: 1Gi
         limits:
+          # 3 CPU: на 2 CPU профиль упирался в процессор primary.
           # 4 GiB: 400 соединений и 1 GiB shared_buffers.
-          cpu: "2"
+          cpu: "3"
           memory: 4Gi
 
       dataVolumeClaimSpec:
@@ -55,6 +56,23 @@ spec:
           requests:
             # 20 ГиБ: нагрузочный профиль пишет сотни мегабайт за минуты.
             storage: 20Gi
+
+      # Толерации сокращают окно 300 с после отказа узла: 15 с для
+      # unreachable, 60 с для not-ready. При отказе всей зоны под с зональным
+      # PVC останется Pending до возврата зоны.
+      tolerations:
+        - key: node.kubernetes.io/unreachable
+          operator: Exists
+          effect: NoExecute
+          tolerationSeconds: 15
+        - key: node.kubernetes.io/not-ready
+          operator: Exists
+          effect: NoExecute
+          tolerationSeconds: 60
+        - key: node.kubernetes.io/network-unavailable
+          operator: Exists
+          effect: NoExecute
+          tolerationSeconds: 15
 
       # По одному поду в каждой зоне и на каждом узле. Селектор по cluster
       # и data: postgres — так в пул не попадут поды pgBouncer.
@@ -155,9 +173,9 @@ spec:
       config:
         global:
           server_login_retry: "1"
-          # 3 реплики × 60 = 180 серверных соединений: 160 клиентов
-          # нагрузочного профиля в session-режиме больше не стоят в очереди.
-          default_pool_size: "60"
+          # 3 реплики × 90 = 270 серверных соединений: 240 клиентов
+          # нагрузочного профиля в session-режиме не стоят в очереди.
+          default_pool_size: "90"
           # pgbench передаёт statement_timeout и lock_timeout через startup
           # parameter `options`. Без этой строки PgBouncer отвечает
           # `unsupported startup parameter in options: statement_timeout` и

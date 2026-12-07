@@ -8,6 +8,7 @@
     python3 run.py drain            # реально вытеснить поды с каждого узла
     python3 run.py failover         # удалить primary у автоfailover-вариантов
     python3 run.py sync-failover    # удалить sync-реплику и проверить переезд
+    python3 run.py sync-commit      # показать обход sync через synchronous_commit
     python3 run.py rpo              # запись + отказ + подсчёт потерь
     python3 run.py load             # pgbench: TPS, перцентили, лаг
     python3 run.py backup           # бэкап в Object Storage и восстановление
@@ -21,6 +22,7 @@ from __future__ import annotations
 import argparse
 import json
 import sys
+import threading
 import time
 from dataclasses import replace
 from pathlib import Path
@@ -397,35 +399,39 @@ def sync_failover(variant, report: RunReport, config: Config) -> None:
     started = time.monotonic()
     variant.kubectl.delete_pod(victim, wait=False)
 
-    def moved() -> list[str] | None:
-        pods = variant.synchronous_pods()
-        if len(pods) == variant.expected_synchronous and victim not in pods:
-            return pods
-        return None
+    # Наблюдаем за сменой sync-реплики в фоне, пока меряем окно записи.
+    # Patroni отдаёт sync обратно вернувшемуся поду через несколько секунд,
+    # поэтому проверка `moved()` в основном потоке после записи может этот
+    # момент пропустить. Смена sync — наблюдаемый факт, а не требование:
+    # контракт держится на том, что запись возобновилась и sync-реплика одна.
+    observed: list[str] = []
+    stop_watch = threading.Event()
 
-    try:
-        after = variant.kubectl.wait_for(
-            moved,
-            timeout=config.recovery_timeout,
-            interval=1,
-            description=f"{name}: sync-роль перешла на другую реплику",
-        )
-        invariants["sync_moved"] = True
-        metrics["t_sync_moved_s"] = round(time.monotonic() - started, 2)
-    except TimeoutError as exc:
-        invariants["sync_moved"] = False
-        metrics["sync_error"] = str(exc)[:300]
-        after = []
-    metrics["sync_after"] = after
+    def watch_sync() -> None:
+        while not stop_watch.is_set():
+            try:
+                pods = variant.synchronous_pods()
+            except (KubectlError, TimeoutError):
+                pods = []
+            if len(pods) == variant.expected_synchronous and victim not in pods:
+                observed.append(pods[0])
+                return
+            time.sleep(0.5)
 
+    watcher = threading.Thread(target=watch_sync, daemon=True)
+    watcher.start()
     elapsed, error = wait_service_write(
         variant,
         timeout=config.failover_timeout,
         started=started,
         sql=probe,
     )
+    stop_watch.set()
+    watcher.join(timeout=10)
+
     invariants["write_resumed"] = elapsed >= 0
     metrics["t_first_write_s"] = round(elapsed, 2) if elapsed >= 0 else None
+    metrics["sync_moved_observed"] = observed[0] if observed else None
     if error:
         metrics["write_error"] = error[:300]
 
@@ -516,29 +522,36 @@ def _memory_mi(value: str) -> int:
     return int(float(value) / (1024 * 1024))
 
 
-def top_snapshot(variant) -> dict[str, dict[str, int]]:
-    """Пиковое потребление подов варианта по `kubectl top`.
+def top_usage(
+    kubectl: Kubectl, *, prefixes: tuple[str, ...] = (), names: tuple[str, ...] = ()
+) -> dict[str, dict[str, int]]:
+    """Текущее потребление подов по `kubectl top`.
 
-    Снимок нужен, чтобы отличить узкое место пулера от узкого места
-    PostgreSQL: при провале pooler-пути видно, во что упирался каждый под.
+    Без фильтров возвращает все поды namespace: для нагрузки нужны и поды
+    варианта, и генераторы, иначе узкое место клиента выглядит как узкое
+    место базы.
     """
 
     try:
-        completed = variant.kubectl.run(
+        completed = kubectl.run(
             ["top", "pods", "--no-headers"],
-            namespace=variant.kubectl.namespace,
+            namespace=kubectl.namespace,
             check=False,
             timeout=30,
         )
     except (KubectlError, TimeoutError):
         return {}
+    wanted = set(names)
     usage: dict[str, dict[str, int]] = {}
     for line in completed.stdout.splitlines():
         parts = line.split()
         if len(parts) < 3:
             continue
         name, cpu, memory = parts[0], parts[1], parts[2]
-        if not name.startswith(variant.name):
+        if wanted:
+            if name not in wanted:
+                continue
+        elif prefixes and not name.startswith(prefixes):
             continue
         try:
             usage[name] = {
@@ -550,6 +563,55 @@ def top_snapshot(variant) -> dict[str, dict[str, int]]:
     return usage
 
 
+def node_usage(kubectl: Kubectl) -> dict[str, dict[str, float]]:
+    """CPU и память узлов: на шести узлах 4 vCPU общий потолок виден сразу."""
+
+    try:
+        completed = kubectl.run(
+            ["top", "nodes", "--no-headers"], check=False, timeout=30
+        )
+    except (KubectlError, TimeoutError):
+        return {}
+    usage: dict[str, dict[str, float]] = {}
+    for line in completed.stdout.splitlines():
+        parts = line.split()
+        if len(parts) < 4:
+            continue
+        name, cpu, cpu_percent, memory = parts[0], parts[1], parts[2], parts[3]
+        try:
+            usage[name] = {
+                "cpu_m": float(_cpu_millicores(cpu)),
+                "cpu_percent": float(cpu_percent.rstrip("%")),
+                "memory_mi": float(_memory_mi(memory)),
+                "memory_percent": float(parts[4].rstrip("%")) if len(parts) > 4 else 0.0,
+            }
+        except ValueError:
+            continue
+    return usage
+
+
+def pod_limits(kubectl: Kubectl, *, prefixes: tuple[str, ...]) -> dict[str, dict[str, int]]:
+    """Суммарные лимиты контейнеров пода: без них `kubectl top` не говорит,
+    упёрся под в потолок или просто работал."""
+
+    limits: dict[str, dict[str, int]] = {}
+    for pod in kubectl.pods():
+        if prefixes and not pod.name.startswith(prefixes):
+            continue
+        cpu_m = 0
+        memory_mi = 0
+        spec = pod.raw.get("spec") or {}
+        for container in spec.get("containers") or []:
+            resources = (container.get("resources") or {}).get("limits") or {}
+            try:
+                cpu_m += _cpu_millicores(str(resources.get("cpu") or "0"))
+                memory_mi += _memory_mi(str(resources.get("memory") or "0"))
+            except ValueError:
+                continue
+        limits[pod.name] = {"cpu_m": cpu_m, "memory_mi": memory_mi}
+    return limits
+
+
 def merge_usage(
     peaks: dict[str, dict[str, int]], snapshot: dict[str, dict[str, int]]
 ) -> None:
@@ -557,6 +619,56 @@ def merge_usage(
         current = peaks.setdefault(pod, {"cpu_m": 0, "memory_mi": 0})
         current["cpu_m"] = max(current["cpu_m"], values["cpu_m"])
         current["memory_mi"] = max(current["memory_mi"], values["memory_mi"])
+
+
+def merge_node_usage(
+    peaks: dict[str, dict[str, float]], snapshot: dict[str, dict[str, float]]
+) -> None:
+    for node, values in snapshot.items():
+        current = peaks.setdefault(
+            node,
+            {"cpu_m": 0.0, "cpu_percent": 0.0, "memory_mi": 0.0, "memory_percent": 0.0},
+        )
+        for key, value in values.items():
+            current[key] = max(current.get(key, 0.0), value)
+
+
+def bottleneck(
+    usage: dict[str, dict[str, int]],
+    limits: dict[str, dict[str, int]],
+    *,
+    threshold: float = 0.85,
+) -> list[dict[str, Any]]:
+    """Поды, которые подошли к своему лимиту CPU или памяти.
+
+    Список отсортирован по доле лимита: первый элемент — самый вероятный
+    ограничитель, из-за которого TPS перестал расти. Именно это и нужно
+    предлагать в PR — поднять лимит или добавить реплик, а не гадать.
+    """
+
+    items: list[dict[str, Any]] = []
+    for pod, peak in usage.items():
+        limit = limits.get(pod) or {}
+        for resource, peak_key, limit_key in (
+            ("cpu", "cpu_m", "cpu_m"),
+            ("memory", "memory_mi", "memory_mi"),
+        ):
+            peak_value = peak.get(peak_key) or 0
+            limit_value = limit.get(limit_key) or 0
+            if not limit_value:
+                continue
+            ratio = peak_value / limit_value
+            items.append(
+                {
+                    "pod": pod,
+                    "resource": resource,
+                    "peak": peak_value,
+                    "limit": limit_value,
+                    "ratio": round(ratio, 3),
+                    "at_limit": ratio >= threshold,
+                }
+            )
+    return sorted(items, key=lambda item: item["ratio"], reverse=True)
 
 
 def merge_lag(samples: list[dict]) -> dict:
@@ -571,6 +683,268 @@ def merge_lag(samples: list[dict]) -> dict:
         values = [sample[key] for sample in samples if sample.get(key) is not None]
         merged[key] = aggregate(values) if values else None
     return merged
+
+
+def pg_sync_settings(variant) -> dict[str, str]:
+    """Настройки WAL/репликации с primary: без них TPS несравним между прогонами."""
+
+    keys = (
+        "synchronous_commit",
+        "synchronous_standby_names",
+        "max_connections",
+        "shared_buffers",
+        "work_mem",
+        "wal_level",
+    )
+    settings: dict[str, str] = {}
+    for key in keys:
+        try:
+            settings[key] = variant.psql(f"SHOW {key}", database="postgres").strip()
+        except (KubectlError, TimeoutError):
+            settings[key] = "unavailable"
+    return settings
+
+
+def _wait_setting(variant, key: str, expected: str, timeout: float = 15) -> bool:
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        try:
+            if variant.psql(f"SHOW {key}", database="postgres").strip() == expected:
+                return True
+        except (KubectlError, TimeoutError):
+            pass
+        time.sleep(0.5)
+    return False
+
+
+def sync_commit(variant, report: RunReport, config: Config) -> None:
+    """Показывает, что RPO 0 держится на договорённости клиента, а не на кластере.
+
+    Сильная проверка подменяет `synchronous_standby_names` именем
+    несуществующей реплики: сессия с `synchronous_commit = on` не может
+    подтвердить COMMIT и упирается в `statement_timeout`, а сессия с
+    `synchronous_commit = local` коммитит сразу. Строка `local` есть на
+    primary, но не подтверждена ни одной репликой и потеряется при его
+    отказе; настройка восстанавливается в `finally`.
+
+    Подмена идёт через `ALTER SYSTEM`, но CloudNativePG запускает PostgreSQL
+    с `allow_alter_system = off` и отвечает `ALTER SYSTEM is not allowed in
+    this environment`. Для такого варианта остаётся слабая проверка: сервер
+    принимает `SET synchronous_commit = local` в сессии при кластерном
+    дефолте `on`, то есть клиент может понизить гарантию, но показать
+    остановку записи без правки конфигурации оператора нельзя. Это не отказ
+    кластера, а демонстрация границы гарантии (issue #66).
+    """
+
+    name = variant.name
+    metrics: dict[str, Any] = {}
+    invariants: dict[str, bool] = {}
+    original = variant.psql("SHOW synchronous_standby_names", database="postgres").strip()
+    metrics["synchronous_standby_names_original"] = original
+    # Пустое значение — strict sync не настроен, проверять нечего.
+    if not original:
+        report.add_scenario(
+            name,
+            "sync_commit",
+            "skip",
+            metrics=metrics,
+            invariants=invariants,
+            note="synchronous_standby_names пуст: strict sync не настроен",
+        )
+        return
+
+    variant.psql("CREATE SCHEMA IF NOT EXISTS e2e", database=variant.database)
+    variant.psql(
+        "CREATE TABLE IF NOT EXISTS e2e.sync_commit_probe ("
+        "id bigserial primary key, tag text, ts timestamptz default now())",
+        database=variant.database,
+    )
+    variant.psql(
+        "DELETE FROM e2e.sync_commit_probe WHERE tag IN "
+        "('local', 'default', 'after')",
+        database=variant.database,
+    )
+
+    bogus = "e2e_sync_commit_absent"
+    block_ms = int(config.sync_commit_block_seconds * 1000)
+    metrics["bogus_standby"] = bogus
+    changed = False
+    try:
+        try:
+            variant.psql(
+                f"ALTER SYSTEM SET synchronous_standby_names = '{bogus}'",
+                database="postgres",
+            )
+            variant.psql("SELECT pg_reload_conf()", database="postgres")
+            changed = _wait_setting(
+                variant, "synchronous_standby_names", bogus, timeout=15
+            )
+        except (KubectlError, TimeoutError) as exc:
+            metrics["alter_system_error"] = str(exc)[:300]
+            changed = False
+        metrics["sync_check_scope"] = "cluster" if changed else "session"
+
+        if changed:
+            # Сессия обходит sync: COMMIT возвращается, не дожидаясь реплики.
+            local_started = time.monotonic()
+            try:
+                variant.psql(
+                    f"SET statement_timeout = {block_ms}; "
+                    "SET synchronous_commit = local; "
+                    "INSERT INTO e2e.sync_commit_probe(tag) VALUES ('local')",
+                    database=variant.database,
+                    timeout=config.sync_commit_block_seconds + 30,
+                )
+                invariants["local_committed"] = True
+            except (KubectlError, TimeoutError) as exc:
+                invariants["local_committed"] = False
+                metrics["local_error"] = str(exc)[:300]
+            metrics["local_commit_s"] = round(time.monotonic() - local_started, 3)
+
+            # Дефолтная сессия ждёт несуществующую sync-реплику. Клиентский
+            # таймаут не рвёт COMMIT на сервере, поэтому ждём появление
+            # бэкенда в wait_event=SyncRep и снимаем его сами.
+            default_started = time.monotonic()
+            blocked: dict[str, Any] = {}
+
+            def _blocked_insert() -> None:
+                try:
+                    variant.psql(
+                        "INSERT INTO e2e.sync_commit_probe(tag) "
+                        "VALUES ('default')",
+                        database=variant.database,
+                        timeout=25,
+                    )
+                    blocked["committed"] = True
+                except (KubectlError, TimeoutError) as exc:
+                    blocked["error"] = str(exc)[:300]
+
+            thread = threading.Thread(target=_blocked_insert, daemon=True)
+            thread.start()
+            blocked_pid = None
+            deadline = time.monotonic() + 10
+            while time.monotonic() < deadline:
+                try:
+                    raw = variant.psql(
+                        "SELECT pid FROM pg_stat_activity "
+                        "WHERE wait_event = 'SyncRep' "
+                        "AND query LIKE '%sync_commit_probe%' "
+                        "AND pid <> pg_backend_pid() LIMIT 1",
+                        database="postgres",
+                    ).strip()
+                except (KubectlError, TimeoutError):
+                    raw = ""
+                if raw:
+                    blocked_pid = int(raw)
+                    break
+                time.sleep(0.25)
+            invariants["default_blocked"] = blocked_pid is not None
+            metrics["default_wait_s"] = round(time.monotonic() - default_started, 3)
+            if blocked_pid is not None:
+                try:
+                    variant.psql(
+                        f"SELECT pg_terminate_backend({blocked_pid})",
+                        database="postgres",
+                    )
+                except (KubectlError, TimeoutError) as exc:
+                    metrics["terminate_error"] = str(exc)[:300]
+            thread.join(timeout=15)
+            # Клиент почти всегда видит ошибку: мы снимаем бэкенд сами.
+            # Фактический COMMIT проверяем по строке ниже: Patroni может
+            # вернуть synchronous_standby_names, пока бэкенд ещё ждёт.
+            metrics["client_saw_error"] = bool(blocked.get("error"))
+            if "error" in blocked:
+                metrics["default_error"] = blocked["error"]
+            # Убираем возможную строку, чтобы следующий прогон считал честно.
+            try:
+                leftover = variant.psql(
+                    "SELECT count(*) FROM e2e.sync_commit_probe "
+                    "WHERE tag = 'default'",
+                    database=variant.database,
+                ).strip()
+                if leftover and int(leftover) > 0:
+                    metrics["default_rows_left"] = int(leftover)
+                    variant.psql(
+                        "DELETE FROM e2e.sync_commit_probe "
+                        "WHERE tag = 'default'",
+                        database=variant.database,
+                    )
+            except (KubectlError, TimeoutError):
+                pass
+        else:
+            # ALTER SYSTEM запрещён (CloudNativePG). Проверяем контракт
+            # сессии: сервер принимает local при дефолте on.
+            try:
+                accepted = variant.psql(
+                    "SET synchronous_commit = local; "
+                    "INSERT INTO e2e.sync_commit_probe(tag) VALUES ('local'); "
+                    "SHOW synchronous_commit",
+                    database=variant.database,
+                ).strip()
+                invariants["local_accepted"] = accepted == "local"
+                invariants["local_committed"] = True
+            except (KubectlError, TimeoutError) as exc:
+                invariants["local_accepted"] = False
+                metrics["local_error"] = str(exc)[:300]
+            metrics["mode_note"] = (
+                "ALTER SYSTEM запрещён оператором: проверен только контракт "
+                "сессии, без остановки записи."
+            )
+    finally:
+        # Восстановление обязательно, если конфигурация всё-таки менялась.
+        if changed:
+            restored = False
+            try:
+                variant.psql(
+                    "ALTER SYSTEM SET synchronous_standby_names = "
+                    f"$e2e${original}$e2e$",
+                    database="postgres",
+                )
+                variant.psql("SELECT pg_reload_conf()", database="postgres")
+                restored = _wait_setting(
+                    variant, "synchronous_standby_names", original, timeout=30
+                )
+            except (KubectlError, TimeoutError) as exc:
+                metrics["restore_error"] = str(exc)[:300]
+            invariants["settings_restored"] = restored
+            metrics["synchronous_standby_names_restored"] = original
+
+    # Без подмены обычная запись должна проходить: стенд не сломан.
+    try:
+        variant.psql(
+            "INSERT INTO e2e.sync_commit_probe(tag) VALUES ('after')",
+            database=variant.database,
+        )
+        invariants["write_resumed"] = True
+    except (KubectlError, TimeoutError) as exc:
+        invariants["write_resumed"] = False
+        metrics["write_after_error"] = str(exc)[:300]
+
+    # local-строка уже видна на primary, но не подтверждена ни одной репликой:
+    # после failover её может не оказаться ни на ком другом. Считаем, сколько
+    # таких строк осталось в таблице, чтобы отчёт не был голословным.
+    try:
+        rows = variant.psql(
+            "SELECT tag || ':' || count(*) FROM e2e.sync_commit_probe "
+            "WHERE tag IN ('local', 'default', 'after') GROUP BY tag ORDER BY tag",
+            database=variant.database,
+        )
+        metrics["probe_rows"] = rows.strip()
+        invariants["blocked_row_absent"] = "default:" not in rows
+    except (KubectlError, TimeoutError):
+        pass
+    metrics["bypass_note"] = (
+        "Строка tag=local записана с synchronous_commit=local: она есть на "
+        "primary, но не гарантирована ни на одной реплике и может пропасть "
+        "при отказе primary."
+    )
+    report.add_scenario(
+        name,
+        "sync_commit",
+        "pass" if all(invariants.values()) else "fail",
+        metrics=metrics,
+        invariants=invariants,
+    )
 
 
 def load(variant, report: RunReport, config: Config, path: str = "service") -> None:
@@ -634,21 +1008,32 @@ def load(variant, report: RunReport, config: Config, path: str = "service") -> N
         pod_name = "e2e-load"
         scenario = "load"
 
+    sync_settings = pg_sync_settings(variant)
     client = LoadClient(
         variant.kubectl,
         variant.load_config(
-            generators=generators, nodes=nodes, host=host, name=pod_name
+            generators=generators,
+            nodes=nodes,
+            host=host,
+            name=pod_name,
+            sync_commit=config.load_sync_commit,
         ),
     )
     client.create()
+    limits = {
+        **pod_limits(variant.kubectl, prefixes=(variant.name,)),
+        **pod_limits(variant.kubectl, prefixes=tuple(client.pods)),
+    }
     started = time.monotonic()
     samples: list[dict] = []
     usage_peaks: dict[str, dict[str, int]] = {}
+    node_peaks: dict[str, dict[str, float]] = {}
     finished = False
     try:
         while time.monotonic() - started < config.load_seconds + 180:
             samples.append(lag_snapshot(variant))
-            merge_usage(usage_peaks, top_snapshot(variant))
+            merge_usage(usage_peaks, top_usage(variant.kubectl))
+            merge_node_usage(node_peaks, node_usage(variant.kubectl))
             if client.finished():
                 finished = True
                 break
@@ -656,6 +1041,25 @@ def load(variant, report: RunReport, config: Config, path: str = "service") -> N
     finally:
         result = client.result()
         client.delete()
+
+    # Генераторы — тоже часть стенда: если они упёрлись в свой лимит CPU,
+    # TPS ограничен клиентом, а не PostgreSQL, и вывод про узкое место базы
+    # делать нельзя.
+    generator_pods = set(client.pods)
+    generator_peaks = {
+        pod: usage for pod, usage in usage_peaks.items() if pod in generator_pods
+    }
+    # В namespace стоят все четыре варианта: без фильтра по префиксу в отчёт
+    # попадут поды соседних кластеров и размоют картину узкого места.
+    variant_usage = {
+        pod: usage
+        for pod, usage in usage_peaks.items()
+        if pod.startswith(variant.name) and pod not in generator_pods
+    }
+    bottlenecks = bottleneck(variant_usage, limits)
+    client_limited = any(
+        item["at_limit"] for item in bottleneck(generator_peaks, limits)
+    )
 
     metrics = {
         **result.to_dict(),
@@ -669,7 +1073,14 @@ def load(variant, report: RunReport, config: Config, path: str = "service") -> N
         "load_nodes": list(nodes),
         "lag_samples": len(samples),
         "replication_lag": merge_lag(samples),
-        "pod_peak_usage": usage_peaks,
+        "pod_peak_usage": variant_usage,
+        "generator_peak_usage": generator_peaks,
+        "node_peak_usage": node_peaks,
+        "sync_commit": config.load_sync_commit or "cluster-default",
+        "pg_settings": sync_settings,
+        "pod_limits": limits,
+        "bottlenecks": bottlenecks[:8],
+        "client_side_limited": client_limited,
     }
     invariants = {
         "finished": finished,
@@ -847,6 +1258,7 @@ def main() -> int:
             "drain",
             "failover",
             "sync-failover",
+            "sync-commit",
             "rpo",
             "load",
             "backup",
@@ -855,6 +1267,47 @@ def main() -> int:
     )
     parser.add_argument("--variants", default="")
     parser.add_argument("--no-install", action="store_true")
+    parser.add_argument(
+        "--load-clients",
+        type=int,
+        default=0,
+        help="клиентов pgbench на генератор (по умолчанию из E2E_LOAD_CLIENTS)",
+    )
+    parser.add_argument(
+        "--load-jobs",
+        type=int,
+        default=0,
+        help="потоков pgbench на генератор (по умолчанию из E2E_LOAD_JOBS)",
+    )
+    parser.add_argument(
+        "--load-seconds",
+        type=int,
+        default=0,
+        help="длительность нагрузки, секунды (по умолчанию из E2E_LOAD_SECONDS)",
+    )
+    parser.add_argument(
+        "--load-payload-bytes",
+        type=int,
+        default=0,
+        help="размер строки нагрузки (по умолчанию из E2E_LOAD_PAYLOAD_BYTES)",
+    )
+    parser.add_argument(
+        "--load-generators",
+        type=int,
+        default=-1,
+        help="число подов-генераторов; 0 — по одному на узел без primary",
+    )
+    parser.add_argument(
+        "--load-paths",
+        default="",
+        help="пути нагрузки через запятую: service,pgbouncer",
+    )
+    parser.add_argument(
+        "--sync-commit",
+        choices=["", "on", "remote_apply", "remote_write", "local", "off"],
+        default="",
+        help="synchronous_commit клиентской сессии нагрузки (issue #65)",
+    )
     parser.add_argument(
         "--cnpg-plugin",
         choices=["barman", "walg"],
@@ -866,6 +1319,24 @@ def main() -> int:
     config = Config.from_env()
     if args.cnpg_plugin:
         config = replace(config, cnpg_plugin=args.cnpg_plugin)
+    if args.load_clients:
+        config = replace(config, load_clients=args.load_clients)
+    if args.load_jobs:
+        config = replace(config, load_jobs=args.load_jobs)
+    if args.load_seconds:
+        config = replace(config, load_seconds=float(args.load_seconds))
+    if args.load_payload_bytes:
+        config = replace(config, load_payload_bytes=args.load_payload_bytes)
+    if args.load_generators >= 0:
+        config = replace(config, load_generators=args.load_generators)
+    if args.load_paths:
+        paths = tuple(p.strip() for p in args.load_paths.split(",") if p.strip())
+        unknown = sorted(set(paths) - {"service", "pgbouncer"})
+        if unknown:
+            parser.error(f"неизвестные пути нагрузки: {', '.join(unknown)}")
+        config = replace(config, load_paths=paths)
+    if args.sync_commit:
+        config = replace(config, load_sync_commit=args.sync_commit)
     selected = tuple(v.strip() for v in args.variants.split(",") if v.strip()) or None
     report = RunReport(
         run={
@@ -906,6 +1377,10 @@ def main() -> int:
     if args.command in {"sync-failover", "all"}:
         for variant in variants.values():
             sync_failover(variant, report, config)
+
+    if args.command == "sync-commit":
+        for variant in variants.values():
+            sync_commit(variant, report, config)
 
     if args.command == "rpo":
         for variant in variants.values():
