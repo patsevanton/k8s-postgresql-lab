@@ -42,7 +42,7 @@ PROBE_TABLE = "e2e.backup_probe"
 
 CERT_MANAGER_MANIFEST = (
     "https://github.com/cert-manager/cert-manager/releases/download/"
-    "v1.18.2/cert-manager.yaml"
+    "v1.21.3/cert-manager.yaml"
 )
 
 # Плагины CloudNativePG. Оба требуют cert-manager и живут в namespace
@@ -265,6 +265,7 @@ class ClusterPatch:
                 "-p",
                 json.dumps({"spec": body}, ensure_ascii=False),
             ],
+            namespace=self.kubectl.namespace,
             timeout=180,
         )
 
@@ -380,7 +381,7 @@ class BackupScenario:
             "'archived', extract(epoch from last_archived_time), "
             "'failed', extract(epoch from last_failed_time), "
             "'wal', last_archived_wal, "
-            "'error', last_archiver_error) AS text) "
+            "'failed_wal', last_failed_wal) AS text) "
             "FROM pg_stat_archiver",
             database=self.database,
         ).strip()
@@ -407,7 +408,10 @@ class BackupScenario:
             if failed_now > failed_before:
                 raise BackupError(
                     "WAL не архивируется: "
-                    + str(state.get("error") or "pg_stat_archiver не дал ошибки")
+                    + str(
+                        state.get("failed_wal")
+                        or "pg_stat_archiver не сохранил последний неудачный WAL"
+                    )
                 )
             return None
 
@@ -813,6 +817,7 @@ class BackupScenario:
                 "-p",
                 json.dumps(body, ensure_ascii=False),
             ],
+            namespace=self.kubectl.namespace,
             timeout=180,
         )
         patch = ClusterPatch(

@@ -102,7 +102,7 @@ spec:
   # отдельная роль с pg_monitor.
   sidecars:
     - name: postgres-exporter
-      image: quay.io/prometheuscommunity/postgres-exporter:v0.20.1
+      image: quay.io/prometheuscommunity/postgres-exporter:v0.21.1
       ports:
         - name: exporter
           containerPort: 9187

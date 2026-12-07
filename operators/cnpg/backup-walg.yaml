@@ -4,7 +4,7 @@
 # требуют cert-manager и ставятся в namespace оператора. Выбирать нужно один:
 # два WAL-архиватора на одном кластере не уживаются.
 #
-#   kubectl apply -f https://github.com/cert-manager/cert-manager/releases/download/v1.18.2/cert-manager.yaml
+#   kubectl apply -f https://github.com/cert-manager/cert-manager/releases/download/v1.21.3/cert-manager.yaml
 #   kubectl apply -f https://raw.githubusercontent.com/wal-g/cnpg-plugin-wal-g/v0.3.2/dist/install.yaml
 #   kubectl apply -f operators/cnpg/backup-walg.yaml
 #   kubectl patch cluster cnpg -n postgresql-lab --type=merge -p \
