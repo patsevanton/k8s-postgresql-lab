@@ -7,7 +7,7 @@
 #
 # Установка плагина (один раз на кластер):
 #
-#   kubectl apply -f https://github.com/cert-manager/cert-manager/releases/download/v1.18.2/cert-manager.yaml
+#   kubectl apply -f https://github.com/cert-manager/cert-manager/releases/download/v1.21.3/cert-manager.yaml
 #   kubectl apply -f https://github.com/cloudnative-pg/plugin-barman-cloud/releases/download/v0.16.0/manifest.yaml
 #
 # Плагину нужен доступ к Object Storage. Ключи и регион лежат в общем
