@@ -600,7 +600,8 @@ cmd_node_fence() {
     local secret key user db container service password old old_ip
     local probe rc err first_service_fail="" first_direct_fail=""
     local direct_error="" fenced_s="" recovered_s="" role="unknown"
-    local writable=0 data_pod value deadline logs
+    local writable=0 data_pod value
+    local fence_delay="${CHAOS_FENCE_DELAY:-10}"
 
     [[ -n "$variant" && -n "$target" ]] ||
         die "node-fence: нужен вариант и узел (имя узла или 'primary')"
@@ -608,6 +609,8 @@ cmd_node_fence() {
     duration="$(normalize_duration "${3:-$DEFAULT_DURATION}")"
     local seconds
     seconds="$(duration_seconds "$duration")"
+    [[ "$fence_delay" =~ ^[0-9]+$ ]] ||
+        die "CHAOS_FENCE_DELAY должна быть числом секунд, получено '$fence_delay'"
 
     primary="$(primary_pod "$variant")"
     if [[ "$target" == "primary" ]]; then
@@ -694,6 +697,9 @@ spec:
           trap cleanup EXIT TERM INT
           # Снимаем хвосты прошлого запуска: дубль правила пережил бы cleanup.
           while drop_rule; do :; done
+          # Пауза до правил: kubelet успевает отчитаться, что под Ready, а
+          # скрипт — увидеть это через API до изоляции узла.
+          sleep $fence_delay
           chroot /host /bin/sh -c 'iptables -I OUTPUT 1 -p tcp -m multiport --dports 443,6443 -j DROP'
           echo "FENCED \$(date +%s)"
           sleep $seconds
@@ -706,17 +712,14 @@ spec:
         path: /
 EOF
 
-    deadline=$(( SECONDS + 120 ))
-    logs=""
-    while (( SECONDS < deadline )); do
-        logs="$(kubectl -n "$NAMESPACE" logs "$name" 2>/dev/null || true)"
-        grep -q '^FENCED' <<< "$logs" && break
-        sleep 1
-    done
-    if ! grep -q '^FENCED' <<< "$logs"; then
+    if ! kubectl -n "$NAMESPACE" wait --for=condition=Ready "pod/$name" \
+        --timeout=120s >/dev/null; then
         kubectl -n "$NAMESPACE" delete pod "$name" --ignore-not-found --wait=false >/dev/null 2>&1 || true
-        die "$variant: под $name не включил правила за 120с: ${logs:-нет лога}"
+        die "$variant: под $name не запустился за 120с"
     fi
+    # Под сам держит паузу перед правилами, поэтому Ready на API означает
+    # «контейнер стартовал», а не «уже изолирован». Ждём её конец.
+    sleep $(( fence_delay + 2 ))
     info "$variant: узел $node изолирован от API server"
 
     local started="$SECONDS"
@@ -735,15 +738,16 @@ EOF
     done
     fenced_s=$(( SECONDS - started ))
     info "$variant: ожидаю снятия правил"
-    deadline=$(( SECONDS + seconds + 60 ))
-    while (( SECONDS < deadline )); do
-        logs="$(kubectl -n "$NAMESPACE" logs "$name" 2>/dev/null || true)"
-        grep -q '^UNFENCED' <<< "$logs" && break
-        sleep 1
+    # Логи с изолированного узла недоступны: kubelet авторизует запросы через
+    # API server, которого у узла нет. Поэтому признак снятия правил — узел
+    # снова Ready, то есть kubelet опять дотянулся до API server.
+    local ready_deadline=$(( SECONDS + seconds + 180 ))
+    while (( SECONDS < ready_deadline )); do
+        value="$(kubectl get node "$node" \
+            -o jsonpath='{.status.conditions[?(@.type=="Ready")].status}' 2>/dev/null || true)"
+        [[ "$value" == "True" ]] && break
+        sleep 2
     done
-    if ! grep -q '^UNFENCED' <<< "$logs"; then
-        echo "предупреждение: под $name не подтвердил снятие правил" >&2
-    fi
 
     local recovery_started="$SECONDS"
     while (( SECONDS - recovery_started < 180 )); do
