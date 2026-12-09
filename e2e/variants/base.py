@@ -6,7 +6,7 @@ import time
 from abc import ABC, abstractmethod
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Callable, Sequence
+from typing import Any, Callable, Mapping, Sequence
 
 from lab.cluster import Kubectl, KubectlError, Resource, selector
 from lab.config import Config, REPO_ROOT
@@ -191,15 +191,28 @@ class Variant(ABC):
             if state in {"sync", "quorum"}
         )
 
-    def sync_zone_report(self) -> dict[str, Any]:
-        """Где primary и sync-реплика и разнесены ли они по зонам."""
+    def sync_zone_report(
+        self, states: Mapping[str, str] | None = None
+    ) -> dict[str, Any]:
+        """Где primary и sync-реплика и разнесены ли они по зонам.
+
+        `states` — заранее снятый снимок `replication_states_by_pod()`. Он
+        нужен после возврата sync-пода: оператор на секунду снимает `sync`
+        со всех реплик, и повторный запрос к primary в этот момент даёт
+        ложный «нет sync-реплики», хотя сценарий только что дождался её.
+        """
 
         try:
             primary = self.primary_pod()
             primary_zone = self.kubectl.pod_zone(primary)
         except (KubectlError, TimeoutError) as exc:
             return {"error": str(exc)[:300], "separated": False}
-        sync_pods = self.synchronous_pods()
+        if states is None:
+            sync_pods = self.synchronous_pods()
+        else:
+            sync_pods = sorted(
+                pod for pod, state in states.items() if state in {"sync", "quorum"}
+            )
         sync_zones: dict[str, str] = {}
         for pod in sync_pods:
             try:

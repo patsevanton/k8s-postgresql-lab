@@ -476,7 +476,7 @@ def sync_failover(variant, report: RunReport, config: Config) -> None:
     metrics["sync_state_by_pod_after"] = states_after
     metrics["victim_state_after"] = states_after.get(victim)
 
-    after_report = variant.sync_zone_report()
+    after_report = variant.sync_zone_report(states=states_after)
     metrics["sync_after_report"] = after_report
     invariants["sync_count_after"] = (
         len(after_report.get("sync_pods") or []) == variant.expected_synchronous
@@ -889,23 +889,14 @@ def _zone_outage(variant, report: RunReport, config: Config, zone: str) -> None:
     summary = workload.summary()
     workload.delete()
 
-    present: dict[int, int] = {}
-    try:
-        raw = variant.psql(
-            "SELECT thread || ':' || max(seq) FROM e2e.writer GROUP BY thread",
-            database=variant.database,
-        )
-        for line in raw.splitlines():
-            if ":" in line:
-                thread, seq = line.strip().split(":", 1)
-                present[int(thread)] = int(seq)
-    except (KubectlError, TimeoutError):
-        pass
-
+    present, present_error = read_present_seqs(variant)
     from lab.rpo import compute_loss
 
     loss = compute_loss(summary.confirmed, present, summary.errors)
     metrics["rpo"] = loss.to_dict()
+    invariants["present_read"] = bool(present)
+    if present_error:
+        metrics["present_error"] = present_error
     invariants["rpo_zero"] = (
         loss.confirmed_total > 0 and loss.lost_total == 0
     )
@@ -1560,6 +1551,38 @@ def backup(variant, report: RunReport, config: Config) -> None:
     )
 
 
+def read_present_seqs(
+    variant, *, attempts: int = 5, timeout: float = 30
+) -> tuple[dict[int, int], str]:
+    """Максимальный записанный `seq` по нитям из таблицы после отказа.
+
+    Пустой ответ или ошибка `kubectl exec` не должны молча превращаться в
+    «потеряно всё»: при `present = {}` каждая нить считалась потерянной
+    целиком, и отчёт показывал потерю в миллиарды строк. Поэтому запрос
+    повторяется, а причина последней неудачи возвращается в отчёт.
+    """
+
+    sql = "SELECT thread || ':' || max(seq) FROM e2e.writer GROUP BY thread"
+    last_error = ""
+    for attempt in range(attempts):
+        try:
+            raw = variant.psql(sql, database=variant.database, timeout=timeout)
+        except (KubectlError, TimeoutError) as exc:
+            last_error = str(exc)[:300]
+        else:
+            present: dict[int, int] = {}
+            for line in raw.splitlines():
+                if ":" in line:
+                    thread, seq = line.strip().split(":", 1)
+                    present[int(thread)] = int(seq)
+            if present:
+                return present, ""
+            last_error = "пустой ответ SELECT по e2e.writer"
+        if attempt + 1 < attempts:
+            time.sleep(2)
+    return {}, last_error
+
+
 def rpo(variant, report: RunReport, config: Config) -> None:
     name = variant.name
     variant.psql("CREATE SCHEMA IF NOT EXISTS e2e", database=variant.database)
@@ -1619,19 +1642,7 @@ def rpo(variant, report: RunReport, config: Config) -> None:
     summary = workload.summary()
     workload.delete()
 
-    present: dict[int, int] = {}
-    try:
-        raw = variant.psql(
-            "SELECT thread || ':' || max(seq) FROM e2e.writer GROUP BY thread",
-            database=variant.database,
-        )
-        for line in raw.splitlines():
-            if ":" in line:
-                thread, seq = line.strip().split(":", 1)
-                present[int(thread)] = int(seq)
-    except (KubectlError, TimeoutError):
-        pass
-
+    present, present_error = read_present_seqs(variant)
     from lab.rpo import compute_loss
 
     loss = compute_loss(summary.confirmed, present, summary.errors)
@@ -1644,6 +1655,15 @@ def rpo(variant, report: RunReport, config: Config) -> None:
     # они иногда теряются, и это ошибочно валило прогон.
     writer_ok = confirmed_total > 0
     markers_ok = summary.started_at is not None and summary.stopped_at is not None
+    # Потеря подтверждённых строк — и есть RPO. Без этой проверки сценарий
+    # проходил при любом lost_total: в прогоне 2026-12-09 у cnpg потеря
+    # составила 14 550 из 14 551 подтверждённых строк, а статус был «pass».
+    invariants = {
+        "write_resumed": failover_ok,
+        "writer_log": writer_ok,
+        "present_read": bool(present),
+        "rpo_zero": writer_ok and loss.lost_total == 0,
+    }
     # Скорость считаем по времени жизни писателя, а не по всему сценарию:
     # в elapsed входит ожидание failover и восстановления.
     write_duration = None
@@ -1658,11 +1678,12 @@ def rpo(variant, report: RunReport, config: Config) -> None:
     report.add_scenario(
         name,
         "rpo",
-        "pass" if (failover_ok and writer_ok) else "fail",
+        "pass" if all(invariants.values()) else "fail",
         metrics={
             "old_primary": old,
             "t_first_write_s": round(write_elapsed, 2) if write_elapsed >= 0 else None,
             "write_error": write_error[:300] if write_error else "",
+            "present_error": present_error,
             "duration_s": round(elapsed, 2),
             "write_duration_s": round(write_duration, 2) if write_duration else None,
             "writer_log": "ok" if writer_ok else "empty",
@@ -1677,6 +1698,7 @@ def rpo(variant, report: RunReport, config: Config) -> None:
             "replication_lag_before": lag_before,
             **loss.to_dict(),
         },
+        invariants=invariants,
     )
 
 
