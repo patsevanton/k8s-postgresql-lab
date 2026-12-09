@@ -11,7 +11,7 @@ class Percona(Variant):
     name = "percona"
     family = "operator"
     chart = "pg-operator 3.1.1"
-    image = "docker.io/percona/percona-distribution-postgresql:18.7.1-2"
+    image = "docker.io/percona/percona-distribution-postgresql:18.7.1-3"
     mode = "managed cluster, Patroni + pgBouncer"
     user = "lab"
     database = "lab"
