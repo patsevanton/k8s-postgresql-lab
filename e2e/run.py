@@ -1552,34 +1552,53 @@ def backup(variant, report: RunReport, config: Config) -> None:
 
 
 def read_present_seqs(
-    variant, *, attempts: int = 5, timeout: float = 30
+    variant, *, attempts: int = 20, timeout: float = 30
 ) -> tuple[dict[int, int], str]:
     """Максимальный записанный `seq` по нитям из таблицы после отказа.
 
-    Пустой ответ или ошибка `kubectl exec` не должны молча превращаться в
-    «потеряно всё»: при `present = {}` каждая нить считалась потерянной
-    целиком, и отчёт показывал потерю в миллиарды строк. Поэтому запрос
-    повторяется, а причина последней неудачи возвращается в отчёт.
+    Читаем через сервис primary из готового клиентского пода — тем же путём,
+    что писал нагрузочный клиент. Прямой `kubectl exec` в под из
+    `primary_pod()` не годится сразу после отказа: у CloudNativePG статус
+    кластера ещё указывает на удалённый под, и exec падает с
+    `pods "cnpg-1" not found`.
+
+    Пустой ответ или ошибка не должны молча превращаться в «потеряно всё»:
+    при `present = {}` каждая нить считалась потерянной целиком, и отчёт
+    показывал потерю в миллиарды строк. Поэтому запрос повторяется, пока
+    сервис не переключится на нового primary, а причина последней неудачи
+    возвращается в отчёт.
     """
 
     sql = "SELECT thread || ':' || max(seq) FROM e2e.writer GROUP BY thread"
     last_error = ""
     for attempt in range(attempts):
+        raw = ""
+        errors: list[str] = []
         try:
-            raw = variant.psql(sql, database=variant.database, timeout=timeout)
+            raw = service_probe(
+                variant,
+                user=variant.superuser,
+                database=variant.database,
+                sql=sql,
+                timeout=timeout,
+            )
         except (KubectlError, TimeoutError) as exc:
-            last_error = str(exc)[:300]
-        else:
-            present: dict[int, int] = {}
-            for line in raw.splitlines():
-                if ":" in line:
-                    thread, seq = line.strip().split(":", 1)
-                    present[int(thread)] = int(seq)
-            if present:
-                return present, ""
-            last_error = "пустой ответ SELECT по e2e.writer"
+            errors.append(f"через сервис: {str(exc)[:200]}")
+        if not raw.strip():
+            try:
+                raw = variant.psql(sql, database=variant.database, timeout=timeout)
+            except (KubectlError, TimeoutError) as exc:
+                errors.append(f"напрямую: {str(exc)[:200]}")
+        present: dict[int, int] = {}
+        for line in raw.splitlines():
+            if ":" in line:
+                thread, seq = line.strip().split(":", 1)
+                present[int(thread)] = int(seq)
+        if present:
+            return present, ""
+        last_error = "; ".join(errors) or "пустой ответ SELECT по e2e.writer"
         if attempt + 1 < attempts:
-            time.sleep(2)
+            time.sleep(3)
     return {}, last_error
 
 
