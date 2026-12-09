@@ -894,7 +894,23 @@ main() {
             require_e2e_context
             cmd_cleanup
             ;;
-        pod-kill | pod-failure | primary-partition | zone-partition | node-fence | delay | stress)
+        node-fence)
+            # Сценарий не создаёт CR Chaos Mesh: правила ставит под с
+            # hostNetwork, поэтому установленный Chaos Mesh не нужен.
+            require_e2e_context
+            shift
+            local -a fence_rest=()
+            local fence_arg
+            for fence_arg in "$@"; do
+                if [[ "$fence_arg" == "--force" ]]; then
+                    FORCE=1
+                else
+                    fence_rest+=("$fence_arg")
+                fi
+            done
+            cmd_node_fence "${fence_rest[@]}"
+            ;;
+        pod-kill | pod-failure | primary-partition | zone-partition | delay | stress)
             require_e2e_context
             require_chaos_mesh
             shift
