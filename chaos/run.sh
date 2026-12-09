@@ -41,6 +41,8 @@ usage() {
                                      primary изолирован от реплик и S3
   zone-partition <зона> [длит.] [--force]
                                      сетевая изоляция подов зоны (не отказ зоны)
+  node-fence <вариант> <узел> [длит.] отрезать узел от API server (fencing);
+                                     узел или 'primary' для узла primary
   delay <вариант> [задержка] [длит.] задержка сети на подах данных
   stress <вариант> [длит.]           давление CPU на primary
   status                             показать активные эксперименты
@@ -514,6 +516,293 @@ EOF
     done
 }
 
+# -- node-fence ---------------------------------------------------------
+#
+# Fencing без SSH: узлы стенда без публичных IP, поэтому правила ставит
+# привилегированный под с hostNetwork. Он делит сетевой namespace узла и
+# режет исходящий TCP на порты API server (443/6443). Под живёт ровно
+# duration и снимает правила сам, даже если скрипт или kubectl упали:
+# иначе узел остался бы без API server до ручного вмешательства.
+#
+# Проверяем не только роли: клиент пишет напрямую в старый primary по его IP
+# и через сервис. Для fencing важен отказ записи именно на старом primary,
+# а не только переключение endpoint сервиса.
+
+variant_secret() {
+    case "$1" in
+        cnpg) echo "cnpg-lab" ;;
+        zalando) echo "lab.zalando.credentials.postgresql.acid.zalan.do" ;;
+        percona) echo "percona-pguser-lab" ;;
+        stackgres) echo "stackgres" ;;
+    esac
+}
+
+variant_secret_key() {
+    case "$1" in
+        stackgres) echo "superuser-password" ;;
+        *) echo "password" ;;
+    esac
+}
+
+variant_db_user() {
+    case "$1" in
+        stackgres) echo "postgres" ;;
+        *) echo "lab" ;;
+    esac
+}
+
+variant_db_name() {
+    case "$1" in
+        stackgres) echo "postgres" ;;
+        *) echo "lab" ;;
+    esac
+}
+
+variant_container() {
+    case "$1" in
+        percona) echo "database" ;;
+        stackgres) echo "postgres-util" ;;
+        *) echo "postgres" ;;
+    esac
+}
+
+variant_service() {
+    case "$1" in
+        cnpg) echo "cnpg-rw" ;;
+        zalando) echo "zalando" ;;
+        percona) echo "percona-primary" ;;
+        stackgres) echo "stackgres" ;;
+    esac
+}
+
+probe_pod_for() {
+    local variant="$1" fenced="$2" pod node found=""
+    while IFS= read -r pod; do
+        [[ -z "$pod" ]] && continue
+        node="$(kubectl -n "$NAMESPACE" get pod "$pod" \
+            -o jsonpath='{.spec.nodeName}' 2>/dev/null || true)"
+        if [[ -n "$node" && "$node" != "$fenced" ]]; then
+            printf '%s' "$pod"
+            return 0
+        fi
+        [[ -z "$found" ]] && found="$pod"
+    done < <(data_pods "$variant")
+    # Если все поды на изолируемом узле, писать всё равно некуда.
+    if [[ -n "$found" ]]; then
+        printf '%s' "$found"
+        return 0
+    fi
+    return 1
+}
+
+cmd_node_fence() {
+    local variant="${1:-}" target="${2:-}" duration pod node primary name
+    local secret key user db container service password old old_ip
+    local probe rc err first_service_fail="" first_direct_fail=""
+    local direct_error="" fenced_s="" recovered_s="" role="unknown"
+    local writable=0 data_pod value deadline logs
+
+    [[ -n "$variant" && -n "$target" ]] ||
+        die "node-fence: нужен вариант и узел (имя узла или 'primary')"
+    check_variant "$variant"
+    duration="$(normalize_duration "${3:-$DEFAULT_DURATION}")"
+    local seconds
+    seconds="$(duration_seconds "$duration")"
+
+    primary="$(primary_pod "$variant")"
+    if [[ "$target" == "primary" ]]; then
+        node="$(kubectl -n "$NAMESPACE" get pod "$primary" \
+            -o jsonpath='{.spec.nodeName}')"
+    else
+        node="$target"
+    fi
+    kubectl get node "$node" >/dev/null 2>&1 ||
+        die "узла '$node' нет среди узлов кластера"
+    preflight_spread "$variant"
+
+    old="$primary"
+    old_ip="$(kubectl -n "$NAMESPACE" get pod "$old" \
+        -o jsonpath='{.status.podIP}' 2>/dev/null || true)"
+    [[ -n "$old_ip" ]] || die "$variant: у primary $old нет IP"
+
+    secret="$(variant_secret "$variant")"
+    key="$(variant_secret_key "$variant")"
+    user="$(variant_db_user "$variant")"
+    db="$(variant_db_name "$variant")"
+    container="$(variant_container "$variant")"
+    service="$(variant_service "$variant")"
+    password="$(kubectl -n "$NAMESPACE" get secret "$secret" \
+        -o go-template="{{ index .data \"$key\" }}" 2>/dev/null | base64 -d || true)"
+    [[ -n "$password" ]] || die "$variant: не прочитать пароль из секрета $secret"
+    probe="$(probe_pod_for "$variant" "$node")" ||
+        die "$variant: нет пода вне узла $node для проверки записи"
+
+    psql_sql() {
+        local host="$1" sql="$2"
+        kubectl -n "$NAMESPACE" exec "$probe" -c "$container" -- \
+            env PGPASSWORD="$password" PGSSLMODE=require PGCONNECT_TIMEOUT=3 \
+            PGOPTIONS='-c statement_timeout=5000' \
+            psql -X -q -A -t -v ON_ERROR_STOP=1 \
+            -h "$host" -U "$user" -d "$db" -c "$sql" 2>&1
+    }
+
+    psql_probe() {
+        psql_sql "$1" "insert into fence_probe(note) values ('node-fence')"
+    }
+
+    info "$variant: готовлю таблицу fence_probe через сервис $service"
+    local create_sql="create table if not exists fence_probe (id bigserial primary key, ts timestamptz default now(), note text)"
+    if ! psql_sql "$service" "$create_sql" >/dev/null; then
+        psql_sql "$service" "$create_sql" ||
+            die "$variant: не удалось создать fence_probe через $service"
+    fi
+    psql_probe "$service" >/dev/null ||
+        die "$variant: не удалось писать в $service до эксперимента"
+
+    name="$(unique_name node-fence "$variant")"
+    info "$variant: узел $node теряет API server на $duration; primary $old ($old_ip)"
+    kubectl apply -f - <<EOF
+apiVersion: v1
+kind: Pod
+metadata:
+  name: $name
+  namespace: $NAMESPACE
+  labels:
+    app: node-fence
+spec:
+  nodeName: $node
+  hostNetwork: true
+  restartPolicy: Never
+  terminationGracePeriodSeconds: 30
+  containers:
+    - name: fence
+      image: docker.io/library/busybox:1.37
+      imagePullPolicy: IfNotPresent
+      securityContext:
+        privileged: true
+      command: ["/bin/sh", "-c"]
+      args:
+        - |
+          set -eu
+          drop_rule() {
+            chroot /host /bin/sh -c 'iptables -D OUTPUT -p tcp -m multiport --dports 443,6443 -j DROP' 2>/dev/null
+          }
+          cleanup() {
+            while drop_rule; do :; done
+            echo "UNFENCED \$(date +%s)"
+          }
+          trap cleanup EXIT TERM INT
+          # Снимаем хвосты прошлого запуска: дубль правила пережил бы cleanup.
+          while drop_rule; do :; done
+          chroot /host /bin/sh -c 'iptables -I OUTPUT 1 -p tcp -m multiport --dports 443,6443 -j DROP'
+          echo "FENCED \$(date +%s)"
+          sleep $seconds
+      volumeMounts:
+        - name: host-root
+          mountPath: /host
+  volumes:
+    - name: host-root
+      hostPath:
+        path: /
+EOF
+
+    deadline=$(( SECONDS + 120 ))
+    logs=""
+    while (( SECONDS < deadline )); do
+        logs="$(kubectl -n "$NAMESPACE" logs "$name" 2>/dev/null || true)"
+        grep -q '^FENCED' <<< "$logs" && break
+        sleep 1
+    done
+    if ! grep -q '^FENCED' <<< "$logs"; then
+        kubectl -n "$NAMESPACE" delete pod "$name" --ignore-not-found --wait=false >/dev/null 2>&1 || true
+        die "$variant: под $name не включил правила за 120с: ${logs:-нет лога}"
+    fi
+    info "$variant: узел $node изолирован от API server"
+
+    local started="$SECONDS"
+    while (( SECONDS - started < seconds )); do
+        if ! psql_probe "$service" >/dev/null 2>&1; then
+            [[ -z "$first_service_fail" ]] && first_service_fail=$(( SECONDS - started ))
+        fi
+        err="$(psql_probe "$old_ip" 2>&1)" && rc=0 || rc=$?
+        if (( rc != 0 )); then
+            if [[ -z "$first_direct_fail" ]]; then
+                first_direct_fail=$(( SECONDS - started ))
+                direct_error="$(head -c 200 <<< "$err" | tr '\n' ' ')"
+            fi
+        fi
+        sleep 1
+    done
+    fenced_s=$(( SECONDS - started ))
+    info "$variant: ожидаю снятия правил"
+    deadline=$(( SECONDS + seconds + 60 ))
+    while (( SECONDS < deadline )); do
+        logs="$(kubectl -n "$NAMESPACE" logs "$name" 2>/dev/null || true)"
+        grep -q '^UNFENCED' <<< "$logs" && break
+        sleep 1
+    done
+    if ! grep -q '^UNFENCED' <<< "$logs"; then
+        echo "предупреждение: под $name не подтвердил снятие правил" >&2
+    fi
+
+    local recovery_started="$SECONDS"
+    while (( SECONDS - recovery_started < 180 )); do
+        if psql_probe "$service" >/dev/null 2>&1; then
+            recovered_s=$(( SECONDS - recovery_started ))
+            break
+        fi
+        sleep 1
+    done
+
+    # Роль старого primary и число пишущих подов. Прямой SQL идёт через
+    # локальный сокет пода, поэтому работает и когда сеть узла изолирована.
+    # Даём оператору/Patroni время сойтись: старый primary может оставаться
+    # пишущим несколько секунд после снятия правил.
+    local converge_deadline=$(( SECONDS + 120 ))
+    while :; do
+        if role="$(kubectl -n "$NAMESPACE" exec "$old" -c "$container" -- \
+            psql -X -q -A -t -U postgres -d postgres \
+            -c "select pg_is_in_recovery()" 2>/dev/null)"; then
+            role="$(tr -d '[:space:]' <<< "$role")"
+        else
+            role="unavailable"
+        fi
+        writable=0
+        for data_pod in $(data_pods "$variant"); do
+            value="$(kubectl -n "$NAMESPACE" exec "$data_pod" -c "$container" -- \
+                psql -X -q -A -t -U postgres -d postgres \
+                -c "select pg_is_in_recovery()" 2>/dev/null || true)"
+            [[ "$(tr -d '[:space:]' <<< "$value")" == "f" ]] &&
+                writable=$(( writable + 1 ))
+        done
+        (( writable <= 1 )) && break
+        (( SECONDS >= converge_deadline )) && break
+        sleep 2
+    done
+
+    kubectl -n "$NAMESPACE" delete pod "$name" --ignore-not-found --wait=false >/dev/null 2>&1 || true
+
+    echo "==> node-fence: итог"
+    printf 'variant: %s\n' "$variant"
+    printf 'node: %s\n' "$node"
+    printf 'old_primary: %s\n' "$old"
+    printf 'old_primary_ip: %s\n' "$old_ip"
+    printf 'fenced_s: %s\n' "$fenced_s"
+    printf 'service_write_failed_after_s: %s\n' "${first_service_fail:-none}"
+    printf 'old_primary_write_failed_after_s: %s\n' "${first_direct_fail:-none}"
+    printf 'old_primary_error: %s\n' "${direct_error:-none}"
+    printf 'service_write_recovered_s: %s\n' "${recovered_s:-none}"
+    printf 'old_primary_in_recovery: %s\n' "$role"
+    printf 'writable_primaries: %s\n' "$writable"
+
+    if [[ "$first_direct_fail" == "" ]]; then
+        die "$variant: старый primary продолжал принимать записи после потери API server"
+    fi
+    if (( writable > 1 )); then
+        die "$variant: пишущих primary $writable, ожидался один"
+    fi
+}
+
 cmd_delay() {
     local variant="${1:-}" latency="${2:-50ms}" duration seconds name labels
     [[ -n "$variant" ]] || die "delay: нужен вариант"
@@ -601,7 +890,7 @@ main() {
             require_e2e_context
             cmd_cleanup
             ;;
-        pod-kill | pod-failure | primary-partition | zone-partition | delay | stress)
+        pod-kill | pod-failure | primary-partition | zone-partition | node-fence | delay | stress)
             require_e2e_context
             require_chaos_mesh
             shift
