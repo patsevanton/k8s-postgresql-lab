@@ -319,9 +319,12 @@ class Kubectl:
         if isinstance(node, str):
             node = self.node(node)
         provider = (node.raw.get("spec") or {}).get("providerID") or ""
-        if not provider.startswith("yc://"):
-            raise KubectlError(["get", "node", node.name], 1, f"неожиданный providerID: {provider}")
-        return provider.removeprefix("yc://")
+        # Yandex Cloud ставит в providerID префикс yandex://, старые
+        # кластеры — yc://. Оба варианта означают один и тот же instance id.
+        for prefix in ("yandex://", "yc://"):
+            if provider.startswith(prefix):
+                return provider.removeprefix(prefix)
+        raise KubectlError(["get", "node", node.name], 1, f"неожиданный providerID: {provider}")
 
     def node_is_ready(self, node: Resource | str) -> bool:
         if isinstance(node, str):

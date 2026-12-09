@@ -140,10 +140,130 @@ class Stand:
 
     # -- yc --------------------------------------------------------------
 
-    def node_stop(self, instance_id: str) -> None:
-        _run([*self._yc, "compute", "instance", "stop", "--id", instance_id], timeout=600)
+    def cluster_id(self) -> str:
+        """ID кластера из terraform: по нему yc находит мастер и node group.
+
+        `yc ... list` без folder-id смотрит только в каталог профиля, а стенд
+        живёт в отдельном каталоге из terraform.tfvars. Terraform output
+        читается из state и не ходит в облако.
+        """
+
+        cluster_id = _run(
+            [
+                "terraform",
+                f"-chdir={self.terraform_dir}",
+                "output",
+                "-raw",
+                "cluster_id",
+            ]
+        ).stdout.strip()
+        if not cluster_id:
+            raise StandError("terraform output cluster_id пуст")
+        return cluster_id
+
+    def cluster_info(self) -> dict[str, Any]:
+        raw = _run(
+            [
+                *self._yc,
+                "managed-kubernetes",
+                "cluster",
+                "get",
+                "--id",
+                self.cluster_id(),
+                "--format",
+                "json",
+            ]
+        ).stdout
+        return json.loads(raw)
+
+    def master_zone(self) -> str:
+        master = (self.cluster_info().get("master") or {})
+        # CLI отдаёт zonal_master.zone_id, terraform-провайдер — zonal.zone.
+        for key in ("zonal_master", "zonal"):
+            zonal = master.get(key) or {}
+            zone = zonal.get("zone_id") or zonal.get("zone")
+            if zone:
+                return str(zone).strip()
+        return ""
+
+    def node_group(self) -> dict[str, Any]:
+        info = self.cluster_info()
+        folder_id = info.get("folder_id") or ""
+        # `yc ... node-group list` смотрит только в каталог профиля, а стенд
+        # живёт в каталоге из terraform.tfvars, поэтому folder-id задаём явно.
+        command = [*self._yc]
+        if folder_id:
+            command.extend(["--folder-id", folder_id])
+        command.extend(
+            ["managed-kubernetes", "node-group", "list", "--format", "json"]
+        )
+        groups = json.loads(_run(command).stdout)
+        if not groups:
+            raise StandError(f"у кластера {self.cluster_name} нет node group")
+        for group in groups:
+            if group.get("cluster_id") == info.get("id"):
+                return group
+        return groups[0]
+
+    def node_group_id(self) -> str:
+        return self.node_group().get("id") or ""
+
+    def set_auto_repair(self, enabled: bool, *, timeout: float = 180) -> None:
+        """auto_repair пересоздаёт сломанный узел: на время отказа зоны его мало.
+
+        Остановленную ВМ Managed Kubernetes поднимает и сам — это поведение
+        instance group, а не maintenance policy; сценарий дополнительно
+        выключает auto_repair, чтобы после долгого отказа узел не
+        пересоздавался. После update политика появляется в list не сразу,
+        поэтому значение проверяется опросом.
+        """
+
+        import time
+
+        flag = "--auto-repair" if enabled else "--auto-repair=false"
+        _run(
+            [
+                *self._yc,
+                "managed-kubernetes",
+                "node-group",
+                "update",
+                "--id",
+                self.node_group_id(),
+                flag,
+            ],
+            timeout=900,
+        )
+        deadline = time.monotonic() + timeout
+        group_id = self.node_group_id()
+        while True:
+            policy = self.node_group().get("maintenance_policy") or {}
+            if bool(policy.get("auto_repair")) == enabled:
+                return
+            if time.monotonic() >= deadline:
+                raise StandError(
+                    f"auto_repair группы {group_id} не переключился в {enabled} "
+                    f"за {timeout:.0f}с"
+                )
+            time.sleep(5)
+
+    def node_stop(self, instance_id: str, *, wait: bool = True) -> None:
+        command = [*self._yc, "compute", "instance", "stop", "--id", instance_id]
+        if not wait:
+            command.append("--async")
+        _run(command, timeout=600)
 
     def node_start(self, instance_id: str) -> None:
+        """Поднять ВМ, если платформа не сделала это сама.
+
+        Managed Kubernetes сам возвращает остановленный узел через несколько
+        десятков секунд, поэтому `start` для уже запущенной ВМ — не ошибка.
+        """
+
+        status = self.node_status(instance_id)
+        if status in {"RUNNING", "STARTING"}:
+            return
+        if status == "STOPPING":
+            self.wait_node_status(instance_id, "STOPPED", timeout=300)
         _run([*self._yc, "compute", "instance", "start", "--id", instance_id], timeout=600)
 
     def node_status(self, instance_id: str) -> str:

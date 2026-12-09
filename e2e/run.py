@@ -10,6 +10,8 @@
     python3 run.py sync-failover    # удалить sync-реплику и проверить переезд
     python3 run.py sync-commit      # показать обход sync через synchronous_commit
     python3 run.py rpo              # запись + отказ + подсчёт потерь
+    python3 run.py zone-outage --zone ru-central1-a --variants cnpg
+                                    # остановка узлов зоны и возврат в строй
     python3 run.py load             # pgbench: TPS, перцентили, лаг
     python3 run.py backup           # бэкап в Object Storage и восстановление
     python3 run.py all              # всё подряд
@@ -37,6 +39,7 @@ from lab.config import Config  # noqa: E402
 from lab.load import LoadClient  # noqa: E402
 from lab.pg import LAG_SQL, replication_lag  # noqa: E402
 from lab.report import RunReport, utc_now  # noqa: E402
+from lab.stand import Stand, StandError, assert_owned  # noqa: E402
 from lab.workload import ClientWorkload  # noqa: E402
 from variants.cnpg import CloudNativePG  # noqa: E402
 from variants.percona import Percona  # noqa: E402
@@ -493,6 +496,435 @@ def sync_failover(variant, report: RunReport, config: Config) -> None:
         "pass" if all(invariants.values()) else "fail",
         metrics=metrics,
         invariants=invariants,
+    )
+
+
+def spread_rows(kubectl: Kubectl, variant) -> list[dict[str, str]]:
+    """Таблица «под → узел → зона → роль» для preflight и отчёта."""
+
+    rows: list[dict[str, str]] = []
+    for pod in variant.data_pods():
+        try:
+            resource = kubectl.pod(pod)
+            node = kubectl.pod_node(resource)
+            zone = kubectl.node_zone(node)
+        except (KubectlError, TimeoutError):
+            rows.append({"pod": pod, "node": "", "zone": "", "role": "unavailable"})
+            continue
+        rows.append(
+            {"pod": pod, "node": node, "zone": zone, "role": variant.pod_role(pod)}
+        )
+    return rows
+
+
+def pending_pods(kubectl: Kubectl, prefix: str) -> list[str]:
+    """Поды варианта, застрявшие в Pending: обычно ждут зональный PVC."""
+
+    result = []
+    for pod in kubectl.pods():
+        if not pod.name.startswith(prefix):
+            continue
+        if (pod.raw.get("status") or {}).get("phase") == "Pending":
+            result.append(pod.name)
+    return sorted(result)
+
+
+def measure_write_window(
+    variant, *, started: float, timeout: float, on_tick=None
+) -> tuple[float | None, float | None, str]:
+    """Окно, в которое запись не проходила: первая ошибка и возврат записи.
+
+    SELECT 1 проходит и на изолированном primary, поэтому пробой — реальный
+    INSERT: он подтверждает коммит через сервис primary. `on_tick` вызывается
+    на каждой итерации: сценарий удерживает зону выключенной, даже если
+    платформа поднимает ВМ сама.
+    """
+
+    first_failure: float | None = None
+    recovered: float | None = None
+    last_error = ""
+    while time.monotonic() - started < timeout:
+        if on_tick is not None:
+            on_tick()
+        try:
+            service_probe(variant, sql="INSERT INTO e2e.zone_probe DEFAULT VALUES")
+        except (KubectlError, TimeoutError) as exc:
+            last_error = str(exc)[:300]
+            if first_failure is None:
+                first_failure = round(time.monotonic() - started, 2)
+        else:
+            if first_failure is not None:
+                recovered = round(time.monotonic() - started, 2)
+                break
+        time.sleep(0.5)
+    return first_failure, recovered, last_error
+
+
+def zone_outage(variant, report: RunReport, config: Config, zone: str) -> None:
+    """Обёртка: любой сбой сценария попадает в отчёт, а не роняет прогон."""
+
+    try:
+        _zone_outage(variant, report, config, zone)
+    except Exception as exc:  # noqa: BLE001 - отчёт важнее трейса
+        report.add_scenario(
+            variant.name,
+            "zone_outage",
+            "fail",
+            metrics={"zone": zone, "error": f"{type(exc).__name__}: {exc}"[:500]},
+        )
+
+
+def _zone_outage(variant, report: RunReport, config: Config, zone: str) -> None:
+    """Остановка узлов зоны и возврат её в строй (issue #58).
+
+    Это отказ зоны, а не сетевая изоляция: ВМ выключаются, kubelet и
+    поды умирают, зональные PVC остаются привязанными к зоне. Сценарий
+    проверяет то, чего не видит `zone-partition`: пересоздание подов,
+    `Pending` у зональных PVC, сходимость `pg_rewind` на возврате и
+    отсутствие ручного удаления PVC. Мастер обязан быть в другой зоне,
+    иначе отказ уносит API server и проверять нечего.
+    """
+
+    name = variant.name
+    metrics: dict[str, Any] = {"zone": zone}
+    invariants: dict[str, bool] = {}
+    kubectl = variant.kubectl
+
+    try:
+        assert_owned(config.cluster_name)
+    except StandError as exc:
+        report.add_scenario(
+            name, "zone_outage", "invalid", metrics={"error": str(exc)[:300]}
+        )
+        return
+
+    nodes = kubectl.nodes()
+    zones = sorted({kubectl.node_zone(node) for node in nodes})
+    zone_nodes = [node for node in nodes if kubectl.node_zone(node) == zone]
+    metrics["node_zones"] = zones
+    metrics["zone_nodes"] = [node.name for node in zone_nodes]
+    if not zone_nodes:
+        report.add_scenario(
+            name,
+            "zone_outage",
+            "invalid",
+            metrics={**metrics, "error": f"зоны {zone} нет среди узлов"},
+        )
+        return
+    if len(zone_nodes) == len(nodes):
+        report.add_scenario(
+            name,
+            "zone_outage",
+            "invalid",
+            metrics={**metrics, "error": "в зоне все узлы: отказ уносит стенд целиком"},
+        )
+        return
+
+    stand = Stand(cluster_name=config.cluster_name, yc_profile=config.yc_profile)
+    try:
+        master_zone = stand.master_zone()
+        metrics["master_zone"] = master_zone
+    except (StandError, KubectlError) as exc:
+        master_zone = ""
+        metrics["master_zone_error"] = str(exc)[:300]
+    if master_zone and master_zone == zone:
+        report.add_scenario(
+            name,
+            "zone_outage",
+            "invalid",
+            metrics={
+                **metrics,
+                "error": "мастер в этой зоне: отказ уносит API server, сценарий не покрывает",
+            },
+        )
+        return
+
+    spread = spread_rows(kubectl, variant)
+    metrics["spread_before"] = spread
+    separation = variant.sync_zone_report()
+    metrics["sync_before"] = separation
+    sync_zones = list((separation.get("sync_zones") or {}).values())
+    invariants["preflight_spread"] = bool(separation.get("separated")) and bool(sync_zones)
+    # Sync-реплика в отказывающей зоне — не повод пропускать сценарий:
+    # primary переизберёт sync среди живых кандидатов, запись встанет на
+    # время выборов, RPO останется нулевым. Это фиксируется метрикой.
+    metrics["sync_in_failing_zone"] = any(z == zone for z in sync_zones)
+    if not all(invariants.values()):
+        report.add_scenario(
+            name,
+            "zone_outage",
+            "invalid",
+            metrics=metrics,
+            invariants=invariants,
+            note="preflight: primary и sync-реплика должны быть в разных зонах",
+        )
+        return
+
+    instances: list[str] = []
+    for node in zone_nodes:
+        try:
+            instances.append(kubectl.node_instance_id(node))
+        except KubectlError as exc:
+            metrics.setdefault("instance_errors", []).append(str(exc)[:200])
+    invariants["instances_found"] = len(instances) == len(zone_nodes)
+    if not instances:
+        report.add_scenario(
+            name,
+            "zone_outage",
+            "invalid",
+            metrics=metrics,
+            invariants=invariants,
+            note="не удалось получить instance id узлов зоны из providerID",
+        )
+        return
+
+    # auto_repair выключается до старта писателя: если политика не
+    # применилась, сценарий не должен останавливать ВМ, иначе проверялось бы
+    # пересоздание узла, а не отказ зоны.
+    try:
+        stand.set_auto_repair(False)
+    except StandError as exc:
+        report.add_scenario(
+            name,
+            "zone_outage",
+            "invalid",
+            metrics={**metrics, "auto_repair_error": str(exc)[:300]},
+            note="не удалось выключить auto_repair: остановка узлов проверяла бы "
+            "пересоздание, а не отказ зоны",
+        )
+        return
+
+    try:
+        variant.psql("CREATE SCHEMA IF NOT EXISTS e2e", database=variant.database)
+        variant.psql(
+            "CREATE TABLE IF NOT EXISTS e2e.zone_probe ("
+            "ts timestamptz not null default clock_timestamp())",
+            database=variant.database,
+        )
+        variant.psql(
+            "CREATE TABLE IF NOT EXISTS e2e.writer ("
+            "thread int not null, seq bigint not null, payload text, "
+            "ts timestamptz default now(), primary key (thread, seq))",
+            database=variant.database,
+        )
+        variant.psql("TRUNCATE e2e.writer", database=variant.database)
+        for table in ("e2e.writer", "e2e.zone_probe"):
+            variant.psql(
+                f"GRANT ALL ON TABLE {table} TO {variant.user}",
+                database=variant.database,
+            )
+        variant.psql(
+            f"GRANT USAGE, CREATE ON SCHEMA e2e TO {variant.user}",
+            database=variant.database,
+        )
+    except (KubectlError, TimeoutError) as exc:
+        metrics["probe_error"] = str(exc)[:300]
+
+    # Писатель живёт на узле вне отказывающей зоны: иначе отказ зоны убил
+    # бы клиента, и RPO считался бы по пустому логу.
+    outside_node = next(
+        (node.name for node in nodes if kubectl.node_zone(node) != zone), None
+    )
+    writer_seconds = int(config.zone_outage_seconds + config.recovery_timeout + 180)
+    workload = ClientWorkload(
+        kubectl,
+        variant.client_config(
+            threads=config.threads,
+            payload_bytes=config.payload_bytes,
+            write_seconds=writer_seconds,
+            node_name=outside_node,
+        ),
+    )
+    workload.create()
+    time.sleep(config.warmup_seconds)
+    metrics["lag_before"] = lag_snapshot(variant)
+
+    stopped_at = started = time.monotonic()
+
+    # Managed Kubernetes возвращает остановленный узел сам: instance group
+    # поднимает ВМ через несколько десятков секунд. Для отказа зоны узел
+    # должен оставаться выключенным весь window, поэтому сценарий проверяет
+    # статус и останавливает ВМ повторно.
+    hold_interval = 20.0
+    next_hold = time.monotonic()
+    platform_restarts = 0
+
+    def hold_zone() -> None:
+        nonlocal next_hold, platform_restarts
+        if time.monotonic() < next_hold:
+            return
+        next_hold = time.monotonic() + hold_interval
+        for instance in instances:
+            try:
+                status = stand.node_status(instance)
+            except StandError as exc:
+                metrics.setdefault("hold_errors", []).append(str(exc)[:200])
+                continue
+            if status not in {"RUNNING", "STARTING"}:
+                continue
+            platform_restarts += 1
+            print(
+                f"[{name}] zone-outage: платформа подняла {instance} ({status}), "
+                "останавливаю снова",
+                flush=True,
+            )
+            try:
+                stand.node_stop(instance, wait=False)
+            except StandError as exc:
+                # Гонка с платформой: ВМ уже останавливается или стартует
+                # снова. Следующая итерация увидит статус и повторит stop.
+                try:
+                    status = stand.node_status(instance)
+                except StandError:
+                    status = ""
+                if status not in {"STOPPING", "STOPPED", "STARTING"}:
+                    metrics.setdefault("hold_errors", []).append(str(exc)[:200])
+
+    try:
+        for instance in instances:
+            print(f"[{name}] zone-outage: stop instance {instance}", flush=True)
+            stand.node_stop(instance, wait=False)
+        for instance in instances:
+            print(f"[{name}] zone-outage: wait instance {instance} STOPPED", flush=True)
+            stand.wait_node_status(instance, "STOPPED", timeout=config.recovery_timeout * 3)
+        stopped_at = time.monotonic()
+        metrics["t_nodes_stopped_s"] = round(stopped_at - started, 2)
+        print(
+            f"[{name}] zone-outage: nodes stopped за {metrics['t_nodes_stopped_s']}с, "
+            "считаю окно записи",
+            flush=True,
+        )
+
+        first_failure, recovered, write_error = measure_write_window(
+            variant,
+            started=started,
+            timeout=config.failover_timeout + config.zone_outage_seconds,
+            on_tick=hold_zone,
+        )
+        metrics["t_write_failed_s"] = first_failure
+        metrics["t_write_resumed_s"] = recovered
+        if write_error:
+            metrics["write_error"] = write_error
+        # Запись могла ни разу не прерваться: primary был в живой зоне.
+        # Это не ошибка сценария — отказ зоны проверяется по PVC и возврату.
+        invariants["write_resumed"] = recovered is not None or first_failure is None
+
+        try:
+            new_primary = variant.primary_pod()
+        except (KubectlError, TimeoutError):
+            new_primary = None
+        metrics["new_primary"] = new_primary
+        invariants["single_primary"] = not variant.split_brain()
+        metrics["pending_during"] = pending_pods(kubectl, name)
+
+        # Зона остаётся выключенной заданное время: короткая остановка
+        # проверяет только failover, а не застревание подов на PVC.
+        remaining = config.zone_outage_seconds - (time.monotonic() - stopped_at)
+        while remaining > 0:
+            hold_zone()
+            step = min(10.0, remaining)
+            time.sleep(step)
+            remaining -= step
+        metrics["platform_restarts"] = platform_restarts
+        metrics["pending_before_return"] = pending_pods(kubectl, name)
+    finally:
+        # Возврат зоны обязателен даже при ошибке: иначе стенд остаётся
+        # без двух узлов и следующие сценарии бессмысленны.
+        for instance in instances:
+            try:
+                print(f"[{name}] zone-outage: start instance {instance}", flush=True)
+                stand.node_start(instance)
+            except StandError as exc:
+                # Платформа могла поднять ВМ между проверкой статуса и start.
+                try:
+                    status = stand.node_status(instance)
+                except StandError:
+                    status = ""
+                if status not in {"RUNNING", "STARTING"}:
+                    metrics.setdefault("start_errors", []).append(str(exc)[:200])
+        try:
+            stand.set_auto_repair(True)
+            print(f"[{name}] zone-outage: auto_repair возвращён", flush=True)
+        except StandError as exc:
+            metrics.setdefault("auto_repair_restore_error", []).append(
+                str(exc)[:200]
+            )
+
+    returned = time.monotonic()
+    nodes_returned = True
+    for node in zone_nodes:
+        try:
+            kubectl.wait_node_ready(node.name, timeout=config.recovery_timeout * 2)
+        except TimeoutError:
+            nodes_returned = False
+    invariants["nodes_returned"] = nodes_returned
+    metrics["t_nodes_ready_s"] = round(time.monotonic() - returned, 2)
+
+    healthy = True
+    try:
+        # После возврата зоны CNPG прогоняет pg_rewind и догоняет WAL:
+        # 300с не хватает, когда писатель успел накопить сотни тысяч строк.
+        variant.wait_healthy(timeout=config.recovery_timeout * 3)
+    except TimeoutError:
+        healthy = False
+    invariants["cluster_healthy"] = healthy
+    metrics["t_healthy_s"] = round(time.monotonic() - returned, 2)
+    metrics["pending_after"] = pending_pods(kubectl, name)
+    invariants["pods_not_pending"] = not metrics["pending_after"]
+    metrics["spread_after"] = spread_rows(kubectl, variant)
+    try:
+        health = variant.health().to_dict()
+    except (KubectlError, TimeoutError):
+        health = {}
+    metrics["health_after"] = health
+    invariants["replicas_rejoined"] = (
+        (health or {}).get("streaming_replicas", 0) >= variant.expected_replicas
+    )
+
+    workload.stop()
+    try:
+        workload.wait_finished(timeout=config.recovery_timeout)
+    except TimeoutError:
+        pass
+    summary = workload.summary()
+    workload.delete()
+
+    present: dict[int, int] = {}
+    try:
+        raw = variant.psql(
+            "SELECT thread || ':' || max(seq) FROM e2e.writer GROUP BY thread",
+            database=variant.database,
+        )
+        for line in raw.splitlines():
+            if ":" in line:
+                thread, seq = line.strip().split(":", 1)
+                present[int(thread)] = int(seq)
+    except (KubectlError, TimeoutError):
+        pass
+
+    from lab.rpo import compute_loss
+
+    loss = compute_loss(summary.confirmed, present, summary.errors)
+    metrics["rpo"] = loss.to_dict()
+    invariants["rpo_zero"] = (
+        loss.confirmed_total > 0 and loss.lost_total == 0
+    )
+    metrics["duration_s"] = round(time.monotonic() - started, 1)
+
+    note = ""
+    if platform_restarts:
+        note = (
+            "Managed Kubernetes сам поднимал остановленные ВМ; сценарий "
+            f"останавливал их повторно ({platform_restarts} раз), чтобы "
+            "удержать зону выключенной весь window"
+        )
+    report.add_scenario(
+        name,
+        "zone_outage",
+        "pass" if all(invariants.values()) else "fail",
+        metrics=metrics,
+        invariants=invariants,
+        note=note,
     )
 
 
@@ -1260,12 +1692,18 @@ def main() -> int:
             "sync-failover",
             "sync-commit",
             "rpo",
+            "zone-outage",
             "load",
             "backup",
             "all",
         ],
     )
     parser.add_argument("--variants", default="")
+    parser.add_argument(
+        "--zone",
+        default="",
+        help="зона для zone-outage, например ru-central1-a",
+    )
     parser.add_argument("--no-install", action="store_true")
     parser.add_argument(
         "--load-clients",
@@ -1386,6 +1824,12 @@ def main() -> int:
         for variant in variants.values():
             if variant.auto_failover:
                 rpo(variant, report, config)
+
+    if args.command == "zone-outage":
+        if not args.zone:
+            parser.error("zone-outage: укажите --zone, например ru-central1-a")
+        for variant in variants.values():
+            zone_outage(variant, report, config, args.zone)
 
     if args.command == "load":
         if len(variants) > 1:
