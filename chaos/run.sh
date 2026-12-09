@@ -601,6 +601,7 @@ cmd_node_fence() {
     local probe rc err first_service_fail="" first_direct_fail=""
     local direct_error="" fenced_s="" recovered_s="" role="unknown"
     local writable=0 data_pod value
+    local max_writable=0 two_primary_at="" tick=0
     local fence_delay="${CHAOS_FENCE_DELAY:-10}"
 
     [[ -n "$variant" && -n "$target" ]] ||
@@ -734,6 +735,24 @@ EOF
                 direct_error="$(head -c 200 <<< "$err" | tr '\n' ' ')"
             fi
         fi
+        # Раз в пять секунд считаем пишущие поды: конечное состояние
+        # показывает, что кластер сошёлся, а окно двух primary видно только
+        # по ходу эксперимента — это главный результат для issue #63.
+        tick=$(( tick + 1 ))
+        if (( tick % 5 == 0 )); then
+            local now_writable=0
+            for data_pod in $(data_pods "$variant"); do
+                value="$(kubectl -n "$NAMESPACE" exec "$data_pod" -c "$container" -- \
+                    psql -X -q -A -t -U postgres -d postgres \
+                    -c "select pg_is_in_recovery()" 2>/dev/null || true)"
+                [[ "$(tr -d '[:space:]' <<< "$value")" == "f" ]] &&
+                    now_writable=$(( now_writable + 1 ))
+            done
+            (( now_writable > max_writable )) && max_writable=$now_writable
+            if (( now_writable > 1 )) && [[ -z "$two_primary_at" ]]; then
+                two_primary_at=$(( SECONDS - started ))
+            fi
+        fi
         sleep 1
     done
     fenced_s=$(( SECONDS - started ))
@@ -798,6 +817,8 @@ EOF
     printf 'service_write_recovered_s: %s\n' "${recovered_s:-none}"
     printf 'old_primary_in_recovery: %s\n' "$role"
     printf 'writable_primaries: %s\n' "$writable"
+    printf 'max_writable_primaries: %s\n' "$max_writable"
+    printf 'two_primary_from_s: %s\n' "${two_primary_at:-none}"
 
     if [[ "$first_direct_fail" == "" ]]; then
         die "$variant: старый primary продолжал принимать записи после потери API server"
