@@ -202,8 +202,17 @@ primary_pod() {
     if [[ "$pod" == *$'\n'* ]]; then
         die "$variant: найдено несколько primary: $(echo "$pod" | tr '\n' ' ')"
     fi
-    data_pods "$variant" | grep -qx "$pod" ||
-        die "$variant: primary '$pod' не найден среди подов данных"
+    # Список подов может прийти неполным при медленном API server, а на
+    # прогоне 11:44 cnpg-1 существовал и был primary, но в выборку не попал.
+    # Повторяем запрос, а в ошибке печатаем, что именно вернул API server.
+    local pods
+    pods="$(data_pods "$variant")"
+    if ! grep -qx "$pod" <<< "$pods"; then
+        sleep 3
+        pods="$(data_pods "$variant")"
+    fi
+    grep -qx "$pod" <<< "$pods" ||
+        die "$variant: primary '$pod' не найден среди подов данных: $(tr '\n' ' ' <<< "$pods")"
     printf '%s' "$pod"
 }
 
