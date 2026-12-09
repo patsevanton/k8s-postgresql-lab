@@ -84,6 +84,9 @@ class Config:
     failover_timeout: float = 180.0
     recovery_timeout: float = 300.0
     drain_timeout: float = 120.0
+    # Сколько зона остаётся выключенной в zone-outage: короткая остановка
+    # проверяет только failover, а не застревание подов на зональных PVC.
+    zone_outage_seconds: float = 180.0
     ready_timeout: float = 600.0
     # Бэкап и восстановление: базовый бэкап 20-гигабайтного PVC и PITR в
     # новый кластер укладываются в полчаса, но на холодном образе плагина
@@ -146,6 +149,9 @@ class Config:
             failover_timeout=_env_float("E2E_FAILOVER_TIMEOUT", cls.failover_timeout),
             recovery_timeout=_env_float("E2E_RECOVERY_TIMEOUT", cls.recovery_timeout),
             drain_timeout=_env_float("E2E_DRAIN_TIMEOUT", cls.drain_timeout),
+            zone_outage_seconds=_env_float(
+                "E2E_ZONE_OUTAGE_SECONDS", cls.zone_outage_seconds
+            ),
             ready_timeout=_env_float("E2E_READY_TIMEOUT", cls.ready_timeout),
             backup_timeout=_env_float("E2E_BACKUP_TIMEOUT", cls.backup_timeout),
             restore_timeout=_env_float("E2E_RESTORE_TIMEOUT", cls.restore_timeout),
