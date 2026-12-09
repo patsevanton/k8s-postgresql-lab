@@ -39,6 +39,7 @@ kubectl -n chaos-mesh get pods -l app.kubernetes.io/component=chaos-daemon -o wi
 ./chaos/run.sh pod-failure zalando 60s
 ./chaos/run.sh zone-partition ru-central1-a 120s
 ./chaos/run.sh primary-partition percona 120s
+./chaos/run.sh node-fence cnpg primary 120s
 ./chaos/run.sh delay percona 50ms 120s
 ./chaos/run.sh stress cnpg 120s
 ./chaos/run.sh status
@@ -74,6 +75,7 @@ kubectl -n chaos-mesh get pods -l app.kubernetes.io/component=chaos-daemon -o wi
 | `pod-failure <вариант> [длит.]` | под primary остаётся, но контейнеры заменены на pause | readiness, Lease/Patroni DCS, поведение пулера, возврат после duration |
 | `primary-partition <вариант> [длит.]` | изолирует primary от реплик данных и реплики от S3, API server доступен | деградация sync-режима, лаг, `pg_stat_wal_receiver`, остаётся ли один primary |
 | `zone-partition <зона> [длит.]` | изолирует сеть подов стенда в зоне от подов в остальных зонах и от S3 | потерю связи primary с репликами, кворум, окно записи, `receive_lsn`/`replay_lsn`, возврат после duration; это **не** отказ зоны |
+| `node-fence <вариант> <узел> [длит.]` | привилегированный под с `hostNetwork` режет на узле исходящий TCP 443/6443 к API server; поды и сеть подов живы | отказ записи на старом primary по его IP, окно записи через сервис, сколько подов пишут одновременно по ходу окна (`max_writable_primaries`, `two_primary_from_s`) и после снятия правил, возврат после duration |
 | `delay <вариант> [задержка] [длит.]` | добавляет latency на всех подах данных варианта | p50/p99 коммита, очередь pgBouncer, таймауты клиентов |
 | `stress <вариант> [длит.]` | грузит CPU на primary | троттлинг, продление Lease, ложный failover |
 
@@ -125,9 +127,16 @@ kubelet, и доступ к диску. Результаты этих двух �
 - **Потерю диска.** Ни `PodChaos`, ни `NetworkChaos` не удаляют данные;
   сценарий с потерей диска требует отдельного стенда и бэкапов.
 - **Fencing при split-brain.** `primary-partition` рвёт связь primary с
-  репликами и S3, но не с API server. Чтобы проверить, что потерявший Lease
-  primary действительно останавливает PostgreSQL, нужно дополнительно
-  изолировать под от API server или остановить kubelet (issue #59).
+  репликами и S3, но не с API server. Fencing проверяет `node-fence`: он
+  режет узлу исходящий трафик к API server, поэтому потерявший Lease primary
+  действительно перестаёт принимать записи; это проверяется прямым
+  подключением к старому primary по его IP. `node-fence` работает только с
+  доступом к API server с рабочей станции и не входит в регулярный
+  `e2e`-прогон. Пока действует изоляция, команда раз в пять секунд считает
+  поды с `pg_is_in_recovery() = f` и печатает худший момент
+  (`max_writable_primaries`, `two_primary_from_s`). Это замер окна двух
+  primary из issue #63: старый primary жив и пишет, пока оператор его не
+  остановит, а новый уже повышен.
 - **Отказ control plane.** Мастер Kubernetes зональный в `ru-central1-d`.
   Если узел зоны `d` выключится, вместе с ним уйдёт API server: это уже
   проверка отказа control plane, а не кворума данных, и автоматического
