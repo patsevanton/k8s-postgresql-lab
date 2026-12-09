@@ -83,7 +83,7 @@ resource "helm_release" "prometheus_operator_crds" {
 resource "helm_release" "victoriametrics" {
   name             = "vmks"
   chart            = "oci://ghcr.io/victoriametrics/helm-charts/victoria-metrics-k8s-stack"
-  version          = "0.99.1"
+  version          = "0.100.1"
   namespace        = "vmks"
   create_namespace = true
   timeout          = 900
