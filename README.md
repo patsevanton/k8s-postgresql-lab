@@ -23,6 +23,17 @@
 
 Режим `session` выбран для одинаковых условий замера: у [Zalando](https://github.com/zalando/postgres-operator) в дефолте `transaction`, у [CloudNativePG](https://github.com/cloudnative-pg/cloudnative-pg) режим задаётся в CR, PGO собирает `pgbouncer.ini` с `pool_mode = session` и отдельного поля в CR не имеет, а [StackGres](https://github.com/ongres/stackgres) получает `pool_mode` через `SGPoolingConfig`, хотя у PgBouncer значение по умолчанию и так `session`. `transaction` даёт настоящее мультиплексирование, но ломает состояние сессии и подготовленные выражения — это отдельный сценарий, а не базовый. Размер пула: 90 серверных соединений на реплику у CloudNativePG, Zalando и Percona (3 × 90 = 270 на вариант), у StackGres — 270 на PgBouncer primary-пода. Запись у StackGres идёт только через PgBouncer того пода, который сейчас primary, поэтому его пул должен покрывать всех клиентов один. Нагрузочный профиль открывает 240 клиентов по 48 на каждом из пяти узлов без primary, и в режиме `session` каждый держит серверное соединение: прежние пулы на 60 соединений на реплику и 180 у StackGres давали `query_wait_timeout` и обрывы, а у Percona путь через пулер не поднимался из-за startup-параметра `options` со `statement_timeout`. `max_connections = 400` оставляет запас на прямые клиентские подключения и этот профиль.
 
+Где задаётся режим и что нужно поменять для `transaction`:
+
+| Вариант | Где задаётся `pool_mode` | Дефолт оператора | Для `transaction` |
+|---|---|---|---|
+| `cnpg` | `Pooler.spec.pgbouncer.poolMode` — `operators/cnpg/pooler.yaml` | `session` | `poolMode: transaction` |
+| `zalando` | `postgresql.connectionPooler.mode` в CR — `operators/zalando/postgres-cluster.yaml` | `transaction` | убрать явный `mode: session` |
+| `percona` | отдельного поля нет, `pgbouncer.ini` собирает PGO — `proxy.pgBouncer` | `session` | `proxy.pgBouncer.config.global.pool_mode`; проверить, что оператор не перетирает значение |
+| `stackgres` | `SGPoolingConfig.pgBouncer.pgbouncer.ini.pgbouncer.pool_mode` — `operators/stackgres/pooling-config.yaml` | `session` | `pool_mode: transaction` |
+
+Отдельный прогон в этом режиме — [#81](https://github.com/patsevanton/k8s-postgresql-lab/issues/81).
+
 Для сравнения выбран PostgreSQL 18.7 — последний минор ветки 18 (релиз 2026-11-12). Upstream 19.0 вышел 2026-11-19; в стенде он не запущен, чтобы сравнивать одинаковый минор: [CloudNativePG](https://github.com/cloudnative-pg/cloudnative-pg) 1.30 поставляет 18.7, [Spilo](https://github.com/zalando/spilo) собран с 18.3, [Percona](https://github.com/percona/percona-postgresql-operator) 3.1.1 уже умеет 19.0.1 (образ 19.0.1-2), но здесь запущен 18.7 (образ 18.7.1-3), а [StackGres](https://github.com/ongres/stackgres) 1.19.6+ поставляет 18.7. Поэтому в таблице две колонки: что реально запустится и насколько упаковка отстаёт от upstream.
 
 ### Состав подов
