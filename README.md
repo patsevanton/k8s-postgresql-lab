@@ -21,7 +21,18 @@
 
 **Пулер.** У трёх вариантов — три отдельные реплики [pgBouncer](https://github.com/pgbouncer/pgbouncer), столько же, сколько подов с данными; у [StackGres](https://github.com/ongres/stackgres) PgBouncer — sidecar в каждом из трёх подов с базой, отдельных подов пулера нет. Режим везде `session`. Жёсткий зональный spread задан у всех четырёх вариантов: у [CloudNativePG](https://github.com/cloudnative-pg/cloudnative-pg), [Percona](https://github.com/percona/percona-postgresql-operator) и [StackGres](https://github.com/ongres/stackgres) — в CR, у [Zalando](https://github.com/zalando/postgres-operator) — через `topologySpreadConstraints` в CR.
 
-Режим `session` выбран для одинаковых условий замера: у [Zalando](https://github.com/zalando/postgres-operator) в дефолте `transaction`, у [CloudNativePG](https://github.com/cloudnative-pg/cloudnative-pg) режим задаётся в CR, PGO собирает `pgbouncer.ini` с `pool_mode = session` и отдельного поля в CR не имеет, а [StackGres](https://github.com/ongres/stackgres) получает `pool_mode` через `SGPoolingConfig`, хотя у PgBouncer значение по умолчанию и так `session`. `transaction` даёт настоящее мультиплексирование, но ломает состояние сессии и подготовленные выражения — это отдельный сценарий, а не базовый. Размер пула: 90 серверных соединений на реплику у CloudNativePG, Zalando и Percona (3 × 90 = 270 на вариант), у StackGres — 270 на PgBouncer primary-пода. Запись у StackGres идёт только через PgBouncer того пода, который сейчас primary, поэтому его пул должен покрывать всех клиентов один. Нагрузочный профиль открывает 240 клиентов по 48 на каждом из пяти узлов без primary, и в режиме `session` каждый держит серверное соединение: прежние пулы на 60 соединений на реплику и 180 у StackGres давали `query_wait_timeout` и обрывы, а у Percona путь через пулер не поднимался из-за startup-параметра `options` со `statement_timeout`. `max_connections = 400` оставляет запас на прямые клиентские подключения и этот профиль.
+Режим `session` выбран для одинаковых условий замера: у [Zalando](https://github.com/zalando/postgres-operator) в дефолте `transaction`, у [CloudNativePG](https://github.com/cloudnative-pg/cloudnative-pg) режим задаётся в CR, PGO собирает `pgbouncer.ini` с `pool_mode = session` и отдельного поля в CR не имеет, а [StackGres](https://github.com/ongres/stackgres) получает `pool_mode` через `SGPoolingConfig`, хотя у PgBouncer значение по умолчанию и так `session`. `transaction` даёт настоящее мультиплексирование, но ломает состояние сессии и подготовленные выражения — это отдельный сценарий, а не базовый.
+
+Размер пула под 240 клиентов нагрузочного профиля (пять генераторов по 48) в режиме `session`, где каждый клиент держит серверное соединение:
+
+| Вариант | Пул на реплику пулера | Всего серверных соединений | Откуда значение | Манифест |
+|---|---|---|---|---|
+| `cnpg` | 90 | 270 (3 × 90) | `default_pool_size` | `operators/cnpg/pooler.yaml` |
+| `zalando` | 90 | 270 (3 × 90) | `maxDBConnections: 540`; оператор делит на три реплики и берёт половину | `operators/zalando/postgres-cluster.yaml` |
+| `percona` | 90 | 270 (3 × 90) | `default_pool_size` | `operators/percona/postgres-cluster.yaml` |
+| `stackgres` | 270 | 270 | `default_pool_size` на единственный PgBouncer primary-пода; `max_client_conn: 400` | `operators/stackgres/pooling-config.yaml` |
+
+Запись у StackGres идёт только через PgBouncer того пода, который сейчас primary, поэтому его пул должен покрывать всех клиентов один. Прежние пулы на 60 соединений на реплику и 180 у StackGres давали `query_wait_timeout` и обрывы; у Percona путь через пулер поднимается, потому что в `proxy.pgBouncer.config.global` добавлен `ignore_startup_parameters: extra_float_digits,options` — без него клиент получал `unsupported startup parameter in options: statement_timeout`. `max_connections = 400` оставляет запас на прямые клиентские подключения и этот профиль.
 
 Где задаётся режим и что нужно поменять для `transaction`:
 
@@ -62,21 +73,21 @@
 
 **PDB — поды PostgreSQL.** Бюджет ограничивает только добровольное вытеснение при `drain`; к отказу зоны он не относится.
 
-| Вариант | Кто создаёт | Поле | Значение | Селектор | Файл |
-|---|---|---|---|---|---|
-| `cnpg` | оператор, два PDB | `minAvailable` | реплики — `instances - 2` (1 при трёх подах), primary — 1 | `cnpg.io/cluster: cnpg`; у primary дополнительно `cnpg.io/instanceRole: primary` | оператор, отдельного манифеста нет |
-| `zalando` | оператор, два PDB | `minAvailable` / `maxUnavailable` | primary — 1, критические операции — 0 | `spilo-role: master`; `critical-operation: "true"` | оператор, отдельного манифеста нет |
-| `percona` | PGO | `minAvailable` | 1 | `postgres-operator.crunchydata.com/cluster: percona`, `postgres-operator.crunchydata.com/data: postgres` | оператор, отдельного манифеста нет |
-| `stackgres` | отдельный манифест | `maxUnavailable` | 1 | `app: StackGresCluster`, `stackgres.io/cluster-name: stackgres`, `stackgres.io/cluster: "true"` | `operators/stackgres/poddisruptionbudget.yaml` |
+| Вариант | Кто создаёт | Поле | Значение | Селектор |
+|---|---|---|---|---|
+| `cnpg` | оператор, два PDB | `minAvailable` | реплики — `instances - 2` (1 при трёх подах), primary — 1 | `cnpg.io/cluster: cnpg`; у primary дополнительно `cnpg.io/instanceRole: primary` |
+| `zalando` | оператор, два PDB | `minAvailable` / `maxUnavailable` | primary — 1, критические операции — 0 | `spilo-role: master`; `critical-operation: "true"` |
+| `percona` | PGO | `minAvailable` | 1 | `postgres-operator.crunchydata.com/cluster: percona`, `postgres-operator.crunchydata.com/data: postgres` |
+| `stackgres` | отдельный манифест | `maxUnavailable` | 1 | `app: StackGresCluster`, `stackgres.io/cluster-name: stackgres`, `stackgres.io/cluster: "true"` |
 
 **PDB — пулер.** Бюджет ограничивает только добровольное вытеснение при `drain`; к отказу зоны он не относится.
 
-| Вариант | Кто создаёт | Поле | Значение | Селектор | Файл |
-|---|---|---|---|---|---|
-| `cnpg` | отдельный манифест | `maxUnavailable` | 1 | `cnpg.io/poolerName: cnpg-pooler` | `operators/cnpg/poddisruptionbudget-pooler.yaml` |
-| `zalando` | отдельный манифест | `maxUnavailable` | 1 | `application: db-connection-pooler`, `connection-pooler: zalando-pooler` | `operators/zalando/poddisruptionbudget-pooler.yaml` |
-| `percona` | PGO из `proxy.pgBouncer.minAvailable` | `minAvailable` | 2 | `postgres-operator.crunchydata.com/cluster: percona`, `postgres-operator.crunchydata.com/role: pgbouncer` | оператор, отдельного манифеста нет |
-| `stackgres` | отдельных подов нет: PgBouncer — sidecar и вытесняется вместе с подом, поэтому наследует PDB подов с базой | `maxUnavailable` | 1 | `app: StackGresCluster`, `stackgres.io/cluster-name: stackgres`, `stackgres.io/cluster: "true"` | `operators/stackgres/poddisruptionbudget.yaml` |
+| Вариант | Кто создаёт | Поле | Значение | Селектор |
+|---|---|---|---|---|
+| `cnpg` | отдельный манифест | `maxUnavailable` | 1 | `cnpg.io/poolerName: cnpg-pooler` |
+| `zalando` | отдельный манифест | `maxUnavailable` | 1 | `application: db-connection-pooler`, `connection-pooler: zalando-pooler` |
+| `percona` | PGO из `proxy.pgBouncer.minAvailable` | `minAvailable` | 2 | `postgres-operator.crunchydata.com/cluster: percona`, `postgres-operator.crunchydata.com/role: pgbouncer` |
+| `stackgres` | отдельных подов нет: PgBouncer — sidecar и вытесняется вместе с подом, поэтому наследует PDB подов с базой | `maxUnavailable` | 1 | `app: StackGresCluster`, `stackgres.io/cluster-name: stackgres`, `stackgres.io/cluster: "true"` |
 
 Жёсткий spread держит по одному поду данных в каждой зоне, но под с зональным PVC после отказа зоны остаётся `Pending`, пока зона не вернётся; пулеры без PVC пересоздаются в живых зонах. Подробнее — в разделе «Отказ пода, узла и зоны».
 
