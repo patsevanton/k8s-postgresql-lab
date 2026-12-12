@@ -96,6 +96,29 @@ SELECT CAST(json_build_object(
 FROM pg_stat_replication
 """.strip()
 
+# Серверные соединения на primary: главный счётчик для сравнения режимов
+# пулера (issue #81). В session-режиме каждый клиент занимает соединение до
+# конца сессии, в transaction — только на время транзакции.
+CONNECTIONS_SQL = """
+SELECT CAST(json_build_object(
+    'total', COUNT(*),
+    'active', COUNT(*) FILTER (WHERE state = 'active'),
+    'idle', COUNT(*) FILTER (WHERE state = 'idle'),
+    'idle_in_transaction', COUNT(*) FILTER (WHERE state LIKE 'idle in transaction%')
+) AS text)
+FROM pg_stat_activity
+WHERE backend_type = 'client backend'
+""".strip()
+
+
+def connection_stats(payload: Mapping[str, Any]) -> dict[str, int]:
+    return {
+        "total": int(payload.get("total") or 0),
+        "active": int(payload.get("active") or 0),
+        "idle": int(payload.get("idle") or 0),
+        "idle_in_transaction": int(payload.get("idle_in_transaction") or 0),
+    }
+
 
 def replication_lag(payload: Mapping[str, Any]) -> dict[str, Any]:
     """Снимок лага репликации под нагрузкой.

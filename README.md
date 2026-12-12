@@ -38,12 +38,45 @@
 
 ### Состав подов
 
-| Вариант | PDB | Разложение по зонам |
-|---|---|---|
-| `cnpg` | два PDB с `minAvailable: 1`: для реплик и отдельно для primary; PDB пулера (`maxUnavailable: 1`) — отдельным манифестом | `topologySpreadConstraints` по зоне и хосту, `DoNotSchedule`; у пулера — по зоне |
-| `zalando` | PDB с `minAvailable: 1` выбирает только под с `spilo-role: master`, поэтому eviction лидера запрещён; плюс PDB `maxUnavailable: 0` для критических операций; PDB пулера (`maxUnavailable: 1`) — отдельным манифестом | `topologySpreadConstraints` по зоне и хосту, `DoNotSchedule`; пулер раскладывает планировщик |
-| `percona` | два PDB: для PostgreSQL с `minAvailable: 1` (3 пода, допускается 2 eviction) и для pgBouncer с `minAvailable: 2` (один eviction) | spread у PostgreSQL-подов; pgBouncer — жёсткая anti-affinity по зоне |
-| `stackgres` | PDB с `maxUnavailable: 1` на три пода создаётся отдельным манифестом `operators/stackgres/poddisruptionbudget.yaml` | `topologySpreadConstraints` по зоне, `DoNotSchedule`, плюс anti-affinity по хосту из production-профиля |
+Поды с данными и поды пулера — разные уровни: у CloudNativePG, Zalando и Percona пулер это отдельные поды, у StackGres — sidecar в поде с базой. Поэтому spread и PDB ниже разведены по двум таблицам: одна описывает поды PostgreSQL, вторая — пулер.
+
+**Разложение по зонам — поды PostgreSQL.**
+
+| Вариант | Механизм | `topologyKey` | `whenUnsatisfiable` | `maxSkew` | Селектор | Манифест |
+|---|---|---|---|---|---|---|
+| `cnpg` | `topologySpreadConstraints`, две записи | `topology.kubernetes.io/zone`, `kubernetes.io/hostname` | `DoNotSchedule` | 1 | `cnpg.io/cluster: cnpg` | `operators/cnpg/postgres-cluster.yaml` |
+| `zalando` | `topologySpreadConstraints`, две записи | `topology.kubernetes.io/zone`, `kubernetes.io/hostname` | `DoNotSchedule` | 1 | `application: spilo`, `cluster-name: zalando` | `operators/zalando/postgres-cluster.yaml` |
+| `percona` | `topologySpreadConstraints`, две записи | `topology.kubernetes.io/zone`, `kubernetes.io/hostname` | `DoNotSchedule` | 1 | `postgres-operator.crunchydata.com/cluster: percona`, `postgres-operator.crunchydata.com/data: postgres` | `operators/percona/postgres-cluster.yaml` |
+| `stackgres` | `topologySpreadConstraints` по зоне; anti-affinity по хосту даёт профиль `production` (значение по умолчанию, в CR не задано) | `topology.kubernetes.io/zone` | `DoNotSchedule` | 1 | `app: StackGresCluster`, `stackgres.io/cluster-name: stackgres` | `operators/stackgres/postgres-cluster.yaml`, `operators/stackgres/instance-profile.yaml` |
+
+**Разложение по зонам — пулер.**
+
+| Вариант | Механизм | `topologyKey` | `whenUnsatisfiable` | `maxSkew` | Селектор | Манифест |
+|---|---|---|---|---|---|---|
+| `cnpg` | `topologySpreadConstraints` | `topology.kubernetes.io/zone` | `DoNotSchedule` | 1 | `cnpg.io/poolerName: cnpg-pooler` | `operators/cnpg/pooler.yaml` |
+| `zalando` | ограничения по зоне нет: оператор не прокидывает `spec.topologySpreadConstraints` в Deployment пулера ([#3273](https://github.com/zalando/postgres-operator/issues/3273)), все три реплики могут оказаться в одной зоне | — | — | — | — | CR `operators/zalando/postgres-cluster.yaml`; upstream #3273 |
+| `percona` | жёсткая `podAntiAffinity` только по зоне, без хоста; PGO дополнительно добавляет мягкий spread по зоне и хосту (`ScheduleAnyway`) | зона | — (anti-affinity) | — | `postgres-operator.crunchydata.com/cluster: percona`, `postgres-operator.crunchydata.com/role: pgbouncer` | `operators/percona/postgres-cluster.yaml` |
+| `stackgres` | отдельных подов нет: PgBouncer — sidecar в поде с базой и наследует его планирование | — | — | — | — | `operators/stackgres/postgres-cluster.yaml` |
+
+**PDB — поды PostgreSQL.** Бюджет ограничивает только добровольное вытеснение при `drain`; к отказу зоны он не относится.
+
+| Вариант | Кто создаёт | Поле | Значение | Селектор | Файл |
+|---|---|---|---|---|---|
+| `cnpg` | оператор, два PDB | `minAvailable` | реплики — `instances - 2` (1 при трёх подах), primary — 1 | `cnpg.io/cluster: cnpg`; у primary дополнительно `cnpg.io/instanceRole: primary` | оператор, отдельного манифеста нет |
+| `zalando` | оператор, два PDB | `minAvailable` / `maxUnavailable` | primary — 1, критические операции — 0 | `spilo-role: master`; `critical-operation: "true"` | оператор, отдельного манифеста нет |
+| `percona` | PGO | `minAvailable` | 1 | `postgres-operator.crunchydata.com/cluster: percona`, `postgres-operator.crunchydata.com/data: postgres` | оператор, отдельного манифеста нет |
+| `stackgres` | отдельный манифест | `maxUnavailable` | 1 | `app: StackGresCluster`, `stackgres.io/cluster-name: stackgres`, `stackgres.io/cluster: "true"` | `operators/stackgres/poddisruptionbudget.yaml` |
+
+**PDB — пулер.** Бюджет ограничивает только добровольное вытеснение при `drain`; к отказу зоны он не относится.
+
+| Вариант | Кто создаёт | Поле | Значение | Селектор | Файл |
+|---|---|---|---|---|---|
+| `cnpg` | отдельный манифест | `maxUnavailable` | 1 | `cnpg.io/poolerName: cnpg-pooler` | `operators/cnpg/poddisruptionbudget-pooler.yaml` |
+| `zalando` | отдельный манифест | `maxUnavailable` | 1 | `application: db-connection-pooler`, `connection-pooler: zalando-pooler` | `operators/zalando/poddisruptionbudget-pooler.yaml` |
+| `percona` | PGO из `proxy.pgBouncer.minAvailable` | `minAvailable` | 2 | `postgres-operator.crunchydata.com/cluster: percona`, `postgres-operator.crunchydata.com/role: pgbouncer` | оператор, отдельного манифеста нет |
+| `stackgres` | не нужен: PgBouncer — sidecar и вытесняется вместе с подом | — | — | — | — |
+
+Жёсткий spread держит по одному поду данных в каждой зоне, но под с зональным PVC после отказа зоны остаётся `Pending`, пока зона не вернётся; пулеры без PVC пересоздаются в живых зонах. Подробнее — в разделе «Отказ пода, узла и зоны».
 
 Класс хранения задан явно — `yc-network-ssd`: default StorageClass в кластере `yc-network-hdd`, и без явного класса диски всех вариантов оказались бы на HDD. У операторов PVC — на каждый под с данными; пулеру диск не нужен.
 
@@ -131,6 +164,8 @@ kubectl apply -f operators/cnpg/poddisruptionbudget-pooler.yaml
 ```
 
 Пулер — отдельный CR `Pooler` (`operators/cnpg/pooler.yaml`): три реплики по зонам и сервис `cnpg-pooler:5432`, который смотрит на primary. Роль `cnpg_pooler_pgbouncer`, функцию `user_search` и сертификат для `auth_query` оператор создаёт сам и убирает, когда пулеров у кластера не остаётся. PDB для пулера оператор не создаёт, поэтому бюджет добавлен отдельным манифестом `operators/cnpg/poddisruptionbudget-pooler.yaml` (`maxUnavailable: 1`). Подключение — пользователем `lab` с паролем из секрета `cnpg-lab` и `sslmode=require`; пулер принимает TLS, сертификат выдаёт оператор.
+
+**Таймеры против окна двух primary.** В CR явно заданы `smartShutdownTimeout: 0` и `failoverDelay: 30` (issue #63). С дефолтами `smartShutdownTimeout: 180` и `failoverDelay: 0` изолированный от API server primary остаётся живым до трёх минут и продолжает подтверждать записи, пока оператор уже повысил реплику: в [эксперименте Coroot](https://coroot.com/blog/reproducing-split-brain-on-cloudnativepg/) окно дошло до 177 секунд. `smartShutdownTimeout: 0` выключает graceful shutdown и ускоряет fencing; плата — плановый switchover не ждёт завершения транзакций, а обрывает сессии. `failoverDelay: 30` не даёт оператору повышать реплику, пока старый primary ещё может быть жив, и оставляет запас на смену лидера. Альтернатива — `failoverDelay` больше `smartShutdownTimeout` (например, 210): failover дольше, но graceful drain сохраняется. Окно измеряется по ledger'у писателя: каждая подтверждённая строка несёт `inet_server_addr()`, `pg_postmaster_start_time()` и timeline, поэтому `overlap_seconds` и `acked_on_old_after_promotion` видны даже когда проверка ролей в один момент уже показывает одного primary. Сценарий изоляции — `./chaos/run.sh node-fence`. На стенде 12 декабря 2026 живой CR отдавал `failoverDelay: 30` и `smartShutdownTimeout: 0`; результат `node-fence` — в разделе «Отказ пода, узла и зоны».
 
 ### Оператор Zalando
 
@@ -377,13 +412,67 @@ kubectl get pods -n postgresql-lab -w
 
 **Толерации NoExecute.** Во всех четырёх CR стоят толерации на `node.kubernetes.io/unreachable` (15 с) и `node.kubernetes.io/not-ready` (60 с), плюс 15 с на `network-unavailable`. Без них kubelet-контроллер снимает поды с упавшего узла только через стандартные 300 с. Зональный PVC при отказе всей зоны всё равно не переедет — под останется `Pending` до возврата зоны; выигрыш заметен при отказе одного узла внутри живой зоны и у подов без PVC (пулеры, контроллеры). Поля заданы в `affinity.tolerations` у CloudNativePG, `spec.tolerations` у Zalando, `instances[].tolerations` у Percona и `pods.scheduling.tolerations` у StackGres.
 
-**CloudNativePG и изоляция primary.** В стенде CloudNativePG 1.30.2 (чарт 0.29.2). Начиная с [1.27](https://github.com/cloudnative-pg/cloudnative-pg/releases/tag/v1.27.0) в операторе есть Primary Isolation Check: primary, потерявший связь с API server, не остаётся лидером; с [1.28](https://github.com/cloudnative-pg/cloudnative-pg/releases/tag/v1.28.0) для репликационных соединений выставлен `tcp_user_timeout` около 5 с, чтобы зависший primary быстрее терял реплики; с [1.28.3](https://github.com/cloudnative-pg/cloudnative-pg/releases/tag/v1.28.3) условие `Ready` кластера отражает готовность, а не только наличие подов ([docs](https://cloudnative-pg.io/docs/1.30/)). Дополнительно настраивать для этих механизмов ничего не нужно, но `primary-partition` изолирует primary только от реплик, а API server остаётся доступен, поэтому Primary Isolation Check этим сценарием не проверяется. Отдельный `./chaos/run.sh node-fence cnpg primary 120s` режет узлу исходящий трафик к API server и проверяет, что старый primary перестал принимать записи, а пишущий primary остался один (issue #59).
+**CloudNativePG и изоляция primary.** В стенде CloudNativePG 1.30.2 (чарт 0.29.2). Начиная с [1.27](https://github.com/cloudnative-pg/cloudnative-pg/releases/tag/v1.27.0) в операторе есть Primary Isolation Check: primary, потерявший связь с API server, не остаётся лидером; с [1.28](https://github.com/cloudnative-pg/cloudnative-pg/releases/tag/v1.28.0) для репликационных соединений выставлен `tcp_user_timeout` около 5 с, чтобы зависший primary быстрее терял реплики; с [1.28.3](https://github.com/cloudnative-pg/cloudnative-pg/releases/tag/v1.28.3) условие `Ready` кластера отражает готовность, а не только наличие подов ([docs](https://cloudnative-pg.io/docs/1.30/)). Дополнительно настраивать для этих механизмов ничего не нужно, но `primary-partition` изолирует primary только от реплик, а API server остаётся доступен, поэтому Primary Isolation Check этим сценарием не проверяется. Отдельный `./chaos/run.sh node-fence cnpg primary 120s` режет узлу исходящий трафик к API server и входящий PostgreSQL-трафик от реплик, а проверяющему поду оставляет исключение, поэтому старый primary действительно перестаёт принимать записи не только на новых соединениях (issue #59). **Измерение 12 декабря 2026, `node-fence cnpg primary 150s`:** запись на старом primary отказала через 97 с, сервис восстановился через 1 с после снятия правил, `max_writable_primaries = 1`, `two_primary_from_s = none`, `overlap_seconds = 0`, `acked_on_old_after_promotion = 0`; ошибка старого primary — `the database system is shutting down`.
 
 **Отказ зоны.** Есть два разных сценария, и их нельзя смешивать. Сетевой — это `NetworkChaos` `partition` для подов зоны: они теряют связь с остальными, но узлы, kubelet, API server и диски остаются живы. Это **не отказ зоны**, а проверка потери связи primary с репликами: кворум, окно записи и возврат после `duration`; лидерства кластер от одной изоляции не теряет, потому что Lease и лидерский ключ продлеваются через доступный API server. Отказ железа — это `yc compute instance stop` с выключенным `auto_repair`: уходят узел, kubelet и доступ к диску, под с зональным PVC остаётся `Pending`, пока зона не вернётся. Ни один из сценариев не проверяет потерю самого диска.
 
 Control plane Kubernetes (мастер) зональный в `ru-central1-d`: падение этой зоны уносит API server, поэтому автоматического повышения не будет ни у одного варианта. Отказ зоны проверяется на `ru-central1-a` и `ru-central1-e`; отказ `ru-central1-d` — отдельный сценарий, который стенд не покрывает. Автоматический прогон — `python3 e2e/run.py zone-outage --zone ru-central1-a --variants cnpg`: он выключает `auto_repair`, останавливает ВМ узлов зоны через `yc compute instance stop`, пишет через сервис primary, считает окно записи и RPO, фиксирует `Pending` у подов с зональными PVC, возвращает узлы и проверяет вход реплик в кластер без ручного удаления PVC. Мастер в отказывающей зоне сценарий отвергает на preflight. Node group Managed Kubernetes возвращает остановленную ВМ сама (instance group считает её сломанной), поэтому сценарий проверяет статус и останавливает узлы повторно, пока не истечёт окно отказа: число таких возвратов пишется в `platform_restarts`.
 
 **Плановое обслуживание.** `kubectl drain` узла: проверьте PDB, время переезда и потерю данных. У [CloudNativePG](https://github.com/cloudnative-pg/cloudnative-pg), [Zalando](https://github.com/zalando/postgres-operator) и [Percona](https://github.com/percona/percona-postgresql-operator) PDB создаёт оператор. У CloudNativePG и Zalando PDB primary запрещает eviction (`disruptionsAllowed: 0`), поэтому drain узла с лидером сначала требует switchover; у Percona eviction разрешён, лидера переключает Patroni. У пулеров бюджет `maxUnavailable: 1` у всех четырёх вариантов: у CloudNativePG и Zalando он добавлен отдельными манифестами, у Percona оператор берёт `minAvailable: 2` из CR, у StackGres PgBouncer — sidecar в подах, покрытых общим PDB. Из трёх реплик пулера вытесняется только одна. PDB не участвует в отказе зоны: он ограничивает только добровольное вытеснение.
+
+### Деградация сети и отставание реплик
+
+Это не отказ пода и не отказ зоны: primary жив и принимает клиентов, но сеть между ним и репликами деградировала. В [разборе Datadog](https://www.datadoghq.com/blog/engineering/postgresql-ha-kubernetes/) такая деградация привела к тому, что Patroni отказался повышать реплику — `maximum_lag_on_failover` (по умолчанию 1 MiB) превышен у всех кандидатов, и кластер остался без безопасного failover, хотя запись шла.
+
+```bash
+cd e2e
+python3 run.py lag-failover --variants zalando --delay 300ms
+python3 run.py lag-failover --variants cnpg --delay 300ms
+```
+
+Сценарий ставит `NetworkChaos` `delay` между подом primary и репликами (клиентский путь не затрагивается), держит постоянную запись и снимает `pg_stat_replication` (`write_lag`, `flush_lag`, `replay_lag`). Затем удаляет primary и измеряет `failover_attempted`, `write_window_s`, `recovery_s` и потери подтверждённых строк по ledger'у. У Patroni при лаге выше порога повышения не происходит: кандидаты не проходят проверку, запись стоит дольше обычного, а после снятия задержки реплики догоняют и кластер сходится. У CloudNativePG аналога `maximum_lag_on_failover` нет: при `synchronous.method: first` и `dataDurability: required` коммиты блокируются, пока sync-реплика отстаёт, поэтому окно записи растёт, а потерь подтверждённого нет. Разница с `zone-outage` в том, что узлы, kubelet, API server и диски живы; разница с `primary-partition` в том, что задержка задаётся в обе стороны и не является жёсткой изоляцией. Для сценария нужен Chaos Mesh (`chaos/README.md`); без CRD `NetworkChaos` он пишет `skip`, а если эксперимент не перешёл в `AllInjected`, сценарий завершается ошибкой, а не тихим `pass`.
+
+**Измерения 12 декабря 2026, `--delay 300ms`.** На `cnpg` максимальный `replay_lag` 0,98 с, окно записи через сервис 51,3 с, восстановление 127,1 с, потерянных подтверждённых строк 0, `acked_on_old_after_promotion = 0`. На `zalando` максимум 1,22 с: Patroni повысил реплику примерно через 23 с, окно записи 25,0 с, восстановление 48,1 с, 41 ошибка `read_only` (клиент пытался писать в уже понижённый primary), потерянных подтверждённых строк 0. Порог `maximum_lag_on_failover` в 1 MiB за 60 с задержки не превышен, поэтому отказа от повышения не было; чтобы воспроизвести именно отказ Patroni, нужен больший лаг или потеря пакетов, а не 300 мс.
+
+### Длительный soak
+
+Один отказ не показывает накопление проблем: повторные `pg_rewind`, рост WAL, застревание подов и деградацию времени восстановления видно только на серии.
+
+```bash
+cd e2e
+python3 run.py soak --variants cnpg --duration 30m --kill-interval 90s
+python3 run.py soak --variants zalando --duration 30m --kill-interval 90s
+```
+
+Непрерывный писатель держит постоянные соединения, primary удаляется каждые `--kill-interval`, а на каждом цикле фиксируются время до первого COMMIT и до готовности, смена лидера, ошибки клиентов, `Pending` поды, рестарты контейнеров и размер WAL. Итог — распределение p50/p95/max, а не среднее, и список аномалий. Два primary проверяются по ledger'у: у каждой подтверждённой строки есть адрес сервера, время старта postmaster и timeline, поэтому окно видно, даже если проверка ролей в один момент уже показывает одного primary. Сценарий рассчитан на длительный прогон и в `all` не входит.
+
+**Измерение 12 декабря 2026, `cnpg --duration 240s --kill-interval 60s`:** два убийства primary, две смены лидера, первая запись p50 51,3 с / max 60,4 с, готовность p50 135,4 с / max 180,4 с, WAL 800 MB, потерянных подтверждённых строк 0, `acked_on_old_after_promotion = 0`. На время каждого failover появлялся `Pending` под, после последнего цикла `final_pending` пуст. Для вывода о накоплении проблем нужен прогон на 30–60 минут: 240 с хватает только на проверку самого сценария.
+
+### Режим пулера: session и transaction
+
+Базовый прогон идёт в `session`, чтобы все четыре варианта были в одинаковых условиях. `transaction` даёт настоящее мультиплексирование, но ломает состояние сессии, поэтому проверяется отдельно:
+
+```bash
+cd e2e
+python3 run.py load --variants cnpg --pool-mode transaction
+python3 run.py load --variants cnpg --pool-mode session
+python3 run.py pool-mode --variants cnpg --pool-mode transaction
+```
+
+Флаг `--pool-mode` патчит CR пулера, перезапускает поды и ждёт готовности; `load` в отчёте сохраняет `pool_mode` и пик серверных соединений (`max_server_connections` по `pg_stat_activity`), поэтому TPS и число соединений в двух режимах сравнимы. У Zalando режим задаётся в `connectionPooler.mode` (в CR стоит `session` только ради одинаковых условий, дефолт оператора — `transaction`), у CloudNativePG — в `Pooler.spec.pgbouncer.poolMode`, у StackGres — в `SGPoolingConfig.pgBouncer.pgbouncer.ini.pgbouncer.pool_mode`. У Percona отдельного поля нет: режим уходит в `pgbouncer.ini` через `proxy.pgBouncer.config.global.pool_mode`; если PGO перетирает ключ, это фиксируется в отчёте, а не замалчивается.
+
+| Возможность | `session` | `transaction` |
+|---|---|---|
+| `SET`/`RESET`, `application_name`, `search_path` на сессию | сохраняется | теряется между транзакциями |
+| временные таблицы, курсоры `WITH HOLD` | работают | пропадают вместе с серверной сессией |
+| `LISTEN`/`NOTIFY` | работает | уведомления не доходят: слушатель привязан к серверной сессии |
+| сессионные advisory locks | держатся | могут остаться на чужом серверном соединении или не сработать |
+| prepared statements (`pgbench -M prepared`) | работают | нужен PgBouncer 1.21+ с `max_prepared_statements`; иначе `prepared statement does not exist` |
+| failover | клиент остаётся на прежней сессии до переподключения | незавершённая транзакция рвётся, следующая идёт уже на новый primary |
+| `default_pool_size` под 240 клиентов | нужен пул не меньше числа клиентов (270 у StackGres) | достаточно 20–40 серверных соединений на реплику |
+
+`python3 run.py pool-mode` проверяет поведение из таблицы двумя соединениями через один и тот же под пулера: setup создаёт состояние, check смотрит, увидел ли его следующий клиент. На стенде 12 декабря 2026 в `session` ни одна проба не перешла к следующему клиенту: серверное соединение закрывается вместе с клиентским. В `transaction` у CloudNativePG, Zalando, Percona и StackGres следующий клиент увидел временную таблицу, курсор `WITH HOLD`, подготовленный запрос и `LISTEN`-канал; `application_name` не утёк, потому что PgBouncer передаёт его в стартовом пакете. Причина — `server_reset_query_always = 0`: `DISCARD ALL` выполняется только в session-режиме, поэтому состояние остаётся на серверном соединении, которое вернулось в пул. Это и есть цена `transaction`: состояние не просто «теряется», а может достаться чужому клиенту. В `transaction` команда дополнительно удаляет primary под записью через пулер и пишет `first_write_s`, `recovery_s` и ошибки клиента по классам: видно, что незавершённая транзакция рвётся, а следующая уходит на новый primary. `transaction` уместен для stateless-нагрузки без временных таблиц, `SET` на сессию и advisory locks; если приложение этим пользуется, остаётся `session` и пул по числу клиентов.
+
 
 ### Ожидаемое поведение при отказе
 
@@ -448,6 +537,9 @@ cd e2e
 python3 run.py load --variants cnpg    # TPS, p50/p95/p99, лаг
 python3 run.py rpo  --variants cnpg    # отказ под нагрузкой
 python3 run.py sync-commit --variants cnpg   # обход sync через synchronous_commit
+python3 run.py lag-failover --variants cnpg --delay 300ms  # отставание реплик
+python3 run.py soak --variants cnpg --duration 30m --kill-interval 90s
+python3 run.py load --variants cnpg --pool-mode transaction  # TPS в transaction
 ```
 
 Стоимость режима `synchronous_commit` измеряется отдельным прогоном: `--sync-commit on|remote_apply|remote_write|local|off` выставляет режим для сессии pgbench, а отчёт сохраняет `pg_settings` primary (`synchronous_commit`, `synchronous_standby_names`, `shared_buffers`, `max_connections`). Так TPS и латентность сравнимы между прогонами: видно и режим клиента, и настройки кластера.
@@ -632,7 +724,7 @@ kubectl get pods -n chaos-mesh
 | под недоступен | `./chaos/run.sh pod-failure zalando 60s` | readiness, Lease/DCS, поведение пулера | кластер возвращается, нет split-brain |
 | сетевая изоляция подов зоны | `./chaos/run.sh zone-partition ru-central1-a 120s` | потерю связи primary с репликами, кворум, окно записи | запись восстанавливается после снятия; нет двух primary; это не отказ зоны |
 | primary без реплик | `./chaos/run.sh primary-partition percona 120s` | деградация sync/async, лаг | нет потери подтверждённого сверх ожидаемого |
-| узел без API server | `./chaos/run.sh node-fence cnpg primary 120s` | fencing: старый primary теряет API server, поды и сеть живы | запись на старом primary отклоняется, пишущий primary один, сервис восстанавливается после снятия |
+| узел без API server | `./chaos/run.sh node-fence cnpg primary 120s` | fencing: старый primary теряет API server и реплики, поды и сеть подов живы | запись на старом primary отклоняется, `acked_on_old_after_promotion = 0`, пишущий primary один, сервис восстанавливается после снятия |
 | задержка сети | `./chaos/run.sh delay percona 50ms 120s` | latency коммита, очередь пулера | p99 в заданном бюджете |
 | давление CPU | `./chaos/run.sh stress cnpg 120s` | троттлинг, продление Lease | нет ложного failover |
 | убрать всё | `./chaos/run.sh cleanup` | — | CR удалены, кластер здоров |
@@ -647,7 +739,7 @@ kubectl get pods -n chaos-mesh
 - **Бэкапы у Percona по умолчанию выключены.** У [Percona](https://github.com/percona/percona-postgresql-operator) в CR стоит `backups.enabled: false`: с [pgBackRest](https://github.com/pgbackrest/pgbackrest) добавляются объектное хранилище, PVC и отдельные задания. Для сравнения базового кластера они не нужны; сценарий `run.py backup` включает их merge-патчем на время прогона и возвращает исходный `spec` в `finally`.
 - **RPO 0 не выводится из отказа зоны.** Подтверждённый коммит лежит на primary и sync-реплике. В строгом режиме отказ зоны с sync-репликой не теряет подтверждённое: sync-роль переходит на живую реплику, а до этого запись стоит. Если живых реплик не осталось, запись не возобновится до возврата зоны. Потеря двух зон, региона или диска — это уже бэкапы и PITR; стенд их не проверяет.
 - **Нагрузочный профиль — один вариант за прогон.** Честное сравнение TPS получается только при `--variants <один>`. PVC в манифестах — 20 ГиБ: `helm upgrade` оператора не расширяет уже созданный PVC.
-- **Не все сценарии автоматизированы.** Отказ железа целой зоны автоматизирован в `e2e`: `run.py zone-outage --zone ru-central1-a --variants cnpg` останавливает ВМ узлов зоны, пишет через сервис, проверяет окно записи, RPO, `Pending` у зональных PVC и возвращает зону в строй. Нет отдельных прогонов для длительного soak с утечками и деградацией (issue #68) и отказа sync-реплики при непрерывном росте лага (issue #64) — это профили нагрузки и chaos поверх существующих команд. Fencing узла с потерей API server автоматизирован в `chaos/run.sh node-fence` (issue #59): команда ставит правила на узле, проверяет отказ записи на старом primary и снимает правила в `trap`, поэтому в регулярный `e2e`-прогон она не входит.
+- **Не все сценарии автоматизированы.** Отказ железа целой зоны автоматизирован в `e2e`: `run.py zone-outage --zone ru-central1-a --variants cnpg` останавливает ВМ узлов зоны, пишет через сервис, проверяет окно записи, RPO, `Pending` у зональных PVC и возвращает зону в строй. `run.py soak` удаляет primary серией и считает распределение восстановления и RPO по ledger'у (issue #68), `run.py lag-failover` ставит `NetworkChaos` delay и проверяет, повышается ли реплика при отставании (issue #64). Чего нет: длительной утечки памяти и деградации на многочасовом профиле, отказа sync-реплики при непрерывном росте лага и потери региона — это отдельные нагрузочные профили и бэкапы. Fencing узла с потерей API server автоматизирован в `chaos/run.sh node-fence` (issue #59): команда ставит правила на узле, печатает `overlap_seconds` и `acked_on_old_after_promotion` по ledger'у и снимает правила в `trap`, поэтому в регулярный `e2e`-прогон она не входит.
 - **[Zalando](https://github.com/zalando/postgres-operator) тянет образ [Spilo](https://github.com/zalando/spilo) целиком.** Обновление до 18.7 требует новой сборки Spilo.
 
 ## Какие проекты не тестируются и почему

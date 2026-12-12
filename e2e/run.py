@@ -10,8 +10,16 @@
     python3 run.py sync-failover    # удалить sync-реплику и проверить переезд
     python3 run.py sync-commit      # показать обход sync через synchronous_commit
     python3 run.py rpo              # запись + отказ + подсчёт потерь
+    python3 run.py lag-failover --variants cnpg --delay 300ms
+                                    # задержка сети, лаг и отказ primary
+    python3 run.py soak --variants cnpg --duration 30m --kill-interval 90s
+                                    # серия отказов primary
     python3 run.py zone-outage --zone ru-central1-a --variants cnpg
                                     # остановка узлов зоны и возврат в строй
+    python3 run.py load --variants cnpg --pool-mode transaction
+                                    # TPS и соединения в transaction-режиме
+    python3 run.py pool-mode --variants cnpg
+                                    # что ломает transaction-режим пулера
     python3 run.py load             # pgbench: TPS, перцентили, лаг
     python3 run.py backup           # бэкап в Object Storage и восстановление
     python3 run.py all              # всё подряд
@@ -37,8 +45,14 @@ from lab.backup import BackupError, BackupScenario  # noqa: E402
 from lab.cluster import Kubectl, KubectlError  # noqa: E402
 from lab.config import Config  # noqa: E402
 from lab.load import LoadClient  # noqa: E402
-from lab.pg import LAG_SQL, replication_lag  # noqa: E402
+from lab.pg import (  # noqa: E402
+    CONNECTIONS_SQL,
+    LAG_SQL,
+    connection_stats,
+    replication_lag,
+)
 from lab.report import RunReport, utc_now  # noqa: E402
+from lab.rpo import writer_identity_report  # noqa: E402
 from lab.stand import Stand, StandError, assert_owned  # noqa: E402
 from lab.workload import ClientWorkload  # noqa: E402
 from variants.cnpg import CloudNativePG  # noqa: E402
@@ -124,6 +138,170 @@ def service_probe(
         command,
         container=variant.container,
         timeout=timeout,
+    )
+
+
+def pool_sql(variant, *, host: str, steps: list[str], timeout: float = 30.0) -> str:
+    """Команды на одном клиентском соединении через пулер.
+
+    Отдельные `-c` — это отдельные транзакции на одном соединении. Чтобы
+    увидеть, переживает ли состояние сессии разрыв клиентского соединения,
+    сценарий `pool-mode` вызывает функцию дважды: setup и check.
+    """
+
+    target = None
+    for name in variant.data_pods():
+        try:
+            if variant.kubectl.pod_is_ready(name):
+                target = name
+                break
+        except KubectlError:
+            continue
+    if target is None:
+        raise KubectlError(["get", "pods"], 1, "нет готового пода с данными")
+
+    password = variant.password()
+    command = [
+        "env",
+        "PGPASSWORD=" + password,
+        f"PGSSLMODE={variant.sslmode}",
+        "PGCONNECT_TIMEOUT=5",
+        "psql",
+        "-X",
+        "-q",
+        "-A",
+        "-t",
+        "-v",
+        "ON_ERROR_STOP=1",
+        "-h",
+        host,
+        "-p",
+        "5432",
+        "-U",
+        variant.user,
+        "-d",
+        variant.database,
+    ]
+    for step in steps:
+        command.extend(["-c", step])
+    return variant.kubectl.exec(
+        target, command, container=variant.container, timeout=timeout
+    )
+
+
+def pool_mode_probes(variant, report: RunReport, config: Config) -> None:
+    """Поведение пулера в session и transaction режимах (issue #81).
+
+    Каждая проверка — два отдельных клиентских соединения через один и тот
+    же под пулера: setup создаёт состояние сессии, check смотрит, увидел ли
+    его следующий клиент. В session-режиме серверное соединение закреплено
+    за клиентом и после разрыва закрывается, поэтому состояние не должно
+    переживать setup. В transaction-режиме соединение возвращается в пул,
+    и следующий клиент может получить его вместе с временной таблицей,
+    курсором или подготовленным запросом.
+    """
+
+    name = variant.name
+    mode = config.pool_mode or "transaction"
+    host = variant.pgbouncer_host()
+    if not host:
+        report.add_scenario(
+            name,
+            "pool_mode",
+            "skip",
+            metrics={"requested": mode},
+            note="у варианта нет отдельного пулера",
+        )
+        return
+    try:
+        actual = variant.ensure_pool_mode(mode)
+    except (KubectlError, TimeoutError, NotImplementedError) as exc:
+        report.add_scenario(
+            name,
+            "pool_mode",
+            "fail",
+            metrics={"requested": mode, "error": str(exc)[:300]},
+        )
+        return
+
+    endpoint = variant.pooler_probe_endpoint()
+    probes = {
+        "session_set": {
+            "setup": ["SET application_name = 'e2e_pool_probe'"],
+            "check": ["SHOW application_name"],
+            "marker": "e2e_pool_probe",
+        },
+        "temp_table": {
+            "setup": [
+                "CREATE TEMP TABLE e2e_pool_tmp (v int)",
+                "INSERT INTO e2e_pool_tmp VALUES (1)",
+            ],
+            "check": ["SELECT count(*) FROM e2e_pool_tmp"],
+            "marker": "1",
+        },
+        "cursor_with_hold": {
+            "setup": [
+                "BEGIN",
+                "DECLARE e2e_cur CURSOR WITH HOLD FOR SELECT 1",
+                "COMMIT",
+            ],
+            "check": ["FETCH 1 FROM e2e_cur"],
+            "marker": "1",
+        },
+        "prepared_statement": {
+            "setup": ["PREPARE e2e_plan AS SELECT 1"],
+            "check": ["EXECUTE e2e_plan"],
+            "marker": "1",
+        },
+        "listen_channels": {
+            "setup": ["LISTEN e2e_chan"],
+            "check": [
+                "SELECT coalesce(array_to_string(array_agg(channel), ','), '') "
+                "FROM pg_listening_channels() AS t(channel)"
+            ],
+            "marker": "e2e_chan",
+        },
+    }
+    results: dict[str, dict[str, Any]] = {}
+    for probe, steps in probes.items():
+        result: dict[str, Any] = {"setup_ok": False, "check_ok": False, "visible": False}
+        try:
+            pool_sql(variant, host=endpoint, steps=steps["setup"])
+            result["setup_ok"] = True
+        except (KubectlError, TimeoutError) as exc:
+            result["setup_error"] = str(exc)[:300]
+            results[probe] = result
+            continue
+        try:
+            output = pool_sql(variant, host=endpoint, steps=steps["check"]).strip()
+            result["check_ok"] = True
+            result["output"] = output[-200:]
+            result["visible"] = steps["marker"] in output
+        except (KubectlError, TimeoutError) as exc:
+            result["check_error"] = str(exc)[:300]
+        results[probe] = result
+
+    leaked = sorted(probe for probe, result in results.items() if result["visible"])
+    no_leak = not (mode == "session" and leaked)
+    report.add_scenario(
+        name,
+        "pool_mode",
+        "pass" if no_leak else "fail",
+        metrics={
+            "requested": mode,
+            "actual": actual,
+            "host": host,
+            "endpoint": endpoint,
+            "leaked_between_clients": leaked,
+            "probes": results,
+        },
+        invariants={"no_session_state_leak": no_leak},
+        note=(
+            "visible=true — состояние, созданное одним клиентом, увидел "
+            "следующий клиент через тот же пулер. В session-режиме такого "
+            "быть не должно, в transaction-режиме PgBouncer не выполняет "
+            "server_reset_query и состояние может утечь между клиентами"
+        ),
     )
 
 
@@ -929,6 +1107,23 @@ def lag_snapshot(variant) -> dict:
     return replication_lag(payload or {})
 
 
+def connection_snapshot(variant) -> dict[str, int]:
+    """Серверные соединения на primary; для сравнения режимов пулера (#81)."""
+
+    try:
+        payload = variant.sql_json(CONNECTIONS_SQL)
+    except (KubectlError, TimeoutError, ValueError):
+        return {}
+    return connection_stats(payload or {})
+
+
+def merge_connections(
+    peaks: dict[str, int], snapshot: dict[str, int]
+) -> None:
+    for key, value in snapshot.items():
+        peaks[key] = max(peaks.get(key, 0), value)
+
+
 def _cpu_millicores(value: str) -> int:
     if value.endswith("m"):
         return int(float(value[:-1]))
@@ -1451,10 +1646,12 @@ def load(variant, report: RunReport, config: Config, path: str = "service") -> N
     samples: list[dict] = []
     usage_peaks: dict[str, dict[str, int]] = {}
     node_peaks: dict[str, dict[str, float]] = {}
+    connection_peaks: dict[str, int] = {}
     finished = False
     try:
         while time.monotonic() - started < config.load_seconds + 180:
             samples.append(lag_snapshot(variant))
+            merge_connections(connection_peaks, connection_snapshot(variant))
             merge_usage(usage_peaks, top_usage(variant.kubectl))
             merge_node_usage(node_peaks, node_usage(variant.kubectl))
             if client.finished():
@@ -1496,6 +1693,8 @@ def load(variant, report: RunReport, config: Config, path: str = "service") -> N
         "load_nodes": list(nodes),
         "lag_samples": len(samples),
         "replication_lag": merge_lag(samples),
+        "max_server_connections": connection_peaks,
+        "pool_mode": config.pool_mode,
         "pod_peak_usage": variant_usage,
         "generator_peak_usage": generator_peaks,
         "node_peak_usage": node_peaks,
@@ -1665,6 +1864,7 @@ def rpo(variant, report: RunReport, config: Config) -> None:
     from lab.rpo import compute_loss
 
     loss = compute_loss(summary.confirmed, present, summary.errors)
+    overlap = writer_identity_report(summary.events)
     elapsed = time.monotonic() - started
     confirmed_total = loss.confirmed_total
     # Критерий валидности RPO — не маркеры START/STOP, а подтверждённый
@@ -1682,6 +1882,9 @@ def rpo(variant, report: RunReport, config: Config) -> None:
         "writer_log": writer_ok,
         "present_read": bool(present),
         "rpo_zero": writer_ok and loss.lost_total == 0,
+        "no_acked_on_old_after_promotion": (
+            overlap["acked_on_old_after_promotion"] == 0
+        ),
     }
     # Скорость считаем по времени жизни писателя, а не по всему сценарию:
     # в elapsed входит ожидание failover и восстановления.
@@ -1716,9 +1919,584 @@ def rpo(variant, report: RunReport, config: Config) -> None:
             ),
             "replication_lag_before": lag_before,
             **loss.to_dict(),
+            "overlap_seconds": overlap["overlap_seconds"],
+            "acked_on_old_after_promotion": overlap["acked_on_old_after_promotion"],
+            "writer_identities": overlap["identities"],
         },
         invariants=invariants,
     )
+
+
+def parse_duration(value: str) -> float:
+    """Длительность вида `90`, `30m`, `2h` в секунды (issue #68)."""
+
+    text = value.strip().lower()
+    if not text:
+        raise ValueError("пустая длительность")
+    unit = text[-1]
+    if unit in {"s", "m", "h"}:
+        number = float(text[:-1])
+        factor = {"s": 1.0, "m": 60.0, "h": 3600.0}[unit]
+        return number * factor
+    return float(text)
+
+
+def _distribution(values: list[float]) -> dict[str, float | int]:
+    if not values:
+        return {}
+    ordered = sorted(values)
+    count = len(ordered)
+    return {
+        "count": count,
+        "p50": round(ordered[int((count - 1) * 0.50)], 2),
+        "p95": round(ordered[int((count - 1) * 0.95)], 2),
+        "max": round(ordered[-1], 2),
+    }
+
+
+def ensure_chaos_mesh(variant) -> bool:
+    completed = variant.kubectl.run(
+        ["get", "crd", "networkchaos.chaos-mesh.org"], check=False, timeout=20
+    )
+    return completed.returncode == 0
+
+
+def lag_network_chaos(
+    variant, *, name: str, delay: str, duration_seconds: int
+) -> dict:
+    """NetworkChaos: задержка между primary и репликами (issue #64).
+
+    Селектор — под текущего primary, target — поды реплик. Клиентский путь
+    через сервис primary не затрагивается, поэтому запись продолжается, а
+    отстаёт только репликация: именно это состояние Datadog называет
+    сетевым ухудшением, при котором Patroni отказывается от failover.
+    """
+
+    primary = variant.primary_pod()
+    replicas = variant.replicas()
+    manifest = {
+        "apiVersion": "chaos-mesh.org/v1alpha1",
+        "kind": "NetworkChaos",
+        "metadata": {"name": name, "namespace": variant.config.namespace},
+        "spec": {
+            "action": "delay",
+            "mode": "all",
+            "duration": f"{duration_seconds}s",
+            "direction": "both",
+            "delay": {
+                "latency": delay,
+                "jitter": "20ms",
+                "correlation": "50",
+            },
+            "selector": {
+                "namespaces": [variant.config.namespace],
+                "pods": {variant.config.namespace: [primary]},
+            },
+            "target": {
+                "mode": "all",
+                "selector": {
+                    "namespaces": [variant.config.namespace],
+                    "pods": {variant.config.namespace: replicas},
+                },
+            },
+        },
+    }
+    variant.kubectl.apply(manifest)
+
+    def injected() -> bool:
+        try:
+            chaos = variant.kubectl.get("networkchaos", name)
+        except KubectlError:
+            return False
+        status = chaos.raw.get("status") or {}
+        for condition in status.get("conditions") or []:
+            if condition.get("type") == "AllInjected" and condition.get("status") == "True":
+                return True
+        return False
+
+    variant.kubectl.wait_for(
+        injected,
+        timeout=90,
+        interval=3,
+        description=f"NetworkChaos {name} применился на всех подах",
+    )
+    return manifest
+
+
+def pool_failover(variant, report: RunReport, config: Config, mode: str) -> None:
+    """Отказ primary под нагрузкой через пулер в transaction-режиме (#81).
+
+    Клиент между транзакциями уходит на новый primary, незавершённая
+    транзакция рвётся. Метрики — окно до первого коммита через пулер, время
+    до готовности кластера и ошибки клиента по классам; подтверждённые строки
+    и окно двух primary считаются по ledger'у, как в `rpo`.
+    """
+
+    name = variant.name
+    host = variant.pgbouncer_host()
+    if not host:
+        report.add_scenario(
+            name, "pool_failover", "skip", metrics={"mode": mode},
+            note="у варианта нет отдельного пулера",
+        )
+        return
+    if not variant.auto_failover:
+        report.add_scenario(
+            name, "pool_failover", "skip", metrics={"mode": mode},
+            note="вариант без автоматического failover",
+        )
+        return
+
+    variant.psql("CREATE SCHEMA IF NOT EXISTS e2e", database=variant.database)
+    variant.psql(
+        "CREATE TABLE IF NOT EXISTS e2e.writer ("
+        "thread int not null, seq bigint not null, payload text, "
+        "ts timestamptz default now(), primary key (thread, seq))",
+        database=variant.database,
+    )
+    variant.psql("TRUNCATE e2e.writer", database=variant.database)
+    variant.psql(
+        f"GRANT ALL ON TABLE e2e.writer TO {variant.user}", database=variant.database
+    )
+    variant.psql(
+        f"GRANT USAGE, CREATE ON SCHEMA e2e TO {variant.user}",
+        database=variant.database,
+    )
+
+    workload_config = replace(
+        variant.client_config(
+            threads=min(4, config.threads),
+            payload_bytes=config.payload_bytes,
+            write_seconds=int(config.write_seconds),
+        ),
+        service_host=host,
+    )
+    workload = ClientWorkload(variant.kubectl, workload_config)
+    workload.create()
+    time.sleep(config.warmup_seconds)
+
+    metrics: dict[str, Any] = {"mode": mode, "host": host}
+    invariants: dict[str, bool] = {}
+    old = variant.primary_pod()
+    started = time.monotonic()
+    variant.kubectl.delete_pod(old, wait=False)
+    elapsed, error = wait_service_write(
+        variant,
+        host=host,
+        timeout=config.failover_timeout,
+        started=started,
+        sql=f"INSERT INTO e2e.writer(thread, seq) VALUES (-1, {int(time.time() * 1000)})",
+    )
+    metrics["first_write_s"] = round(elapsed, 2) if elapsed >= 0 else None
+    if error:
+        metrics["write_error"] = error[:300]
+    try:
+        variant.wait_healthy(timeout=config.recovery_timeout)
+        metrics["recovery_s"] = round(time.monotonic() - started, 2)
+        invariants["recovered"] = True
+    except (KubectlError, TimeoutError):
+        metrics["recovery_s"] = None
+        invariants["recovered"] = False
+
+    workload.stop()
+    try:
+        workload.wait_finished(timeout=config.recovery_timeout)
+    except TimeoutError:
+        pass
+    summary = workload.summary()
+    workload.delete()
+    present, present_error = read_present_seqs(variant)
+    from lab.rpo import compute_loss
+
+    loss = compute_loss(summary.confirmed, present, summary.errors)
+    overlap = writer_identity_report(summary.events)
+    invariants["write_resumed"] = elapsed >= 0
+    invariants["writer_log"] = loss.confirmed_total > 0
+    invariants["present_read"] = bool(present)
+    invariants["single_primary"] = not variant.split_brain()
+    invariants["no_acked_on_old_after_promotion"] = (
+        overlap["acked_on_old_after_promotion"] == 0
+    )
+    metrics.update(
+        {
+            "old_primary": old,
+            "present_error": present_error,
+            "overlap_seconds": overlap["overlap_seconds"],
+            "acked_on_old_after_promotion": overlap["acked_on_old_after_promotion"],
+            "writer_identities": overlap["identities"],
+            **loss.to_dict(),
+        }
+    )
+    report.add_scenario(
+        name,
+        "pool_failover",
+        "pass" if all(invariants.values()) else "fail",
+        metrics=metrics,
+        invariants=invariants,
+    )
+
+
+def lag_failover(variant, report: RunReport, config: Config, delay: str) -> None:
+    """Отказ primary, когда реплики отстают из-за задержки сети (issue #64).
+
+    Сценарий отвечает на вопрос, который не покрывают `failover` (под
+    удаляется без задержки) и `zone-outage` (жёсткая остановка зоны):
+    что будет, если primary жив и пишет, а репликация отстала настолько,
+    что Patroni считает кандидатов небезопасными. Метрики — максимальный лаг
+    по `pg_stat_replication`, было ли повышение, окно без записи, время
+    восстановления и потери подтверждённых строк по ledger'у.
+    """
+
+    name = variant.name
+    metrics: dict[str, Any] = {"delay": delay}
+    invariants: dict[str, bool] = {}
+
+    if not variant.auto_failover:
+        report.add_scenario(
+            name,
+            "lag_failover",
+            "skip",
+            metrics=metrics,
+            note="вариант без автоматического failover",
+        )
+        return
+    if not ensure_chaos_mesh(variant):
+        report.add_scenario(
+            name,
+            "lag_failover",
+            "skip",
+            metrics=metrics,
+            note="Chaos Mesh не установлен: нет CRD networkchaos.chaos-mesh.org",
+        )
+        return
+    if not variant.replicas():
+        report.add_scenario(
+            name,
+            "lag_failover",
+            "skip",
+            metrics=metrics,
+            note="у кластера нет реплик: задерживать репликацию не с кем",
+        )
+        return
+
+    variant.psql("CREATE SCHEMA IF NOT EXISTS e2e", database=variant.database)
+    variant.psql(
+        "CREATE TABLE IF NOT EXISTS e2e.writer ("
+        "thread int not null, seq bigint not null, payload text, "
+        "ts timestamptz default now(), primary key (thread, seq))",
+        database=variant.database,
+    )
+    variant.psql("TRUNCATE e2e.writer", database=variant.database)
+    variant.psql(
+        f"GRANT ALL ON TABLE e2e.writer TO {variant.user}", database=variant.database
+    )
+    variant.psql(
+        f"GRANT USAGE, CREATE ON SCHEMA e2e TO {variant.user}",
+        database=variant.database,
+    )
+
+    workload_seconds = int(config.lag_seconds + config.failover_timeout + 600)
+    workload = ClientWorkload(
+        variant.kubectl,
+        variant.client_config(
+            threads=config.threads,
+            payload_bytes=config.payload_bytes,
+            write_seconds=workload_seconds,
+        ),
+    )
+    workload.create()
+    time.sleep(config.warmup_seconds)
+
+    chaos_name = f"e2e-lag-{name}-{int(time.time())}"
+    samples: list[dict] = []
+    old = None
+    started = time.monotonic()
+    write_window: float | None = None
+    recovery: float | None = None
+    new_primary: str | None = None
+    try:
+        try:
+            lag_network_chaos(
+                variant,
+                name=chaos_name,
+                delay=delay,
+                duration_seconds=int(config.lag_seconds + config.recovery_timeout + 300),
+            )
+        except (TimeoutError, KubectlError) as exc:
+            workload.stop()
+            workload.delete()
+            report.add_scenario(
+                name,
+                "lag_failover",
+                "fail",
+                metrics={**metrics, "error": str(exc)[:300]},
+            )
+            return
+        lag_started = time.monotonic()
+        while time.monotonic() - lag_started < config.lag_seconds:
+            samples.append(lag_snapshot(variant))
+            time.sleep(2)
+        metrics["max_lag"] = merge_lag(samples)
+        metrics["lag_samples"] = len(samples)
+
+        old = variant.primary_pod()
+        metrics["old_primary"] = old
+        started = time.monotonic()
+        variant.kubectl.delete_pod(old, wait=False)
+        elapsed, error = wait_service_write(
+            variant, timeout=config.failover_timeout, started=started
+        )
+        write_window = elapsed if elapsed >= 0 else None
+        metrics["write_window_before_cleanup_s"] = (
+            round(elapsed, 2) if elapsed >= 0 else None
+        )
+        if error:
+            metrics["write_error"] = error[:300]
+        try:
+            new_primary = variant.wait_for_new_primary(old, timeout=60)
+        except (KubectlError, TimeoutError):
+            new_primary = None
+        metrics["new_primary"] = new_primary
+        metrics["failover_attempted"] = new_primary is not None and new_primary != old
+        invariants["failover_measured"] = True
+    finally:
+        try:
+            variant.kubectl.run(
+                ["delete", "networkchaos", chaos_name, "--ignore-not-found", "--wait=false"],
+                namespace=variant.config.namespace,
+                check=False,
+                timeout=60,
+            )
+        except (KubectlError, TimeoutError):
+            pass
+        if old is not None and (write_window is None):
+            elapsed, error = wait_service_write(
+                variant, timeout=config.recovery_timeout
+            )
+            write_window = elapsed if elapsed >= 0 else None
+            if not write_window and error:
+                metrics["write_after_cleanup_error"] = error[:300]
+        try:
+            variant.wait_healthy(timeout=config.recovery_timeout * 2)
+            recovery = round(time.monotonic() - started, 2) if old else None
+        except (KubectlError, TimeoutError):
+            invariants["recovered"] = False
+
+    if old is None:
+        workload.stop()
+        workload.delete()
+        report.add_scenario(
+            name,
+            "lag_failover",
+            "fail",
+            metrics={**metrics, "error": "не удалось выбрать primary до отказа"},
+        )
+        return
+    invariants["recovered"] = recovery is not None
+    if write_window is None and "write_window_before_cleanup_s" in metrics:
+        write_window = metrics["write_window_before_cleanup_s"]
+    metrics["write_window_s"] = (
+        round(write_window, 2) if write_window is not None else None
+    )
+    metrics["recovery_s"] = recovery
+
+    workload.stop()
+    try:
+        workload.wait_finished(timeout=config.recovery_timeout)
+    except TimeoutError:
+        pass
+    summary = workload.summary()
+    workload.delete()
+    present, present_error = read_present_seqs(variant)
+    from lab.rpo import compute_loss
+
+    loss = compute_loss(summary.confirmed, present, summary.errors)
+    overlap = writer_identity_report(summary.events)
+    metrics.update(
+        {
+            "replication_lag_before": merge_lag(samples),
+            "present_error": present_error,
+            "writer_log": "ok" if loss.confirmed_total > 0 else "empty",
+            "overlap_seconds": overlap["overlap_seconds"],
+            "acked_on_old_after_promotion": overlap["acked_on_old_after_promotion"],
+            "writer_identities": overlap["identities"],
+            "errors_by_kind": loss.errors_by_kind,
+            **loss.to_dict(),
+        }
+    )
+    invariants["writer_log"] = loss.confirmed_total > 0
+    invariants["present_read"] = bool(present)
+    invariants["single_primary"] = not variant.split_brain()
+    report.add_scenario(
+        name,
+        "lag_failover",
+        "pass" if all(invariants.values()) else "fail",
+        metrics=metrics,
+        invariants=invariants,
+    )
+
+
+def soak(variant, report: RunReport, config: Config, duration: float, interval: float) -> None:
+    """Повторяющееся удаление primary с непрерывной записью (issue #68).
+
+    Один отказ мало говорит о накоплении проблем: повторные `pg_rewind`,
+    рост WAL, застревание подов и деградация времени восстановления видны
+    только на серии. Метрики — распределение времени до первого COMMIT и до
+    готовности, смены лидера, ошибки клиента, `Pending` поды, рестарты и
+    размер WAL. Проверка двух primary — по ledger'у подтверждённых записей,
+    а не по ролям в один момент.
+    """
+
+    name = variant.name
+    metrics: dict[str, Any] = {"duration_s": duration, "kill_interval_s": interval}
+    invariants: dict[str, bool] = {}
+    anomalies: list[dict[str, Any]] = []
+
+    variant.psql("CREATE SCHEMA IF NOT EXISTS e2e", database=variant.database)
+    variant.psql(
+        "CREATE TABLE IF NOT EXISTS e2e.writer ("
+        "thread int not null, seq bigint not null, payload text, "
+        "ts timestamptz default now(), primary key (thread, seq))",
+        database=variant.database,
+    )
+    variant.psql("TRUNCATE e2e.writer", database=variant.database)
+    variant.psql(
+        f"GRANT ALL ON TABLE e2e.writer TO {variant.user}", database=variant.database
+    )
+    variant.psql(
+        f"GRANT USAGE, CREATE ON SCHEMA e2e TO {variant.user}",
+        database=variant.database,
+    )
+
+    workload = ClientWorkload(
+        variant.kubectl,
+        variant.client_config(
+            threads=config.threads,
+            payload_bytes=config.payload_bytes,
+            write_seconds=int(duration + 900),
+        ),
+    )
+    workload.create()
+    time.sleep(config.warmup_seconds)
+
+    kills = 0
+    leader_changes = 0
+    first_writes: list[float] = []
+    recoveries: list[float] = []
+    pending_seen: set[str] = set()
+    restarts_before = _container_restarts(variant)
+    deadline = time.monotonic() + duration
+    try:
+        while time.monotonic() < deadline:
+            old = variant.primary_pod()
+            started = time.monotonic()
+            variant.kubectl.delete_pod(old, wait=False)
+            elapsed, error = wait_service_write(
+                variant, timeout=config.failover_timeout, started=started
+            )
+            if elapsed >= 0:
+                first_writes.append(elapsed)
+            else:
+                anomalies.append(
+                    {
+                        "kill": kills + 1,
+                        "kind": "write_timeout",
+                        "error": error[:300],
+                    }
+                )
+            try:
+                new = variant.wait_for_new_primary(old, timeout=60)
+            except (KubectlError, TimeoutError):
+                new = None
+            if new and new != old:
+                leader_changes += 1
+            last_pending = pending_pods(variant.kubectl, name)
+            if last_pending:
+                pending_seen.update(last_pending)
+                anomalies.append(
+                    {"kill": kills + 1, "kind": "pending", "pods": last_pending}
+                )
+            try:
+                variant.wait_healthy(timeout=config.recovery_timeout)
+                recoveries.append(time.monotonic() - started)
+            except (KubectlError, TimeoutError):
+                anomalies.append({"kill": kills + 1, "kind": "not_healthy"})
+            kills += 1
+            next_kill = started + interval
+            while time.monotonic() < next_kill and time.monotonic() < deadline:
+                time.sleep(1)
+    finally:
+        workload.stop()
+        try:
+            workload.wait_finished(timeout=config.recovery_timeout)
+        except TimeoutError:
+            pass
+
+    summary = workload.summary()
+    workload.delete()
+    present, present_error = read_present_seqs(variant)
+    from lab.rpo import compute_loss
+
+    loss = compute_loss(summary.confirmed, present, summary.errors)
+    overlap = writer_identity_report(summary.events)
+    restarts_after = _container_restarts(variant)
+    final_pending = pending_pods(variant.kubectl, name)
+    try:
+        wal = variant.psql(
+            "SELECT pg_size_pretty(sum(size)) FROM pg_ls_waldir()",
+            database="postgres",
+        ).strip()
+    except (KubectlError, TimeoutError):
+        wal = "unavailable"
+
+    invariants.update(
+        {
+            "writer_log": loss.confirmed_total > 0,
+            "present_read": bool(present),
+            "single_primary": not variant.split_brain(),
+            "no_pending": not final_pending,
+        }
+    )
+    metrics.update(
+        {
+            "kills": kills,
+            "leader_changes": leader_changes,
+            "first_write": _distribution(first_writes),
+            "recovery": _distribution(recoveries),
+            "pending_pods": sorted(pending_seen),
+            "final_pending": final_pending,
+            "container_restarts": restarts_after - restarts_before,
+            "wal_size": wal,
+            "present_error": present_error,
+            "overlap_seconds": overlap["overlap_seconds"],
+            "acked_on_old_after_promotion": overlap["acked_on_old_after_promotion"],
+            "writer_identities": overlap["identities"],
+            "errors_by_kind": loss.errors_by_kind,
+            "anomalies": anomalies[:50],
+            **loss.to_dict(),
+        }
+    )
+    report.add_scenario(
+        name,
+        "soak",
+        "pass" if all(invariants.values()) else "fail",
+        metrics=metrics,
+        invariants=invariants,
+    )
+
+
+def _container_restarts(variant) -> int:
+    total = 0
+    try:
+        pods = variant.kubectl.pods()
+    except (KubectlError, TimeoutError):
+        return 0
+    for pod in pods:
+        if not pod.name.startswith(variant.name):
+            continue
+        for status in (pod.raw.get("status") or {}).get("containerStatuses") or []:
+            total += int(status.get("restartCount") or 0)
+    return total
 
 
 def main() -> int:
@@ -1734,6 +2512,9 @@ def main() -> int:
             "sync-commit",
             "rpo",
             "zone-outage",
+            "lag-failover",
+            "soak",
+            "pool-mode",
             "load",
             "backup",
             "all",
@@ -1744,6 +2525,27 @@ def main() -> int:
         "--zone",
         default="",
         help="зона для zone-outage, например ru-central1-a",
+    )
+    parser.add_argument(
+        "--pool-mode",
+        choices=["", "session", "transaction"],
+        default="",
+        help="режим пулера для load: session или transaction (issue #81)",
+    )
+    parser.add_argument(
+        "--delay",
+        default="",
+        help="задержка сети в lag-failover, например 300ms (issue #64)",
+    )
+    parser.add_argument(
+        "--duration",
+        default="",
+        help="длительность soak, например 30m или 1800 (issue #68)",
+    )
+    parser.add_argument(
+        "--kill-interval",
+        default="",
+        help="интервал удаления primary в soak, например 90s (issue #68)",
     )
     parser.add_argument("--no-install", action="store_true")
     parser.add_argument(
@@ -1816,6 +2618,14 @@ def main() -> int:
         config = replace(config, load_paths=paths)
     if args.sync_commit:
         config = replace(config, load_sync_commit=args.sync_commit)
+    if args.pool_mode:
+        config = replace(config, pool_mode=args.pool_mode)
+    if args.delay:
+        config = replace(config, lag_delay=args.delay)
+    if args.duration:
+        config = replace(config, soak_duration=parse_duration(args.duration))
+    if args.kill_interval:
+        config = replace(config, soak_kill_interval=parse_duration(args.kill_interval))
     selected = tuple(v.strip() for v in args.variants.split(",") if v.strip()) or None
     report = RunReport(
         run={
@@ -1872,6 +2682,26 @@ def main() -> int:
         for variant in variants.values():
             zone_outage(variant, report, config, args.zone)
 
+    if args.command == "lag-failover":
+        for variant in variants.values():
+            lag_failover(variant, report, config, args.delay or config.lag_delay)
+
+    if args.command == "soak":
+        for variant in variants.values():
+            soak(
+                variant,
+                report,
+                config,
+                config.soak_duration,
+                config.soak_kill_interval,
+            )
+
+    if args.command == "pool-mode":
+        for variant in variants.values():
+            pool_mode_probes(variant, report, config)
+            if (config.pool_mode or "transaction") == "transaction":
+                pool_failover(variant, report, config, "transaction")
+
     if args.command == "load":
         if len(variants) > 1:
             print(
@@ -1880,6 +2710,21 @@ def main() -> int:
                 file=sys.stderr,
             )
         for variant in variants.values():
+            if config.pool_mode:
+                try:
+                    actual = variant.ensure_pool_mode(config.pool_mode)
+                except (KubectlError, TimeoutError, NotImplementedError) as exc:
+                    print(
+                        f"[{variant.name}] не удалось переключить пулер в "
+                        f"{config.pool_mode}: {exc}",
+                        file=sys.stderr,
+                    )
+                    actual = variant.pooler_mode() or "unknown"
+                print(
+                    f"[{variant.name}] pool_mode: {actual} "
+                    f"(запрошен {config.pool_mode})",
+                    flush=True,
+                )
             seen_hosts: set[str] = set()
             for path in config.load_paths:
                 host = (

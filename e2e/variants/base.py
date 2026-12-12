@@ -318,6 +318,61 @@ class Variant(ABC):
         """Хост пулера, если вариант его разворачивает."""
         return None
 
+    def pooler_probe_endpoint(self) -> str:
+        """Адрес одного процесса пулера для пары setup/check в pool-mode.
+
+        Сервис с тремя подами пулера балансирует соединения, поэтому для
+        проверки утечки состояния между клиентами нужен один pod IP.
+        Варианты с пулером-sidecar переопределяют метод: у них сервис уже
+        ведёт на один под.
+        """
+
+        host = self.pgbouncer_host()
+        if not host:
+            return ""
+        service = host.split(".")[0]
+        try:
+            endpoints = self.kubectl.get("endpoints", service)
+        except KubectlError:
+            return host
+        for subset in endpoints.raw.get("subsets") or []:
+            for address in subset.get("addresses") or []:
+                ip = address.get("ip")
+                if ip:
+                    return ip
+        return host
+
+    # -- режим пулера (issue #81) -----------------------------------------
+
+    def pooler_mode(self) -> str | None:
+        """Текущий pool_mode из CR или конфигурации пулера."""
+
+        return None
+
+    def set_pool_mode(self, mode: str) -> None:
+        """Патчит CR пулера. Перезапуск подов делает restart_pooler()."""
+
+        raise NotImplementedError(f"{self.name}: смена pool_mode не реализована")
+
+    def restart_pooler(self, *, timeout: float | None = None) -> None:
+        """Перезапускает поды пулера и ждёт готовности Deployment."""
+
+        raise NotImplementedError(f"{self.name}: перезапуск пулера не реализован")
+
+    def ensure_pool_mode(self, mode: str) -> str:
+        """Приводит пулер к режиму и возвращает фактическое значение.
+
+        Пулер перезапускается только при реальной смене режима: лишний
+        рестарт перед нагрузкой искажает замер и рвёт сессии.
+        """
+
+        before = self.pooler_mode()
+        if before == mode:
+            return before
+        self.set_pool_mode(mode)
+        self.restart_pooler()
+        return self.pooler_mode() or "unknown"
+
     def client_config(
         self,
         *,

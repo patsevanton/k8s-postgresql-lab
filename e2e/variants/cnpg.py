@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import json
+
 from lab.cluster import KubectlError
 from variants.base import Variant
 
@@ -107,3 +109,43 @@ class CloudNativePG(Variant):
 
     def pgbouncer_host(self) -> str:
         return f"cnpg-pooler.{self.config.namespace}.svc.cluster.local"
+
+    def pooler_mode(self) -> str | None:
+        try:
+            pooler = self.kubectl.get("pooler", "cnpg-pooler")
+        except KubectlError:
+            return None
+        pgbouncer = (pooler.raw.get("spec") or {}).get("pgbouncer") or {}
+        return pgbouncer.get("poolMode")
+
+    def set_pool_mode(self, mode: str) -> None:
+        self.kubectl.run(
+            [
+                "patch",
+                "pooler",
+                "cnpg-pooler",
+                "--type=merge",
+                "-p",
+                json.dumps({"spec": {"pgbouncer": {"poolMode": mode}}}),
+            ],
+            namespace=self.config.namespace,
+        )
+
+    def restart_pooler(self, *, timeout: float | None = None) -> None:
+        # Пулер раскидан по зонам жёстким spread с maxSkew 1 и
+        # DoNotSchedule. Rolling update создаёт новый под в зоне, где уже
+        # стоит старый, и он не планируется, пока не уйдёт старый; деплой
+        # встаёт на несколько минут. Удаление подов сразу освобождает зоны,
+        # и новые поды поднимаются по одному в каждой.
+        timeout = timeout or 300
+        self.kubectl.run(
+            ["delete", "pod", "-l", "cnpg.io/poolerName=cnpg-pooler",
+             "--ignore-not-found", "--timeout=180s"],
+            timeout=200,
+            namespace=self.config.namespace,
+        )
+        self.kubectl.run(
+            ["rollout", "status", "deployment/cnpg-pooler", f"--timeout={int(timeout)}s"],
+            timeout=timeout + 30,
+            namespace=self.config.namespace,
+        )
