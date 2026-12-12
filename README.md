@@ -58,7 +58,7 @@
 | `cnpg` | `topologySpreadConstraints` | `topology.kubernetes.io/zone` | `DoNotSchedule` | 1 | `cnpg.io/poolerName: cnpg-pooler` | `operators/cnpg/pooler.yaml` |
 | `zalando` | ограничения по зоне нет: оператор не прокидывает `spec.topologySpreadConstraints` в Deployment пулера ([#3273](https://github.com/zalando/postgres-operator/issues/3273)), все три реплики могут оказаться в одной зоне | — | — | — | — | CR `operators/zalando/postgres-cluster.yaml`; upstream #3273 |
 | `percona` | жёсткая `podAntiAffinity` только по зоне, без хоста; PGO дополнительно добавляет мягкий spread по зоне и хосту (`ScheduleAnyway`) | зона | — (anti-affinity) | — | `postgres-operator.crunchydata.com/cluster: percona`, `postgres-operator.crunchydata.com/role: pgbouncer` | `operators/percona/postgres-cluster.yaml` |
-| `stackgres` | отдельных подов нет: PgBouncer — sidecar в поде с базой и наследует его планирование | — | — | — | — | `operators/stackgres/postgres-cluster.yaml` |
+| `stackgres` | отдельных подов нет: PgBouncer — sidecar в поде с базой и наследует его планирование | `topology.kubernetes.io/zone` | `DoNotSchedule` | 1 | `app: StackGresCluster`, `stackgres.io/cluster-name: stackgres` | `operators/stackgres/postgres-cluster.yaml` |
 
 **PDB — поды PostgreSQL.** Бюджет ограничивает только добровольное вытеснение при `drain`; к отказу зоны он не относится.
 
@@ -76,7 +76,7 @@
 | `cnpg` | отдельный манифест | `maxUnavailable` | 1 | `cnpg.io/poolerName: cnpg-pooler` | `operators/cnpg/poddisruptionbudget-pooler.yaml` |
 | `zalando` | отдельный манифест | `maxUnavailable` | 1 | `application: db-connection-pooler`, `connection-pooler: zalando-pooler` | `operators/zalando/poddisruptionbudget-pooler.yaml` |
 | `percona` | PGO из `proxy.pgBouncer.minAvailable` | `minAvailable` | 2 | `postgres-operator.crunchydata.com/cluster: percona`, `postgres-operator.crunchydata.com/role: pgbouncer` | оператор, отдельного манифеста нет |
-| `stackgres` | не нужен: PgBouncer — sidecar и вытесняется вместе с подом | — | — | — | — |
+| `stackgres` | отдельных подов нет: PgBouncer — sidecar и вытесняется вместе с подом, поэтому наследует PDB подов с базой | `maxUnavailable` | 1 | `app: StackGresCluster`, `stackgres.io/cluster-name: stackgres`, `stackgres.io/cluster: "true"` | `operators/stackgres/poddisruptionbudget.yaml` |
 
 Жёсткий spread держит по одному поду данных в каждой зоне, но под с зональным PVC после отказа зоны остаётся `Pending`, пока зона не вернётся; пулеры без PVC пересоздаются в живых зонах. Подробнее — в разделе «Отказ пода, узла и зоны».
 
