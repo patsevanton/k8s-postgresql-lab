@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import time
 
 from lab.cluster import KubectlError
@@ -142,6 +143,85 @@ class StackGres(Variant):
         # Envoy в пулер этого же пода. Отдельного хоста пулера нет, поэтому
         # клиентский путь и путь через пулер здесь совпадают.
         return self.service_host
+
+    def pooler_probe_endpoint(self) -> str:
+        # Сервис StackGres уже указывает на primary, и pgbouncer — sidecar
+        # этого же пода. Pod IP здесь брать нельзя: при перекатке пода он
+        # меняется, а DNS-имя сервиса остаётся стабильным.
+        return self.pgbouncer_host()
+
+    def pooler_mode(self) -> str | None:
+        try:
+            config = self.kubectl.get("sgpoolingconfig", "stackgres")
+        except KubectlError:
+            return None
+        spec = config.raw.get("spec") or {}
+        pgbouncer = spec.get("pgBouncer") or {}
+        ini = pgbouncer.get("pgbouncer.ini") or {}
+        section = ini.get("pgbouncer") or {}
+        return section.get("pool_mode")
+
+    def set_pool_mode(self, mode: str) -> None:
+        self.kubectl.run(
+            [
+                "patch",
+                "sgpoolingconfig",
+                "stackgres",
+                "--type=merge",
+                "-p",
+                json.dumps(
+                    {
+                        "spec": {
+                            "pgBouncer": {
+                                "pgbouncer.ini": {"pgbouncer": {"pool_mode": mode}}
+                            }
+                        }
+                    }
+                ),
+            ],
+            namespace=self.config.namespace,
+        )
+        self._requested_pool_mode = mode
+
+    def restart_pooler(self, *, timeout: float | None = None) -> None:
+        # Пулер — sidecar в подах с данными. Менеджер StackGres сам
+        # перекатывает поды после правки SGPoolingConfig, а StatefulSet
+        # использует OnDelete: `kubectl rollout status` для него не работает.
+        # Поэтому ждём, пока в pgbouncer.ini каждого пода появится режим.
+        timeout = timeout or 900
+        mode = getattr(self, "_requested_pool_mode", None)
+        if mode:
+            def applied() -> bool:
+                pods = self.data_pods()
+                if not pods:
+                    return False
+                for pod in pods:
+                    try:
+                        output = self.kubectl.exec(
+                            pod,
+                            ["grep", "-E", "^pool_mode", "/etc/pgbouncer/pgbouncer.ini"],
+                            container="pgbouncer",
+                            timeout=20,
+                            check=False,
+                        )
+                    except (KubectlError, TimeoutError):
+                        return False
+                    if f"pool_mode = {mode}" not in output:
+                        return False
+                return True
+
+            self.kubectl.wait_for(
+                applied,
+                timeout=timeout,
+                interval=5,
+                description=f"pgbouncer в подах StackGres перешёл в {mode}",
+            )
+            # Менеджер может перекатить под уже после того, как в файле
+            # появился новый режим. Даём перекатке закончиться, иначе
+            # следующий клиент попадёт в перезапускаемый под и проверка
+            # утечки состояния даст ложный отрицательный результат.
+            time.sleep(20)
+        self.wait_ready(timeout=timeout)
 
     def wait_ready(self, timeout: float | None = None) -> None:
         # Базовый wait_ready ждёт Deployment пулера по имени хоста. У StackGres

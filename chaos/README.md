@@ -14,7 +14,8 @@ helm repo update
 helm install chaos-mesh chaos-mesh/chaos-mesh \
   --version 2.8.9 -n chaos-mesh --create-namespace \
   -f chaos/values.yaml
-kubectl -n chaos-mesh rollout status deployment/chaos-mesh-controller-manager
+kubectl apply -f chaos/rbac-remotecluster.yaml
+kubectl -n chaos-mesh rollout status deployment/chaos-controller-manager
 kubectl -n chaos-mesh get pods
 ```
 
@@ -23,6 +24,13 @@ kubectl -n chaos-mesh get pods
 только namespace стенда, dashboard и DNS-сервер выключены, `chaos-daemon`
 настроен на containerd. ClusterRole чарт всё равно создаёт: заменить его на
 Role он не умеет, это ограничение самого чарта, а не стенда.
+
+В 2.8.9 этого мало: кэш controller-manager смотрит cluster-scoped
+`RemoteCluster`, а ClusterRole при `clusterScoped: false` не даёт на него
+прав. Без `chaos/rbac-remotecluster.yaml` под падает в CrashLoop с
+`cannot list resource "remoteclusters" ... at the cluster scope`, и вебхук
+отвечает `no endpoints available`. Отдельная ClusterRole только читает
+RemoteCluster; Helm-объект она не трогает и переживает `helm upgrade`.
 
 Проверка, что daemon поднялся на всех узлах:
 
@@ -75,7 +83,7 @@ kubectl -n chaos-mesh get pods -l app.kubernetes.io/component=chaos-daemon -o wi
 | `pod-failure <вариант> [длит.]` | под primary остаётся, но контейнеры заменены на pause | readiness, Lease/Patroni DCS, поведение пулера, возврат после duration |
 | `primary-partition <вариант> [длит.]` | изолирует primary от реплик данных и реплики от S3, API server доступен | деградация sync-режима, лаг, `pg_stat_wal_receiver`, остаётся ли один primary |
 | `zone-partition <зона> [длит.]` | изолирует сеть подов стенда в зоне от подов в остальных зонах и от S3 | потерю связи primary с репликами, кворум, окно записи, `receive_lsn`/`replay_lsn`, возврат после duration; это **не** отказ зоны |
-| `node-fence <вариант> <узел> [длит.]` | привилегированный под с `hostNetwork` режет на узле исходящий TCP 443/6443 к API server; поды и сеть подов живы | отказ записи на старом primary по его IP, окно записи через сервис, сколько подов пишут одновременно по ходу окна (`max_writable_primaries`, `two_primary_from_s`) и после снятия правил, возврат после duration |
+| `node-fence <вариант> <узел> [длит.]` | привилегированный под с `hostNetwork` режет на узле исходящий TCP 443/6443 к API server и входящий 5432 от подов реплик (кроме проверяющего); поды и сеть подов живы | отказ записи на старом primary по его IP, окно записи через сервис, окно двух primary по ledger'у (`overlap_seconds`, `acked_on_old_after_promotion`) и по опросу ролей (`max_writable_primaries`, `two_primary_from_s`), возврат после duration |
 | `delay <вариант> [задержка] [длит.]` | добавляет latency на всех подах данных варианта | p50/p99 коммита, очередь pgBouncer, таймауты клиентов |
 | `stress <вариант> [длит.]` | грузит CPU на primary | троттлинг, продление Lease, ложный failover |
 
@@ -128,15 +136,26 @@ kubelet, и доступ к диску. Результаты этих двух �
   сценарий с потерей диска требует отдельного стенда и бэкапов.
 - **Fencing при split-brain.** `primary-partition` рвёт связь primary с
   репликами и S3, но не с API server. Fencing проверяет `node-fence`: он
-  режет узлу исходящий трафик к API server, поэтому потерявший Lease primary
-  действительно перестаёт принимать записи; это проверяется прямым
-  подключением к старому primary по его IP. `node-fence` работает только с
+  режет узлу исходящий трафик к API server и входящий PostgreSQL-трафик от
+  реплик, поэтому потерявший Lease primary действительно перестаёт
+  принимать записи; это проверяется прямым подключением к старому primary по
+  его IP (проверяющий под исключён из правил). `node-fence` работает только с
   доступом к API server с рабочей станции и не входит в регулярный
   `e2e`-прогон. Пока действует изоляция, команда раз в пять секунд считает
   поды с `pg_is_in_recovery() = f` и печатает худший момент
-  (`max_writable_primaries`, `two_primary_from_s`). Это замер окна двух
+  (`max_writable_primaries`, `two_primary_from_s`). Дополнительно каждая
+  прямая и сервисная запись пишется в ledger с `inet_server_addr()`,
+  `pg_postmaster_start_time()` и timeline: `overlap_seconds` показывает,
+  сколько секунд старый primary подтверждал записи после первого ответа
+  нового, а `acked_on_old_after_promotion` — сколько таких записей. Опрос
+  ролей этого не видит: к моменту опроса старый под уже может быть понижён,
+  хотя клиент только что получил от него подтверждение. Это замер окна двух
   primary из issue #63: старый primary жив и пишет, пока оператор его не
-  остановит, а новый уже повышен.
+  остановит, а новый уже повышен. Обе проверки завершают эксперимент с
+  ошибкой, если окно найдено. Время в ledger'е серверное: при заметном
+  расхождении часов узлов `overlap_seconds` искажается, поэтому в отчёт
+  выводятся сами epoch'и первого ответа нового primary и последней записи
+  старого.
 - **Отказ control plane.** Мастер Kubernetes зональный в `ru-central1-d`.
   Если узел зоны `d` выключится, вместе с ним уйдёт API server: это уже
   проверка отказа control plane, а не кворума данных, и автоматического

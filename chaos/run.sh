@@ -607,10 +607,12 @@ probe_pod_for() {
 cmd_node_fence() {
     local variant="${1:-}" target="${2:-}" duration pod node primary name
     local secret key user db container service password old old_ip
-    local probe rc err first_service_fail="" first_direct_fail=""
+    local probe out first_service_fail="" first_direct_fail=""
     local direct_error="" fenced_s="" recovered_s="" role="unknown"
     local writable=0 data_pod value
     local max_writable=0 two_primary_at="" tick=0
+    local ledger overlap_s acked_old first_new_s last_old_s fence_identity
+    local probe_ip replica_ips
     local fence_delay="${CHAOS_FENCE_DELAY:-10}"
 
     [[ -n "$variant" && -n "$target" ]] ||
@@ -659,9 +661,19 @@ cmd_node_fence() {
             -h "$host" -U "$user" -d "$db" -c "$sql" 2>&1
     }
 
+    # Каждая подтверждённая запись несёт идентичность сервера: адрес, время
+    # старта postmaster и timeline (issue #63). По ledger'у видно, принимал ли
+    # старый primary записи уже после повышения нового, — проверка ролей в
+    # один момент это окно пропускает.
+    fence_identity="extract(epoch from clock_timestamp()) || '|' || coalesce(cast(inet_server_addr() as text), 'local') || '|' || extract(epoch from pg_postmaster_start_time()) || '|' || case when has_function_privilege('pg_control_checkpoint()', 'execute') then (select cast(timeline_id as text) from pg_control_checkpoint()) else '' end"
+
     psql_probe() {
-        psql_sql "$1" "insert into fence_probe(note) values ('node-fence')"
+        psql_sql "$1" "insert into fence_probe(note) values ('node-fence') returning $fence_identity"
     }
+
+    ledger="$(mktemp "${TMPDIR:-/tmp}/node-fence-ledger.XXXXXX")"
+    NODE_FENCE_LEDGER="$ledger"
+    trap 'rm -f "${NODE_FENCE_LEDGER:-}"' EXIT
 
     info "$variant: готовлю таблицу fence_probe через сервис $service"
     local create_sql="create table if not exists fence_probe (id bigserial primary key, ts timestamptz default now(), note text)"
@@ -672,8 +684,19 @@ cmd_node_fence() {
     psql_probe "$service" >/dev/null ||
         die "$variant: не удалось писать в $service до эксперимента"
 
+    probe_ip="$(kubectl -n "$NAMESPACE" get pod "$probe" \
+        -o jsonpath='{.status.podIP}' 2>/dev/null || true)"
+    [[ -n "$probe_ip" ]] || die "$variant: у проверяющего пода $probe нет IP"
+    replica_ips=""
+    for data_pod in $(data_pods "$variant"); do
+        [[ "$data_pod" == "$old" ]] && continue
+        value="$(kubectl -n "$NAMESPACE" get pod "$data_pod" \
+            -o jsonpath='{.status.podIP}' 2>/dev/null || true)"
+        [[ -n "$value" ]] && replica_ips+="$value "
+    done
+
     name="$(unique_name node-fence "$variant")"
-    info "$variant: узел $node теряет API server на $duration; primary $old ($old_ip)"
+    info "$variant: узел $node теряет API server и реплики на $duration; primary $old ($old_ip)"
     kubectl apply -f - <<EOF
 apiVersion: v1
 kind: Pod
@@ -700,17 +723,37 @@ spec:
           drop_rule() {
             chroot /host /bin/sh -c 'iptables -D OUTPUT -p tcp -m multiport --dports 443,6443 -j DROP' 2>/dev/null
           }
+          # Репликация и клиенты ходят в PostgreSQL по 5432 с адресов подов.
+          # Проверяющему поду оставляем исключение: по нему видно, что старый
+          # primary действительно принимает коммиты, а не просто жив.
+          drop_replica() {
+            chroot /host /bin/sh -c "iptables -I INPUT 1 -s $probe_ip -p tcp --dport 5432 -j ACCEPT"
+            for ip in $replica_ips; do
+              chroot /host /bin/sh -c "iptables -I INPUT 2 -s \$ip -p tcp --dport 5432 -j DROP"
+            done
+          }
+          undrop_replica() {
+            removed=1
+            for ip in $replica_ips; do
+              chroot /host /bin/sh -c "iptables -D INPUT -s \$ip -p tcp --dport 5432 -j DROP" 2>/dev/null && removed=0
+            done
+            chroot /host /bin/sh -c "iptables -D INPUT -s $probe_ip -p tcp --dport 5432 -j ACCEPT" 2>/dev/null && removed=0
+            return \$removed
+          }
           cleanup() {
             while drop_rule; do :; done
+            while undrop_replica; do :; done
             echo "UNFENCED \$(date +%s)"
           }
           trap cleanup EXIT TERM INT
           # Снимаем хвосты прошлого запуска: дубль правила пережил бы cleanup.
           while drop_rule; do :; done
+          while undrop_replica; do :; done
           # Пауза до правил: kubelet успевает отчитаться, что под Ready, а
           # скрипт — увидеть это через API до изоляции узла.
           sleep $fence_delay
           chroot /host /bin/sh -c 'iptables -I OUTPUT 1 -p tcp -m multiport --dports 443,6443 -j DROP'
+          drop_replica
           echo "FENCED \$(date +%s)"
           sleep $seconds
       volumeMounts:
@@ -734,14 +777,17 @@ EOF
 
     local started="$SECONDS"
     while (( SECONDS - started < seconds )); do
-        if ! psql_probe "$service" >/dev/null 2>&1; then
+        if out="$(psql_probe "$service" 2>&1)"; then
+            printf 'service|%s\n' "$(tr -d '[:space:]' <<< "$out")" >> "$ledger"
+        else
             [[ -z "$first_service_fail" ]] && first_service_fail=$(( SECONDS - started ))
         fi
-        err="$(psql_probe "$old_ip" 2>&1)" && rc=0 || rc=$?
-        if (( rc != 0 )); then
+        if out="$(psql_probe "$old_ip" 2>&1)"; then
+            printf 'direct|%s\n' "$(tr -d '[:space:]' <<< "$out")" >> "$ledger"
+        else
             if [[ -z "$first_direct_fail" ]]; then
                 first_direct_fail=$(( SECONDS - started ))
-                direct_error="$(head -c 200 <<< "$err" | tr '\n' ' ')"
+                direct_error="$(head -c 200 <<< "$out" | tr '\n' ' ')"
             fi
         fi
         # Раз в пять секунд считаем пишущие поды: конечное состояние
@@ -814,11 +860,37 @@ EOF
 
     kubectl -n "$NAMESPACE" delete pod "$name" --ignore-not-found --wait=false >/dev/null 2>&1 || true
 
+    # Ledger разбирается awk'ом: old_id — идентичность старого primary из
+    # прямых успешных записей, new_id — первый ответ сервиса уже от другого
+    # сервера. Всё, что старый primary подтвердил после этого момента, и есть
+    # окно двух primary.
+    overlap_s="0.000"; acked_old=0; first_new_s="none"; last_old_s="none"
+    if [[ -s "$ledger" ]]; then
+        read -r overlap_s acked_old first_new_s last_old_s < <(awk -F'|' '
+            {
+                kind=$1; epoch=$2+0; id=$3"|"$4"|"$5;
+                if (kind=="direct" && old_id=="") old_id=id;
+                if (kind=="direct" && id==old_id) last_old=epoch;
+                if (kind=="service" && old_id!="" && id!=old_id && new_id=="") {
+                    new_id=id; first_new=epoch
+                }
+                if (kind=="direct" && new_id!="" && id==old_id && epoch>first_new) acked++;
+            }
+            END {
+                overlap = (new_id!="" && last_old>first_new) ? last_old-first_new : 0;
+                printf "%.3f %d %s %s\n", overlap, acked+0,
+                    (new_id=="" ? "none" : sprintf("%.3f", first_new)),
+                    (last_old=="" ? "none" : sprintf("%.3f", last_old));
+            }' "$ledger")
+    fi
+
     echo "==> node-fence: итог"
     printf 'variant: %s\n' "$variant"
     printf 'node: %s\n' "$node"
     printf 'old_primary: %s\n' "$old"
     printf 'old_primary_ip: %s\n' "$old_ip"
+    printf 'probe_ip: %s\n' "$probe_ip"
+    printf 'replica_ips: %s\n' "${replica_ips% }"
     printf 'fenced_s: %s\n' "$fenced_s"
     printf 'service_write_failed_after_s: %s\n' "${first_service_fail:-none}"
     printf 'old_primary_write_failed_after_s: %s\n' "${first_direct_fail:-none}"
@@ -828,9 +900,16 @@ EOF
     printf 'writable_primaries: %s\n' "$writable"
     printf 'max_writable_primaries: %s\n' "$max_writable"
     printf 'two_primary_from_s: %s\n' "${two_primary_at:-none}"
+    printf 'first_new_primary_write_epoch: %s\n' "$first_new_s"
+    printf 'last_old_primary_write_epoch: %s\n' "$last_old_s"
+    printf 'overlap_seconds: %s\n' "$overlap_s"
+    printf 'acked_on_old_after_promotion: %s\n' "$acked_old"
 
     if [[ "$first_direct_fail" == "" ]]; then
-        die "$variant: старый primary продолжал принимать записи после потери API server"
+        die "$variant: старый primary продолжал принимать записи после потери API server и реплик"
+    fi
+    if (( acked_old > 0 )); then
+        die "$variant: старый primary подтвердил $acked_old записей после повышения нового (overlap ${overlap_s}s)"
     fi
     if (( writable > 1 )); then
         die "$variant: пишущих primary $writable, ожидался один"

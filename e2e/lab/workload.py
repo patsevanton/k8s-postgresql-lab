@@ -15,7 +15,9 @@
 `INSERT ... ON CONFLICT DO NOTHING` нужен для повторов: если соединение
 оборвалось после коммита, но до ответа, повтор той же строки не падает с
 duplicate key, а возвращает `count(*) = 0`. Такой ответ тоже считается
-подтверждением — строка уже лежит в таблице.
+подтверждением — строка уже лежит в таблице. Для ledger'а идентичности
+(issue #63) он новым подтверждением не считается: строку принял не тот
+сервер, который ответил, поэтому доказательством записи на нём не служит.
 """
 
 from __future__ import annotations
@@ -58,9 +60,17 @@ stop_psql() {
   if [ -n "${PSQL[1]:-}" ]; then eval "exec ${PSQL[1]}>&-" 2>/dev/null || true; fi
 }
 
+# Кроме отметки времени в ответе едет идентичность сервера: адрес, время
+# старта postmaster и timeline (issue #63). По ним ledger показывает, что
+# подтверждённая запись пришла от старого primary уже после повышения нового,
+# то есть окно двух primary, которое проверка ролей в один момент не видит.
+# timeline читается только при наличии привилегии: без неё поле пустое, а
+# вставка не падает.
+IDENTITY_SQL="cast(inet_server_addr() as text), extract(epoch from pg_postmaster_start_time()), case when has_function_privilege('pg_control_checkpoint()', 'execute') then (select cast(timeline_id as text) from pg_control_checkpoint()) else '' end"
+
 send_insert() {
-  printf "with ins as (insert into e2e.writer(thread, seq, payload) values (%d, %d, repeat('x', %d)) on conflict (thread, seq) do nothing returning 1) select extract(epoch from clock_timestamp()), count(*) from ins;\n" \
-    "$thread" "$1" "$PAYLOAD_BYTES"
+  printf "with ins as (insert into e2e.writer(thread, seq, payload) values (%d, %d, repeat('x', %d)) on conflict (thread, seq) do nothing returning 1) select extract(epoch from clock_timestamp()), count(*), %s from ins;\n" \
+    "$thread" "$1" "$PAYLOAD_BYTES" "$IDENTITY_SQL"
 }
 
 start_psql
@@ -74,7 +84,7 @@ while [ ! -e /tmp/stop ]; do
     continue
   fi
   if IFS= read -r -t "$read_timeout" line <&"${PSQL[0]}"; then
-    echo "CONFIRMED $thread $n ${line%%|*}"
+    echo "CONFIRMED $thread $n $line"
     seq=$((seq + 1))
   else
     rc=$?

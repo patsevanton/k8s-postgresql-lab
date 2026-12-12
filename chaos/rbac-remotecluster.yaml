@@ -1,0 +1,34 @@
+# Chaos Mesh 2.8.9 в namespace-scoped режиме ставит controller-manager
+# в CrashLoop: его кэш всё равно смотрит cluster-scoped RemoteCluster, а
+# ClusterRole чарта при clusterScoped: false даёт только nodes, PV и
+# subjectaccessreviews. В логах — "cannot list resource remoteclusters".
+#
+# Отдельная ClusterRole не правит Helm-объект и переживает `helm upgrade`.
+# Права только на чтение RemoteCluster: сам сценарий их не использует,
+# но без них контроллер не стартует.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: chaos-mesh-remotecluster-read
+rules:
+  - apiGroups:
+      - chaos-mesh.org
+    resources:
+      - remoteclusters
+    verbs:
+      - get
+      - list
+      - watch
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: chaos-mesh-remotecluster-read
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: chaos-mesh-remotecluster-read
+subjects:
+  - kind: ServiceAccount
+    name: chaos-controller-manager
+    namespace: chaos-mesh

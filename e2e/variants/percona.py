@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import json
+
 from lab.cluster import KubectlError
 from lab.config import Config
 from variants.base import Variant
@@ -91,3 +93,83 @@ class Percona(Variant):
 
     def pgbouncer_host(self) -> str:
         return f"percona-pgbouncer.{self.config.namespace}.svc.cluster.local"
+
+    def pooler_mode(self) -> str | None:
+        # PGO не выносит pool_mode в отдельное поле: значение лежит в
+        # config.global и уходит в pgbouncer.ini как есть. Если ключа нет,
+        # действует дефолт PgBouncer — session.
+        try:
+            cluster = self.kubectl.get("perconapgcluster", "percona")
+        except KubectlError:
+            return None
+        proxy = (cluster.raw.get("spec") or {}).get("proxy") or {}
+        pgbouncer = proxy.get("pgBouncer") or {}
+        config = pgbouncer.get("config") or {}
+        global_config = config.get("global") or {}
+        return global_config.get("pool_mode") or "session"
+
+    def set_pool_mode(self, mode: str) -> None:
+        self.kubectl.run(
+            [
+                "patch",
+                "perconapgcluster",
+                "percona",
+                "--type=merge",
+                "-p",
+                json.dumps(
+                    {
+                        "spec": {
+                            "proxy": {
+                                "pgBouncer": {
+                                    "config": {"global": {"pool_mode": mode}}
+                                }
+                            }
+                        }
+                    }
+                ),
+            ],
+            namespace=self.config.namespace,
+        )
+
+    def restart_pooler(self, *, timeout: float | None = None) -> None:
+        # У PgBouncer обязательная anti-affinity по зоне (не больше одного
+        # пода на зону) и maxUnavailable: 0. Rolling update создаёт четвертый
+        # под, которому нет зоны, и встаёт навсегда; PGO возвращает
+        # maxUnavailable обратно в 0, поэтому патчить стратегию бесполезно.
+        # Удаление Deployment освобождает все зоны, а PGO создаёт его заново.
+        timeout = timeout or 300
+        self.kubectl.run(
+            [
+                "delete",
+                "deployment",
+                "percona-pgbouncer",
+                "--ignore-not-found",
+                "--timeout=120s",
+            ],
+            timeout=140,
+            namespace=self.config.namespace,
+        )
+
+        def recreated() -> bool:
+            try:
+                self.kubectl.get("deployment", "percona-pgbouncer")
+            except KubectlError:
+                return False
+            return True
+
+        self.kubectl.wait_for(
+            recreated,
+            timeout=120,
+            interval=2,
+            description="PGO пересоздал deployment percona-pgbouncer",
+        )
+        self.kubectl.run(
+            [
+                "rollout",
+                "status",
+                "deployment/percona-pgbouncer",
+                f"--timeout={int(timeout)}s",
+            ],
+            timeout=timeout + 30,
+            namespace=self.config.namespace,
+        )

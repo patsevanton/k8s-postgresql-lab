@@ -75,6 +75,9 @@ class Config:
     # Пути нагрузки: service — прямой сервис primary, pgbouncer — пулер.
     # У StackGres пулер это sidecar, и оба пути совпадают: второй пропускается.
     load_paths: tuple[str, ...] = ("service", "pgbouncer")
+    # Режим пулера для прогона: session — базовый, transaction — отдельный
+    # сценарий (issue #81). Значение применяется к CR перед нагрузкой.
+    pool_mode: str = "session"
     # synchronous_commit клиентской сессии для сравнения режимов (issue #65).
     # Пустая строка — дефолт кластера (обычно on).
     load_sync_commit: str = ""
@@ -87,6 +90,14 @@ class Config:
     # Сколько зона остаётся выключенной в zone-outage: короткая остановка
     # проверяет только failover, а не застревание подов на зональных PVC.
     zone_outage_seconds: float = 180.0
+    # lag-failover (issue #64): задержка между primary и репликами и сколько
+    # её держать до отказа. 300 мс на постоянной записи уже копит мегабайты
+    # WAL и переводит Patroni в «нет безопасного кандидата».
+    lag_delay: str = "300ms"
+    lag_seconds: float = 60.0
+    # soak (issue #68): длительность и интервал удаления primary.
+    soak_duration: float = 1800.0
+    soak_kill_interval: float = 90.0
     ready_timeout: float = 600.0
     # Бэкап и восстановление: базовый бэкап 20-гигабайтного PVC и PITR в
     # новый кластер укладываются в полчаса, но на холодном образе плагина
@@ -127,6 +138,12 @@ class Config:
                 f"неизвестный плагин CloudNativePG: {cnpg_plugin} "
                 "(ожидался barman или walg)"
             )
+        pool_mode = os.environ.get("E2E_POOL_MODE", cls.pool_mode)
+        if pool_mode not in {"session", "transaction"}:
+            raise ValueError(
+                f"неизвестный режим пулера: {pool_mode} "
+                "(ожидался session или transaction)"
+            )
         return cls(
             namespace=os.environ.get("E2E_NAMESPACE", cls.namespace),
             variants=variants,
@@ -142,6 +159,7 @@ class Config:
             ),
             load_generators=_env_int("E2E_LOAD_GENERATORS", cls.load_generators),
             load_paths=load_paths,
+            pool_mode=pool_mode,
             load_sync_commit=os.environ.get("E2E_LOAD_SYNC_COMMIT", cls.load_sync_commit),
             sync_commit_block_seconds=_env_float(
                 "E2E_SYNC_COMMIT_BLOCK_SECONDS", cls.sync_commit_block_seconds
@@ -151,6 +169,12 @@ class Config:
             drain_timeout=_env_float("E2E_DRAIN_TIMEOUT", cls.drain_timeout),
             zone_outage_seconds=_env_float(
                 "E2E_ZONE_OUTAGE_SECONDS", cls.zone_outage_seconds
+            ),
+            lag_delay=os.environ.get("E2E_LAG_DELAY", cls.lag_delay),
+            lag_seconds=_env_float("E2E_LAG_SECONDS", cls.lag_seconds),
+            soak_duration=_env_float("E2E_SOAK_DURATION", cls.soak_duration),
+            soak_kill_interval=_env_float(
+                "E2E_SOAK_KILL_INTERVAL", cls.soak_kill_interval
             ),
             ready_timeout=_env_float("E2E_READY_TIMEOUT", cls.ready_timeout),
             backup_timeout=_env_float("E2E_BACKUP_TIMEOUT", cls.backup_timeout),

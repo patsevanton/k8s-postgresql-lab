@@ -21,9 +21,17 @@ python3 run.py failover         # удалить primary и замерить о�
 python3 run.py sync-failover    # удалить sync-реплику и проверить переезд
 python3 run.py sync-commit      # показать обход sync через synchronous_commit
 python3 run.py rpo              # писать под нагрузкой и посчитать потери
+python3 run.py lag-failover --variants cnpg --delay 300ms
+                                # задержка сети, отставание реплик и отказ
+python3 run.py soak --variants cnpg --duration 30m --kill-interval 90s
+                                # серия отказов primary под записью
 python3 run.py zone-outage --zone ru-central1-a --variants cnpg
                                 # остановить узлы зоны и вернуть в строй
 python3 run.py load --variants cnpg  # TPS, p50/p95/p99, лаг
+python3 run.py load --variants cnpg --pool-mode transaction
+                                # то же в transaction-режиме пулера
+python3 run.py pool-mode --variants cnpg --pool-mode transaction
+                                # что ломает transaction: SET, temp, locks
 python3 run.py backup --variants cnpg  # бэкап в S3 и восстановление
 python3 run.py backup --variants cnpg --cnpg-plugin walg
 python3 run.py all              # install + collect + failover + sync-failover
@@ -67,6 +75,11 @@ primary, чтобы клиент не делил CPU с PostgreSQL. Профил
 | `E2E_LOAD_PAYLOAD_BYTES` | `4096` | размер строки в `load` |
 | `E2E_LOAD_GENERATORS` | `0` | число подов-генераторов; `0` — по одному на узел без primary |
 | `E2E_LOAD_PATHS` | `service,pgbouncer` | пути нагрузки: сервис primary и пулер |
+| `E2E_POOL_MODE` | `session` | режим пулера для `load` и `pool-mode`: `session` или `transaction` |
+| `E2E_LAG_DELAY` | `300ms` | задержка `NetworkChaos` в `lag-failover` |
+| `E2E_LAG_SECONDS` | `60` | сколько держать задержку до отказа primary |
+| `E2E_SOAK_DURATION` | `1800` | длительность `soak`, секунды |
+| `E2E_SOAK_KILL_INTERVAL` | `90` | интервал удаления primary в `soak`, секунды |
 | `E2E_DRAIN_TIMEOUT` | `120` | таймаут одного `kubectl drain`, секунды |
 | `E2E_ZONE_OUTAGE_SECONDS` | `180` | сколько зона остаётся выключенной в `zone-outage`, секунды |
 | `E2E_BACKUP_TIMEOUT` | `1800` | ожидание базового бэкапа и WAL-архивации, секунды |
@@ -116,7 +129,33 @@ primary, чтобы клиент не делил CPU с PostgreSQL. Профил
   после failover прямой `kubectl exec` в под из `status.currentPrimary` падает
   на поде, которого уже нет. Если выборка так и не удалась, причина попадает
   в отчёт как `present_error`, а сценарий падает инвариантом `present_read`,
-  а не выдаёт выдуманную потерю.
+  а не выдаёт выдуманную потерю. Каждая подтверждённая строка несёт
+  `inet_server_addr()`, `pg_postmaster_start_time()` и timeline, поэтому в
+  отчёт попадают `overlap_seconds` и `acked_on_old_after_promotion` — окно,
+  в котором старый primary ещё подтверждал записи после повышения нового.
+- `lag-failover` — ставит `NetworkChaos` `delay` между primary и репликами,
+  пишет под нагрузкой, снимает `write_lag`/`flush_lag`/`replay_lag`, затем
+  удаляет primary. Метрики: `max_lag`, `failover_attempted`,
+  `write_window_s`, `recovery_s` и потери подтверждённых строк. Нужен Chaos
+  Mesh; без CRD `NetworkChaos` сценарий пишет `skip`, а если эксперимент не
+  перешёл в `AllInjected`, сценарий падает, а не отчитывается о `pass`. Это не `zone-outage`
+  (узлы живы) и не `primary-partition` (задержка в обе стороны, а не
+  жёсткая изоляция).
+- `soak` — непрерывная запись и удаление primary каждые `--kill-interval`
+  в течение `--duration`. На каждом цикле фиксируются время до первого
+  COMMIT и до готовности, смена лидера, ошибки клиентов, `Pending` поды,
+  рестарты контейнеров и размер WAL; итог — p50/p95/max и список аномалий.
+  Два primary проверяются по ledger'у идентичностей сервера, а не по ролям
+  в один момент.
+- `pool-mode` — патчит CR пулера в `session`/`transaction`, перезапускает
+  поды и прогоняет пробы двумя соединениями через один под пулера: setup
+  создаёт `SET` на сессию, временную таблицу, advisory lock, курсор
+  `WITH HOLD`, prepared statement или `LISTEN`, check смотрит, увидел ли
+  состояние следующий клиент. В `session` серверное соединение закрывается
+  вместе с клиентским, поэтому состояние не переходит; в `transaction` оно
+  возвращается в пул и может достаться чужому клиенту (`leaked_between_clients`).
+  В `transaction` дополнительно удаляет primary под записью через пулер и
+  пишет `first_write_s`, `recovery_s` и ошибки клиента по классам.
 - `zone-outage` — останавливает ВМ узлов выбранной зоны (`yc compute
   instance stop`, `auto_repair` на время сценария выключается), пишет через
   сервис и возвращает зону в строй. Preflight требует, чтобы primary и
@@ -137,6 +176,10 @@ primary, чтобы клиент не делил CPU с PostgreSQL. Профил
   Флаг `client_side_limited` отмечает упор генераторов в свой лимит: тогда
   TPS ограничен клиентом, а не базой. Это baseline производительности, а не
   проверка отказа.
+  С `--pool-mode` перед стартом пулер переключается и перезапускается, а в
+  отчёт попадают `pool_mode` и пик серверных соединений
+  `max_server_connections` — по ним видно, сколько соединений реально
+  занимает режим.
 - `backup` — снимает базовый бэкап в Object Storage штатным инструментом
   оператора, меняет данные после точки восстановления и поднимает клон в
   новом кластере. Инварианты: бэкап создан, WAL после изменения

@@ -2,8 +2,12 @@
 
 Формат строк writer-скрипта:
 
-    CONFIRMED <thread> <seq> <epoch>
+    CONFIRMED <thread> <seq> <epoch>|<вставлено>|<адрес>|<старт postmaster>|<timeline>
     ERROR <thread> <seq> <epoch> <текст ошибки>
+
+Поля после третьего необязательны: старый формат `CONFIRMED t s epoch`
+по-прежнему разбирается, а новые строки несут идентичность сервера, по
+которой восстанавливается окно двух primary (issue #63).
 
 `seq` в каждой нити растёт только после успешного коммита, поэтому
 подтверждённые последовательности — непрерывные префиксы. Это позволяет
@@ -17,7 +21,10 @@ import re
 from dataclasses import dataclass
 from typing import Iterable, Mapping
 
-CONFIRMED_RE = re.compile(r"^CONFIRMED\s+(\d+)\s+(\d+)\s+([0-9.]+)\s*$")
+CONFIRMED_RE = re.compile(
+    r"^CONFIRMED\s+(\d+)\s+(\d+)\s+([0-9.]+)"
+    r"(?:\|(-?\d+)\|([^|\s]*)\|([0-9.eE+-]*)\|([0-9A-Fa-f]*))?\s*$"
+)
 ERROR_RE = re.compile(r"^ERROR\s+(\d+)\s+(\d+)\s+([0-9.]+)\s*(.*)$")
 
 
@@ -173,6 +180,31 @@ class ConfirmedEvent:
     thread: int
     seq: int
     epoch: float
+    # Сколько строк вставил `INSERT ... RETURNING`: 0 — конфликт по
+    # первичному ключу, то есть повтор уже записанной пары. Для окна двух
+    # primary такая строка ничего не доказывает: её принял не старый сервер,
+    # а она уже была. None — старый формат лога без поля.
+    inserted: int | None = None
+    server_addr: str | None = None
+    postmaster_start: float | None = None
+    timeline: str | None = None
+
+    @property
+    def identity(self) -> tuple[str, float | None, str]:
+        return (
+            self.server_addr or "",
+            self.postmaster_start,
+            self.timeline or "",
+        )
+
+
+def _float_or_none(value: str | None) -> float | None:
+    if not value:
+        return None
+    try:
+        return float(value)
+    except ValueError:
+        return None
 
 
 def parse_confirmed_events(lines: Iterable[str]) -> tuple[ConfirmedEvent, ...]:
@@ -185,9 +217,85 @@ def parse_confirmed_events(lines: Iterable[str]) -> tuple[ConfirmedEvent, ...]:
                     thread=int(match.group(1)),
                     seq=int(match.group(2)),
                     epoch=float(match.group(3)),
+                    inserted=int(match.group(4)) if match.group(4) is not None else None,
+                    server_addr=match.group(5) or None,
+                    postmaster_start=_float_or_none(match.group(6)),
+                    timeline=match.group(7) or None,
                 )
             )
     return tuple(events)
+
+
+def writer_identity_report(events: Iterable[ConfirmedEvent]) -> dict:
+    """Окно двух primary по ledger'у подтверждённых записей (issue #63).
+
+    Каждая подтверждённая строка несёт адрес сервера, время старта postmaster
+    и timeline. Разные наборы этих полей — разные primary. `overlap_seconds`
+    показывает, сколько времени старый primary продолжал подтверждать записи
+    после первой записи на новом; `acked_on_old_after_promotion` — сколько
+    таких записей. Проверка ролей в один момент этого не видит: к моменту
+    проверки старый под уже может быть понижён, а клиент всё ещё получал от
+    него `200 OK`.
+    """
+
+    materialized = [event for event in events if event.inserted != 0]
+    groups: dict[tuple[str, float | None, str], dict] = {}
+    for event in materialized:
+        key = event.identity
+        group = groups.setdefault(
+            key,
+            {
+                "server_addr": key[0],
+                "postmaster_start": key[1],
+                "timeline": key[2],
+                "first_epoch": event.epoch,
+                "last_epoch": event.epoch,
+                "confirmed": 0,
+            },
+        )
+        group["first_epoch"] = min(group["first_epoch"], event.epoch)
+        group["last_epoch"] = max(group["last_epoch"], event.epoch)
+        group["confirmed"] += 1
+
+    identities = sorted(groups.values(), key=lambda item: item["first_epoch"])
+    ranks = {
+        (identity["server_addr"], identity["postmaster_start"], identity["timeline"]): index
+        for index, identity in enumerate(identities)
+    }
+    report: dict = {
+        "identities": [
+            {**identity, "first_epoch": round(identity["first_epoch"], 3),
+             "last_epoch": round(identity["last_epoch"], 3)}
+            for identity in identities
+        ],
+        "overlap_seconds": 0.0,
+        "acked_on_old_after_promotion": 0,
+    }
+    if len(identities) < 2:
+        return report
+
+    # Перебираем записи, а не пары идентичностей: при серии отказов сервер
+    # может быть повышен, понижен и повышен снова, поэтому «старый» — это
+    # любой сервер, чей первый коммит был раньше записи, а «новый» — тот,
+    # чей первый коммит успел пройти до неё. Так окно считается и для
+    # второго, и для третьего отказов, а не только для первого.
+    late: list[tuple[float, float]] = []
+    for event in materialized:
+        rank = ranks.get(event.identity)
+        if rank is None or rank == len(identities) - 1:
+            continue
+        newer_starts = [
+            identity["first_epoch"] for identity in identities[rank + 1:]
+        ]
+        if newer_starts and min(newer_starts) < event.epoch:
+            late.append((event.epoch, min(newer_starts)))
+
+    if late:
+        report["acked_on_old_after_promotion"] = len(late)
+        report["overlap_seconds"] = round(
+            max(epoch - promoted for epoch, promoted in late), 3
+        )
+    return report
 
 
 def parse_writer_log(lines: Iterable[str]) -> tuple[dict[int, int], tuple[WriteError, ...]]:

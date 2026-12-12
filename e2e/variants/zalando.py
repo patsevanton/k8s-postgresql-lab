@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import json
+
 from lab.cluster import KubectlError
 from variants.base import Variant
 
@@ -81,3 +83,41 @@ class Zalando(Variant):
 
     def pgbouncer_host(self) -> str:
         return f"zalando-pooler.{self.config.namespace}.svc.cluster.local"
+
+    def pooler_mode(self) -> str | None:
+        try:
+            cluster = self.kubectl.get("postgresql", "zalando")
+        except KubectlError:
+            return None
+        pooler = (cluster.raw.get("spec") or {}).get("connectionPooler") or {}
+        return pooler.get("mode")
+
+    def set_pool_mode(self, mode: str) -> None:
+        self.kubectl.run(
+            [
+                "patch",
+                "postgresql",
+                "zalando",
+                "--type=merge",
+                "-p",
+                json.dumps({"spec": {"connectionPooler": {"mode": mode}}}),
+            ],
+            namespace=self.config.namespace,
+        )
+
+    def restart_pooler(self, *, timeout: float | None = None) -> None:
+        timeout = timeout or 300
+        self.kubectl.run(
+            [
+                "rollout",
+                "restart",
+                "deployment/zalando-pooler",
+            ],
+            timeout=120,
+            namespace=self.config.namespace,
+        )
+        self.kubectl.run(
+            ["rollout", "status", "deployment/zalando-pooler", f"--timeout={int(timeout)}s"],
+            timeout=timeout + 30,
+            namespace=self.config.namespace,
+        )
