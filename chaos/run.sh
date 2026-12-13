@@ -41,6 +41,9 @@ usage() {
                                      primary изолирован от реплик и S3
   zone-partition <зона> [длит.] [--force]
                                      сетевая изоляция подов зоны (не отказ зоны)
+  nlb-disable <зона> [длит.] [--force]
+                                     зона выключена на NLB Traefik: узлы и
+                                     поды живы, гаснет только внешний трафик
   node-fence <вариант> <узел> [длит.] отрезать узел от API server (fencing);
                                      узел или 'primary' для узла primary
   delay <вариант> [задержка] [длит.] задержка сети на подах данных
@@ -60,6 +63,13 @@ usage() {
   CHAOS_DEFAULT_DURATION  длительность по умолчанию, 120s
   CHAOS_S3_ENDPOINT       эндпоинт S3 для изоляции WAL-архива,
                           по умолчанию storage.yandexcloud.net
+  CHAOS_INGRESS_IP        публичный IP Traefik; по умолчанию из terraform
+  CHAOS_NLB_ID            id балансировщика; по умолчанию ищется по IP
+  CHAOS_NLB_HOLD          окно nlb-disable по умолчанию, 180s
+  CHAOS_MASTER_ZONE       зона мастера для запрета nlb-disable в ней;
+                          по умолчанию из yc managed-kubernetes
+  CHAOS_NLB_STATE_FILE    файл состояния отключения зоны NLB,
+                          по умолчанию /tmp/k8s-postgresql-lab-nlb-disable.state
 
   --force                 запустить эксперимент даже при плохом зональном
                           spread; по умолчанию preflight отказывает
@@ -975,6 +985,381 @@ spec:
 EOF
 }
 
+# -- nlb-disable --------------------------------------------------------
+#
+# Единственный сценарий, который меняет ресурс облака: зона выключается не
+# на узлах, а на Network Load Balancer Traefik (`yc load-balancer nlb
+# disable-zones`). Узлы, поды, PVC и API server живы, гаснет только доставка
+# внешнего трафика через балансировщик. Поэтому это не отказ зоны: проверяется
+# внешний маршрут до Grafana и vmselect, а не кворум Postgres. Инвариант —
+# вторая реплика Traefik в живой зоне принимает трафик, пока первая зона
+# выключена на балансировщике.
+#
+# YC ограничивает изменение зон NLB одним вызовом в две минуты, поэтому
+# возврат зоны повторяется с паузой 130 с, а состояние пишется в файл: если
+# скрипт упал или его прервали, `cleanup` вернёт зону в балансировку.
+
+NLB_ID="${CHAOS_NLB_ID:-}"
+NLB_HOLD="${CHAOS_NLB_HOLD:-180}"
+NLB_STATE_FILE="${CHAOS_NLB_STATE_FILE:-${TMPDIR:-/tmp}/k8s-postgresql-lab-nlb-disable.state}"
+INGRESS_NAMESPACE="${CHAOS_INGRESS_NAMESPACE:-traefik}"
+INGRESS_SERVICE="${CHAOS_INGRESS_SERVICE:-traefik}"
+INGRESS_IP="${CHAOS_INGRESS_IP:-}"
+MASTER_ZONE="${CHAOS_MASTER_ZONE:-}"
+NLB_ACTIVE_ID=""
+NLB_ACTIVE_ZONE=""
+NLB_DISABLED=0
+
+REPO_DIR="$(cd "$(dirname "$0")/.." && pwd)"
+
+terraform_output() {
+    local name="$1"
+    [[ -d "$REPO_DIR/terraform" ]] || return 0
+    terraform -chdir="$REPO_DIR/terraform" output -raw "$name" 2>/dev/null || true
+}
+
+ingress_ip() {
+    local ip="$INGRESS_IP"
+    [[ -n "$ip" ]] || ip="$(terraform_output ingress_public_ip)"
+    if [[ -z "$ip" ]]; then
+        ip="$(kubectl -n "$INGRESS_NAMESPACE" get service "$INGRESS_SERVICE" \
+            -o jsonpath='{.status.loadBalancer.ingress[0].ip}' 2>/dev/null || true)"
+    fi
+    [[ -n "$ip" ]] || die "не удалось определить публичный IP балансировщика: задайте CHAOS_INGRESS_IP"
+    printf '%s' "$ip"
+}
+
+nlb_detect() {
+    local ip="$1" id
+    [[ -n "$NLB_ID" ]] && return 0
+    command -v yc >/dev/null 2>&1 || die "для nlb-disable нужен yc CLI"
+    id="$(yc load-balancer nlb list --format json 2>/dev/null |
+        jq -r --arg ip "$ip" '
+          .[] as $n
+          | ($n.listeners // [])[]
+          | (if has("external_address_spec") then .external_address_spec else . end)
+          | (if type == "array" then .[] else . end)
+          | select((.address // "") == $ip)
+          | $n.id' 2>/dev/null | head -1)"
+    [[ -n "$id" ]] ||
+        die "не нашёл NLB с внешним адресом $ip: задайте CHAOS_NLB_ID"
+    NLB_ID="$id"
+}
+
+nlb_zone_disabled() {
+    local zone="$1"
+    yc load-balancer nlb get "$NLB_ID" --format json 2>/dev/null |
+        jq -r --arg zone "$zone" '
+          [(.disable_zone_statuses // [])
+           | .[]
+           | select((.zone_id // .zoneId // .zone) == $zone)] | length' 2>/dev/null ||
+        echo "?"
+}
+
+nlb_state_write() {
+    printf '%s %s\n' "$NLB_ID" "$1" > "$NLB_STATE_FILE"
+}
+
+nlb_state_clear() {
+    rm -f "$NLB_STATE_FILE"
+}
+
+# Возврат зоны в балансировку. Идемпотентно: если зона уже вернулась по
+# --duration, это не ошибка восстановления.
+nlb_enable_zone() {
+    local zone="$1" attempt disabled
+    (( NLB_DISABLED )) || return 0
+    info "возвращаю зону $zone в балансировку NLB $NLB_ID"
+    for attempt in 1 2 3; do
+        if yc load-balancer nlb enable-zones "$NLB_ID" --zones="$zone" >/dev/null 2>&1; then
+            NLB_DISABLED=0
+            nlb_state_clear
+            return 0
+        fi
+        disabled="$(nlb_zone_disabled "$zone")"
+        if [[ "$disabled" == "0" ]]; then
+            info "зона уже в балансировке (истёк --duration или запрос применился)"
+            NLB_DISABLED=0
+            nlb_state_clear
+            return 0
+        fi
+        if (( attempt < 3 )); then
+            info "enable-zones не прошёл (зон в блокировке: $disabled), повтор через 130 с — лимит одно изменение зон в две минуты"
+            sleep 130
+        fi
+    done
+    echo "предупреждение: не удалось вернуть зону $zone — верните вручную: yc load-balancer nlb enable-zones $NLB_ID --zones=$zone" >&2
+    return 1
+}
+
+nlb_cleanup() {
+    [[ -n "$NLB_ACTIVE_ID" ]] || return 0
+    NLB_ID="$NLB_ACTIVE_ID"
+    nlb_enable_zone "$NLB_ACTIVE_ZONE" || true
+}
+
+# --duration у yc принимает минуты: округляем вверх, минимум одна.
+nlb_duration_minutes() {
+    local seconds="$1"
+    local minutes=$(( (seconds + 59) / 60 ))
+    (( minutes < 1 )) && minutes=1
+    printf '%s' "$minutes"
+}
+
+master_zone() {
+    local id zone
+    [[ -n "$MASTER_ZONE" ]] && { printf '%s' "$MASTER_ZONE"; return 0; }
+    command -v yc >/dev/null 2>&1 || return 0
+    id="$(terraform_output cluster_id)"
+    if [[ -z "$id" ]]; then
+        local context
+        context="$(kubectl config current-context 2>/dev/null || true)"
+        [[ "$context" == yc-* ]] && id="${context#yc-}"
+    fi
+    [[ -n "$id" ]] || return 0
+    zone="$(yc managed-kubernetes cluster get --id "$id" --format json 2>/dev/null |
+        jq -r '.master.zonal.zone_id // .master.zonal_master.zone_id // .master.master_zonal.zone_id // empty' 2>/dev/null ||
+        true)"
+    printf '%s' "$zone"
+}
+
+traefik_rows() {
+    local pod node zone
+    kubectl -n "$INGRESS_NAMESPACE" get pods \
+        -l app.kubernetes.io/name=traefik -o json 2>/dev/null |
+    jq -r '.items[] | [.metadata.name, (.spec.nodeName // ""),
+        (.status.phase // "")] | @tsv' |
+    while IFS=$'\t' read -r pod node phase; do
+        [[ -z "$pod" ]] && continue
+        zone="$(kubectl get node "$node" \
+            -o jsonpath='{.labels.topology\.kubernetes\.io/zone}' 2>/dev/null || true)"
+        printf '%s\t%s\t%s\t%s\n' "$pod" "$node" "${zone:-unknown}" "${phase:-unknown}"
+    done
+}
+
+preflight_traefik() {
+    local zone="$1" rows total=0 outside=0 pod node pod_zone phase
+    rows="$(traefik_rows)"
+    [[ -n "$rows" ]] ||
+        die "в namespace $INGRESS_NAMESPACE нет подов Traefik: сценарий проверяет внешний маршрут"
+    info "Traefik: раскладка под → узел → зона → фаза"
+    printf '%-42s %-28s %-18s %s\n' POD NODE ZONE PHASE
+    while IFS=$'\t' read -r pod node pod_zone phase; do
+        printf '%-42s %-28s %-18s %s\n' "$pod" "$node" "$pod_zone" "$phase"
+        total=$(( total + 1 ))
+        [[ "$pod_zone" != "$zone" && "$phase" == "Running" ]] && outside=$(( outside + 1 ))
+    done <<< "$rows"
+    if (( total < 2 )); then
+        if (( FORCE )); then
+            echo "предупреждение: реплик Traefik меньше двух ($total); --force" >&2
+        else
+            die "реплик Traefik меньше двух ($total): отключение зоны уносит внешний доступ, повторите с --force"
+        fi
+    fi
+    if (( outside == 0 )); then
+        if (( FORCE )); then
+            echo "предупреждение: все живые поды Traefik в зоне $zone; внешний доступ не сохранится, --force" >&2
+        else
+            die "все живые поды Traefik в зоне $zone: отключение зоны уносит внешний доступ, повторите с --force"
+        fi
+    fi
+}
+
+http_status() {
+    local url="$1"
+    curl -s -m 5 -o /dev/null -w '%{http_code}' "$url" 2>/dev/null || true
+}
+
+grafana_ok() {
+    local ip="$1"
+    [[ "$(http_status "http://grafana.${ip}.sslip.io/api/health")" == "200" ]]
+}
+
+vmselect_ok() {
+    local ip="$1"
+    curl -fsS -m 5 -G "http://vmselect.${ip}.sslip.io/select/0/prometheus/api/v1/query" \
+        --data-urlencode 'query=1' >/dev/null 2>&1
+}
+
+pick_db_variant() {
+    local variant
+    for variant in $VARIANTS; do
+        if [[ -n "$(data_pods "$variant")" ]]; then
+            printf '%s' "$variant"
+            return 0
+        fi
+    done
+    return 1
+}
+
+# Запись в базу через сервис: при отключении зоны на NLB Postgres, Patroni и
+# пулеры не участвуют, поэтому запись должна проходить всё окно.
+db_write_probe() {
+    local variant="$1" note="$2" pod secret key user db container service password
+    pod="$(data_pods "$variant" | head -1)"
+    [[ -n "$pod" ]] || return 1
+    secret="$(variant_secret "$variant")"
+    key="$(variant_secret_key "$variant")"
+    user="$(variant_db_user "$variant")"
+    db="$(variant_db_name "$variant")"
+    container="$(variant_container "$variant")"
+    service="$(variant_service "$variant")"
+    password="$(kubectl -n "$NAMESPACE" get secret "$secret" \
+        -o go-template="{{ index .data \"$key\" }}" 2>/dev/null | base64 -d || true)"
+    [[ -n "$password" ]] || return 1
+    kubectl -n "$NAMESPACE" exec "$pod" -c "$container" -- \
+        env PGPASSWORD="$password" PGSSLMODE=require PGCONNECT_TIMEOUT=3 \
+        psql -X -q -A -t -v ON_ERROR_STOP=1 \
+        -h "$service" -U "$user" -d "$db" \
+        -c "create table if not exists nlb_probe (id bigserial primary key, ts timestamptz default now(), note text)" \
+        -c "insert into nlb_probe(note) values ('$note')" >/dev/null 2>&1
+}
+
+cmd_nlb_disable() {
+    local zone="${1:-}" duration seconds ip variant=""
+    local window_minutes tick=0
+    local grafana_total=0 grafana_fail=0 grafana_first_fail=""
+    local vmselect_total=0 vmselect_fail=0 vmselect_first_fail=""
+    local db_total=0 db_fail=0 db_first_fail=""
+    local pod_zone pods_before pods_after
+    local started
+
+    [[ -n "$zone" ]] || die "nlb-disable: нужна зона, например ru-central1-a"
+    duration="$(normalize_duration "${2:-${NLB_HOLD}s}")"
+    seconds="$(duration_seconds "$duration")"
+    (( seconds > 0 )) || die "nlb-disable: длительность должна быть больше нуля"
+
+    local zones
+    zones="$(node_zones)"
+    [[ -n "$zones" ]] || die "не удалось получить зоны узлов"
+    echo "$zones" | grep -qx "$zone" ||
+        die "зоны '$zone' нет среди узлов: $(echo "$zones" | tr '\n' ' ')"
+
+    local control
+    control="$(master_zone)"
+    if [[ -n "$control" && "$zone" == "$control" ]]; then
+        die "мастер в зоне $zone: отключение зоны на балансировщике не покрывает отказ control plane, выберите другую зону"
+    fi
+
+    preflight_traefik "$zone"
+
+    ip="$(ingress_ip)"
+    nlb_detect "$ip"
+    info "NLB для $ip: $NLB_ID"
+
+    variant="$(pick_db_variant || true)"
+    if [[ -n "$variant" ]]; then
+        if ! db_write_probe "$variant" "before"; then
+            echo "предупреждение: запись в $variant до эксперимента не прошла" >&2
+            variant=""
+        fi
+    else
+        echo "предупреждение: в $NAMESPACE нет подов данных, запись в базу не проверяется" >&2
+    fi
+
+    pods_before="$(kubectl -n "$NAMESPACE" get pods --no-headers 2>/dev/null | wc -l)"
+
+    NLB_ACTIVE_ID="$NLB_ID"
+    NLB_ACTIVE_ZONE="$zone"
+    NLB_DISABLED=1
+    nlb_state_write "$zone"
+    # Возврат зоны при любом выходе: Ctrl-C, ошибка apply, падение скрипта.
+    trap 'nlb_cleanup' EXIT
+    trap 'exit 130' INT
+    trap 'exit 143' TERM
+
+    window_minutes="$(nlb_duration_minutes "$seconds")"
+    info "отключаю зону $zone на NLB $NLB_ID на ${window_minutes}m (окно ${seconds}s)"
+    if ! yc load-balancer nlb disable-zones "$NLB_ID" --zones="$zone" \
+        --duration="${window_minutes}m" >/dev/null 2>&1; then
+        die "yc load-balancer nlb disable-zones завершился ошибкой"
+    fi
+    if [[ "$(nlb_zone_disabled "$zone")" != "1" ]]; then
+        die "зона $zone не появилась в disable_zone_statuses NLB $NLB_ID"
+    fi
+
+    started="$SECONDS"
+    while (( SECONDS - started < seconds )); do
+        grafana_total=$(( grafana_total + 1 ))
+        if grafana_ok "$ip"; then :; else
+            grafana_fail=$(( grafana_fail + 1 ))
+            [[ -z "$grafana_first_fail" ]] && grafana_first_fail=$(( SECONDS - started ))
+        fi
+        vmselect_total=$(( vmselect_total + 1 ))
+        if vmselect_ok "$ip"; then :; else
+            vmselect_fail=$(( vmselect_fail + 1 ))
+            [[ -z "$vmselect_first_fail" ]] && vmselect_first_fail=$(( SECONDS - started ))
+        fi
+        tick=$(( tick + 1 ))
+        if [[ -n "$variant" ]] && (( tick % 3 == 0 )); then
+            db_total=$(( db_total + 1 ))
+            if db_write_probe "$variant" "during"; then :; else
+                db_fail=$(( db_fail + 1 ))
+                [[ -z "$db_first_fail" ]] && db_first_fail=$(( SECONDS - started ))
+            fi
+        fi
+        sleep 5
+    done
+
+    info "возвращаю зону $zone в балансировку"
+    nlb_enable_zone "$zone" || true
+
+    # Проверка после окна: внешний вход и запись должны работать.
+    local grafana_after="ok" vmselect_after="ok" db_after="ok"
+    grafana_ok "$ip" || grafana_after="fail"
+    vmselect_ok "$ip" || vmselect_after="fail"
+    if [[ -n "$variant" ]]; then
+        db_write_probe "$variant" "after" || db_after="fail"
+    fi
+
+    pods_after="$(kubectl -n "$NAMESPACE" get pods --no-headers 2>/dev/null | wc -l)"
+    pod_zone="$(kubectl get nodes -l "topology.kubernetes.io/zone=$zone" \
+        -o jsonpath='{range .items[*]}{.metadata.name}{" "}{end}' 2>/dev/null || true)"
+
+    echo "==> nlb-disable: итог"
+    printf 'zone: %s\n' "$zone"
+    printf 'nlb: %s\n' "$NLB_ID"
+    printf 'window_s: %s\n' "$seconds"
+    printf 'zone_nodes: %s\n' "${pod_zone% }"
+    printf 'grafana_checks: %s\n' "$grafana_total"
+    printf 'grafana_failures: %s\n' "$grafana_fail"
+    printf 'grafana_first_failure_s: %s\n' "${grafana_first_fail:-none}"
+    printf 'grafana_after: %s\n' "$grafana_after"
+    printf 'vmselect_checks: %s\n' "$vmselect_total"
+    printf 'vmselect_failures: %s\n' "$vmselect_fail"
+    printf 'vmselect_first_failure_s: %s\n' "${vmselect_first_fail:-none}"
+    printf 'vmselect_after: %s\n' "$vmselect_after"
+    printf 'db_variant: %s\n' "${variant:-none}"
+    printf 'db_checks: %s\n' "$db_total"
+    printf 'db_failures: %s\n' "$db_fail"
+    printf 'db_first_failure_s: %s\n' "${db_first_fail:-none}"
+    printf 'db_after: %s\n' "$db_after"
+    printf 'pods_before: %s\n' "$pods_before"
+    printf 'pods_after: %s\n' "$pods_after"
+
+    if (( grafana_fail > 0 )) || (( vmselect_fail > 0 )); then
+        die "внешний доступ через NLB не сохранился: Grafana $grafana_fail/$grafana_total, vmselect $vmselect_fail/$vmselect_total отказов"
+    fi
+    if (( db_fail > 0 )) || [[ "$db_after" != "ok" ]]; then
+        die "запись в базу пострадала: $db_fail/$db_total отказов за окно, после окна $db_after"
+    fi
+}
+
+# Файл состояния переживает падение скрипта: cleanup должен вернуть зону,
+# даже если trap не сработал (например, убили процесс).
+nlb_restore_from_state() {
+    [[ -f "$NLB_STATE_FILE" ]] || return 0
+    local id zone
+    read -r id zone < "$NLB_STATE_FILE" || true
+    [[ -n "${id:-}" && -n "${zone:-}" ]] || { nlb_state_clear; return 0; }
+    NLB_ID="$id"
+    NLB_ACTIVE_ID="$id"
+    NLB_ACTIVE_ZONE="$zone"
+    NLB_DISABLED=1
+    info "в состоянии осталось отключение зоны $zone на NLB $id"
+    nlb_enable_zone "$zone" || true
+}
+
 cmd_status() {
     require_chaos_mesh
     kubectl -n "$NAMESPACE" get podchaos,networkchaos,stresschaos \
@@ -983,6 +1368,7 @@ cmd_status() {
 }
 
 cmd_cleanup() {
+    nlb_restore_from_state || true
     require_chaos_mesh
     info "удаляю эксперименты в $NAMESPACE"
     kubectl -n "$NAMESPACE" delete \
@@ -1018,6 +1404,21 @@ main() {
                 fi
             done
             cmd_node_fence "${fence_rest[@]}"
+            ;;
+        nlb-disable)
+            # Меняется ресурс облака (зона на NLB), CR Chaos Mesh не нужен.
+            require_e2e_context
+            shift
+            local -a nlb_rest=()
+            local nlb_arg
+            for nlb_arg in "$@"; do
+                if [[ "$nlb_arg" == "--force" ]]; then
+                    FORCE=1
+                else
+                    nlb_rest+=("$nlb_arg")
+                fi
+            done
+            cmd_nlb_disable "${nlb_rest[@]}"
             ;;
         pod-kill | pod-failure | primary-partition | zone-partition | delay | stress)
             require_e2e_context
