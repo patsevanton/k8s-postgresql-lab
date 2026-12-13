@@ -94,7 +94,7 @@ resource "helm_release" "prometheus_operator_crds" {
 resource "helm_release" "victoriametrics" {
   name             = "vmks"
   chart            = "oci://ghcr.io/victoriametrics/helm-charts/victoria-metrics-k8s-stack"
-  version          = "0.100.1"
+  version          = "0.100.2"
   namespace        = "vmks"
   create_namespace = true
   timeout          = 900
@@ -110,7 +110,7 @@ resource "helm_release" "victoriametrics" {
 resource "helm_release" "traefik" {
   name             = "traefik"
   chart            = "oci://ghcr.io/traefik/helm/traefik"
-  version          = "43.1.0"
+  version          = "43.2.0"
   namespace        = "traefik"
   create_namespace = true
 

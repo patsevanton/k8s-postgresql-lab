@@ -1,4 +1,4 @@
-# PostgreSQL-кластер под управлением CloudNativePG 1.30.2.
+# PostgreSQL-кластер под управлением CloudNativePG 1.31.0.
 #
 #   kubectl create namespace postgresql-lab
 #   kubectl create secret generic cnpg-lab -n postgresql-lab \
@@ -41,7 +41,7 @@ spec:
 
   resources:
     requests:
-      # CloudNativePG 1.30 отказывается создавать кластер, если запрос памяти
+      # CloudNativePG отказывается создавать кластер, если запрос памяти
       # меньше `shared_buffers`: оператор проверяет, что буферы помещаются в
       # гарантированную память пода. 1Gi = shared_buffers из параметров ниже.
       cpu: 100m

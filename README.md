@@ -12,7 +12,7 @@
 
 | Вариант | Режим | Поды с данными | Всего подов | PostgreSQL в стенде |
 |---|---|---|---|---|
-| [`cnpg`](https://github.com/cloudnative-pg/cloudnative-pg) — оператор CloudNativePG 1.30.2 | управляемый кластер, автоfailover, pgBouncer | 3 (primary + 2 реплики) | 6 (3 PostgreSQL + 3 pgBouncer) | 18.7 |
+| [`cnpg`](https://github.com/cloudnative-pg/cloudnative-pg) — оператор CloudNativePG 1.31.0 | управляемый кластер, автоfailover, pgBouncer | 3 (primary + 2 реплики) | 6 (3 PostgreSQL + 3 pgBouncer) | 18.7 |
 | [`zalando`](https://github.com/zalando/postgres-operator) — оператор Zalando 2.0.3, Spilo + Patroni | управляемый кластер, автоfailover, pgBouncer | 3 | 6 (3 PostgreSQL + 3 pgBouncer) | 18.3 (Spilo 18:4.1-p2) |
 | [`percona`](https://github.com/percona/percona-postgresql-operator) — оператор Percona 3.1.1, PGO-форк + Patroni | управляемый кластер, автоfailover, pgBouncer | 3 | 6 (3 PostgreSQL + 3 pgBouncer) | 18.7.1 |
 | [`stackgres`](https://github.com/ongres/stackgres) — оператор StackGres 1.19.7, Patroni + sidecar-контейнеры | управляемый кластер, автоfailover, pgBouncer sidecar | 3 | 3 (PgBouncer и служебные контейнеры в поде с базой) | 18.7 |
@@ -45,7 +45,7 @@
 
 Отдельный прогон в этом режиме — [#81](https://github.com/patsevanton/k8s-postgresql-lab/issues/81).
 
-Для сравнения выбран PostgreSQL 18.7 — последний минор ветки 18 (релиз 2026-11-12). Upstream 19.0 вышел 2026-11-19; в стенде он не запущен, чтобы сравнивать одинаковый минор: [CloudNativePG](https://github.com/cloudnative-pg/cloudnative-pg) 1.30 поставляет 18.7, [Spilo](https://github.com/zalando/spilo) собран с 18.3, [Percona](https://github.com/percona/percona-postgresql-operator) 3.1.1 уже умеет 19.0.1 (образ 19.0.1-2), но здесь запущен 18.7 (образ 18.7.1-3), а [StackGres](https://github.com/ongres/stackgres) 1.19.6+ поставляет 18.7. Поэтому в таблице две колонки: что реально запустится и насколько упаковка отстаёт от upstream.
+Для сравнения выбран PostgreSQL 18.7 — последний минор ветки 18 (релиз 2026-11-12). Upstream 19.0 вышел 2026-11-19; в стенде он не запущен, чтобы сравнивать одинаковый минор: [CloudNativePG](https://github.com/cloudnative-pg/cloudnative-pg) 1.31 по умолчанию ставит 19.0, но здесь образ закреплён на 18.7, [Spilo](https://github.com/zalando/spilo) собран с 18.3, [Percona](https://github.com/percona/percona-postgresql-operator) 3.1.1 уже умеет 19.0.1 (образ 19.0.1-2), но здесь запущен 18.7 (образ 18.7.1-3), а [StackGres](https://github.com/ongres/stackgres) 1.19.6+ поставляет 18.7. Поэтому в таблице две колонки: что реально запустится и насколько упаковка отстаёт от upstream.
 
 ### Состав подов
 
@@ -170,7 +170,7 @@ kubectl get secret stackgres -n postgresql-lab \
 helm repo add cnpg https://cloudnative-pg.github.io/charts
 helm repo update
 helm install cnpg cnpg/cloudnative-pg \
-  --version 0.29.2 -n cnpg-system --create-namespace \
+  --version 0.30.0 -n cnpg-system --create-namespace \
   -f helm/cnpg/values.yaml
 
 kubectl apply -f operators/cnpg/postgres-cluster.yaml
@@ -429,7 +429,7 @@ kubectl get pods -n postgresql-lab -w
 
 **Толерации NoExecute.** Во всех четырёх CR стоят толерации на `node.kubernetes.io/unreachable` (15 с) и `node.kubernetes.io/not-ready` (60 с), плюс 15 с на `network-unavailable`. Без них kubelet-контроллер снимает поды с упавшего узла только через стандартные 300 с. Зональный PVC при отказе всей зоны всё равно не переедет — под останется `Pending` до возврата зоны; выигрыш заметен при отказе одного узла внутри живой зоны и у подов без PVC (пулеры, контроллеры). Поля заданы в `affinity.tolerations` у CloudNativePG, `spec.tolerations` у Zalando, `instances[].tolerations` у Percona и `pods.scheduling.tolerations` у StackGres.
 
-**CloudNativePG и изоляция primary.** В стенде CloudNativePG 1.30.2 (чарт 0.29.2). Начиная с [1.27](https://github.com/cloudnative-pg/cloudnative-pg/releases/tag/v1.27.0) в операторе есть Primary Isolation Check: primary, потерявший связь с API server, не остаётся лидером; с [1.28](https://github.com/cloudnative-pg/cloudnative-pg/releases/tag/v1.28.0) для репликационных соединений выставлен `tcp_user_timeout` около 5 с, чтобы зависший primary быстрее терял реплики; с [1.28.3](https://github.com/cloudnative-pg/cloudnative-pg/releases/tag/v1.28.3) условие `Ready` кластера отражает готовность, а не только наличие подов ([docs](https://cloudnative-pg.io/docs/1.30/)). Дополнительно настраивать для этих механизмов ничего не нужно, но `primary-partition` изолирует primary только от реплик, а API server остаётся доступен, поэтому Primary Isolation Check этим сценарием не проверяется. Отдельный `./chaos/run.sh node-fence cnpg primary 120s` режет узлу исходящий трафик к API server и входящий PostgreSQL-трафик от реплик, а проверяющему поду оставляет исключение, поэтому старый primary действительно перестаёт принимать записи не только на новых соединениях (issue [#59](https://github.com/patsevanton/k8s-postgresql-lab/issues/59)). **Измерение 12 декабря 2026, `node-fence cnpg primary 150s`:** запись на старом primary отказала через 97 с, сервис восстановился через 1 с после снятия правил, `max_writable_primaries = 1`, `two_primary_from_s = none`, `overlap_seconds = 0`, `acked_on_old_after_promotion = 0`; ошибка старого primary — `the database system is shutting down`.
+**CloudNativePG и изоляция primary.** В стенде CloudNativePG 1.31.0 (чарт 0.30.0). Начиная с [1.27](https://github.com/cloudnative-pg/cloudnative-pg/releases/tag/v1.27.0) в операторе есть Primary Isolation Check: primary, потерявший связь с API server, не остаётся лидером; с [1.28](https://github.com/cloudnative-pg/cloudnative-pg/releases/tag/v1.28.0) для репликационных соединений выставлен `tcp_user_timeout` около 5 с, чтобы зависший primary быстрее терял реплики; с [1.28.3](https://github.com/cloudnative-pg/cloudnative-pg/releases/tag/v1.28.3) условие `Ready` кластера отражает готовность, а не только наличие подов ([docs](https://cloudnative-pg.io/docs/1.31/)). Дополнительно настраивать для этих механизмов ничего не нужно, но `primary-partition` изолирует primary только от реплик, а API server остаётся доступен, поэтому Primary Isolation Check этим сценарием не проверяется. Отдельный `./chaos/run.sh node-fence cnpg primary 120s` режет узлу исходящий трафик к API server и входящий PostgreSQL-трафик от реплик, а проверяющему поду оставляет исключение, поэтому старый primary действительно перестаёт принимать записи не только на новых соединениях (issue [#59](https://github.com/patsevanton/k8s-postgresql-lab/issues/59)). **Измерение 12 декабря 2026 на 1.30.2, `node-fence cnpg primary 150s`:** запись на старом primary отказала через 97 с, сервис восстановился через 1 с после снятия правил, `max_writable_primaries = 1`, `two_primary_from_s = none`, `overlap_seconds = 0`, `acked_on_old_after_promotion = 0`; ошибка старого primary — `the database system is shutting down`.
 
 **Отказ зоны.** Есть два разных сценария, и их нельзя смешивать. Сетевой — это `NetworkChaos` `partition` для подов зоны: они теряют связь с остальными, но узлы, kubelet, API server и диски остаются живы. Это **не отказ зоны**, а проверка потери связи primary с репликами: кворум, окно записи и возврат после `duration`; лидерства кластер от одной изоляции не теряет, потому что Lease и лидерский ключ продлеваются через доступный API server. Отказ железа — это `yc compute instance stop` с выключенным `auto_repair`: уходят узел, kubelet и доступ к диску, под с зональным PVC остаётся `Pending`, пока зона не вернётся. Ни один из сценариев не проверяет потерю самого диска.
 
@@ -624,7 +624,7 @@ TPS и число транзакций — сумма по пяти генера
 | Компонент | В стенде | Актуально | Что изменилось |
 |---|---|---|---|
 | PostgreSQL | 18.7 | 19.0 | 18.7 — релиз 2026-11-12, 19.0 — 2026-11-19; мажор 19 уже есть у [Percona](https://github.com/percona/percona-postgresql-operator), но в стенде оставлен 18.7 для сравнения одинаковых миноров |
-| [CloudNativePG](https://github.com/cloudnative-pg/cloudnative-pg) | 1.30.2 | 1.30.2 | релиз 2026-11-17; PostgreSQL 14 больше не поддерживается, по умолчанию 18.7 |
+| [CloudNativePG](https://github.com/cloudnative-pg/cloudnative-pg) | 1.31.0 | 1.31.0 | релиз 2026-12-10; у новых кластеров без `imageName` по умолчанию PostgreSQL 19.0, здесь образ `18.7-system-trixie` закреплён; `CONNECT` отозван у `PUBLIC`, `lab` владеет базой |
 | [Zalando Postgres Operator](https://github.com/zalando/postgres-operator) | 2.0.3, [Spilo](https://github.com/zalando/spilo) 18:4.1-p2 | 2.0.3 | релиз 2026-10-02; Spilo собран с PostgreSQL 18.3; отдельного тега на 18.7 нет |
 | [Percona Operator for PostgreSQL](https://github.com/percona/percona-postgresql-operator) | 3.1.1, образ 18.7.1-3, pgBouncer 1.26.1-2 | 3.1.1 | релиз 2026-12-01; добавлена поддержка PostgreSQL 19 (образ 19.0.1-2) и исправлен pause/resume pgBouncer 1.26 |
 | [StackGres](https://github.com/ongres/stackgres) | 1.19.7, образ `patroni` 4.1.5-pg18.7-build-6.60 | 1.19.7 | релиз 2026-12-04; PostgreSQL 18.7 добавлен в 1.19.6 |
@@ -642,7 +642,7 @@ TPS и число транзакций — сумма по пяти генера
 | `percona` | [pgBackRest](https://github.com/pgbackrest/pgbackrest): CR `PerconaPGBackup` и репозиторий `repo1` | `dataSource.postgresCluster` и `--type=time --target` |
 | `stackgres` | WAL-G через `SGObjectStorage`: CR `SGBackup` | `initialData.restore.fromBackup` и `pointInTimeRecovery.restoreToTimestamp` |
 
-Встроенный `barmanObjectStore` в CloudNativePG здесь намеренно не используется: в 1.30 он оставлен для совместимости, а развитие перешло к CNPG-I плагинам. Оба плагина — Barman Cloud и WAL-G — требуют cert-manager, ставятся в namespace оператора (`cnpg-system`) и включаются флагом: два WAL-архиватора на одном кластере не уживаются. Базовой установке (`run.py install`) плагины и S3-ключи не нужны.
+Встроенный `barmanObjectStore` в CloudNativePG здесь намеренно не используется: в 1.30 и 1.31 он оставлен для совместимости, а развитие перешло к CNPG-I плагинам. Оба плагина — Barman Cloud и WAL-G — требуют cert-manager, ставятся в namespace оператора (`cnpg-system`) и включаются флагом: два WAL-архиватора на одном кластере не уживаются. Базовой установке (`run.py install`) плагины и S3-ключи не нужны.
 
 **Отличия Barman Cloud и WAL-G.** Базовый цикл — базовый бэкап, WAL-архив, PITR и восстановление в новый кластер — у обоих плагинов одинаковый. Выбор зависит от того, что нужно сверх него: инкрементальные бэкапы и клиентское шифрование есть у WAL-G, поддержка Azure в плагине — у Barman Cloud. Часть возможностей WAL-G (`wal-verify`, частичное восстановление, `wal-g copy`) живёт в CLI и через CNPG-плагин не выставляется.
 

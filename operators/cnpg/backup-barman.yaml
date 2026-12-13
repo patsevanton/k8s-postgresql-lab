@@ -1,7 +1,7 @@
 # Бэкапы CloudNativePG через плагин Barman Cloud.
 #
 # Встроенный `barmanObjectStore` в CR здесь намеренно не используется: в
-# CloudNativePG 1.30 он оставлен для совместимости, а развитие перешло к
+# CloudNativePG 1.30 и 1.31 он оставлен для совместимости, а развитие перешло к
 # CNPG-I плагинам. Плагин живёт в namespace оператора (`cnpg-system`) и
 # требует cert-manager.
 #
