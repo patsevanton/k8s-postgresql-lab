@@ -182,6 +182,12 @@ variable "maintenance_duration" {
   default     = "3h"
 }
 
+variable "vm_retention_period" {
+  description = "Retention метрик в кластере VictoriaMetrics: число без единицы — месяцы, с суффиксом — d/h. Для стенда хватает месяца."
+  type        = string
+  default     = "1"
+}
+
 variable "labels" {
   description = "Метки, которые добавляются к кластеру и группе узлов."
   type        = map(string)

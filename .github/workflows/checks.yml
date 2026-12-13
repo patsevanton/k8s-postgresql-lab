@@ -1,0 +1,87 @@
+name: checks
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+jobs:
+  manifests:
+    name: манифесты (kubeconform, yamllint)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: yamllint
+        run: pip install yamllint==1.37.1
+
+      - name: kubeconform
+        env:
+          KUBECONFORM_VERSION: v0.8.0
+        run: |
+          curl -fsSL -o /tmp/kubeconform.tar.gz \
+            "https://github.com/yannh/kubeconform/releases/download/${KUBECONFORM_VERSION}/kubeconform-linux-amd64.tar.gz"
+          tar -xzf /tmp/kubeconform.tar.gz -C /tmp kubeconform
+          sudo install /tmp/kubeconform /usr/local/bin/kubeconform
+
+      - name: проверка operators/, monitoring/ и chaos/
+        run: scripts/validate-manifests.sh
+
+  # Второй job не блокирующий: ему нужна сеть до четырёх helm-репозиториев,
+  # а падение сети или чужого репозитория не должно закрывать pull request.
+  helm-template:
+    name: helm template (не блокирующий)
+    runs-on: ubuntu-latest
+    continue-on-error: true
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: azure/setup-helm@v4
+        with:
+          version: v3.16.3
+
+      - name: kubeconform
+        env:
+          KUBECONFORM_VERSION: v0.8.0
+        run: |
+          curl -fsSL -o /tmp/kubeconform.tar.gz \
+            "https://github.com/yannh/kubeconform/releases/download/${KUBECONFORM_VERSION}/kubeconform-linux-amd64.tar.gz"
+          tar -xzf /tmp/kubeconform.tar.gz -C /tmp kubeconform
+          sudo install /tmp/kubeconform /usr/local/bin/kubeconform
+
+      - name: рендер чартов и проверка результата
+        run: |
+          set -euo pipefail
+          helm repo add cnpg https://cloudnative-pg.github.io/charts
+          helm repo add postgres-operator-charts \
+            https://opensource.zalando.com/postgres-operator/charts/postgres-operator
+          helm repo add percona https://percona.github.io/percona-helm-charts/
+          helm repo add stackgres-charts \
+            https://stackgres.io/downloads/stackgres-k8s/stackgres/helm/
+          helm repo update
+
+          # release | chart | version | values | namespace
+          charts=(
+            "cnpg cnpg/cloudnative-pg 0.29.2 helm/cnpg/values.yaml cnpg-system"
+            "postgres-operator postgres-operator-charts/postgres-operator 2.0.3 helm/zalando/values.yaml postgres-operator"
+            "pg-operator percona/pg-operator 3.1.1 helm/percona/values.yaml percona"
+            "stackgres-operator stackgres-charts/stackgres-operator 1.19.7 helm/stackgres/values.yaml stackgres"
+          )
+          # Без --include-crds: CRD пропускаются схемами, а в CRD StackGres
+          # upstream есть дубли ключей, на которых парсер kubeconform падает
+          # раньше, чем сработает -skip CustomResourceDefinition.
+          for entry in "${charts[@]}"; do
+            read -r release ref version values namespace <<<"$entry"
+            echo "==> helm template $ref@$version"
+            helm template "$release" "$ref" \
+              --version "$version" -n "$namespace" -f "$values" |
+              kubeconform -strict -ignore-missing-schemas \
+                -kubernetes-version 1.35.0 -skip CustomResourceDefinition \
+                -schema-location default \
+                -schema-location 'https://raw.githubusercontent.com/datreeio/CRDs-catalog/main/{{.Group}}/{{.ResourceKind}}_{{.ResourceAPIVersion}}.json' \
+                -summary -
+          done
