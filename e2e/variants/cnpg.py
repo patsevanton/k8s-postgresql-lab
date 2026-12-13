@@ -1,4 +1,4 @@
-"""CloudNativePG 1.30.2: оператор, CR и сервисы -rw/-ro/-r."""
+"""CloudNativePG 1.31.0: оператор, CR и сервисы -rw/-ro/-r."""
 
 from __future__ import annotations
 
@@ -11,7 +11,7 @@ from variants.base import Variant
 class CloudNativePG(Variant):
     name = "cnpg"
     family = "operator"
-    chart = "cloudnative-pg 0.29.2 (operator 1.30.2)"
+    chart = "cloudnative-pg 0.30.0 (operator 1.31.0)"
     image = "ghcr.io/cloudnative-pg/postgresql:18.7-system-trixie"
     mode = "managed cluster, operator promotion"
     user = "lab"
@@ -47,7 +47,7 @@ class CloudNativePG(Variant):
         self.helm_upgrade(
             "cnpg",
             "cnpg/cloudnative-pg",
-            version="0.29.2",
+            version="0.30.0",
             namespace="cnpg-system",
             create_namespace=True,
             values=("helm/cnpg/values.yaml",),
