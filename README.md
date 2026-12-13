@@ -53,14 +53,14 @@
 
 **Разложение по зонам — поды PostgreSQL.**
 
-| Вариант | Механизм | `topologyKey` | Селектор |
-|---|---|---|---|
-| `cnpg` | `topologySpreadConstraints`, две записи | `topology.kubernetes.io/zone`, `kubernetes.io/hostname` | `cnpg.io/cluster: cnpg` |
-| `zalando` | `topologySpreadConstraints`, две записи | `topology.kubernetes.io/zone`, `kubernetes.io/hostname` | `application: spilo`, `cluster-name: zalando` |
-| `percona` | `topologySpreadConstraints`, две записи | `topology.kubernetes.io/zone`, `kubernetes.io/hostname` | `postgres-operator.crunchydata.com/cluster: percona`, `postgres-operator.crunchydata.com/data: postgres` |
-| `stackgres` | `topologySpreadConstraints` по зоне; anti-affinity по хосту даёт профиль `production` (значение по умолчанию, в CR не задано) | `topology.kubernetes.io/zone` | `app: StackGresCluster`, `stackgres.io/cluster-name: stackgres` |
+| Вариант | Механизм | `topologyKey` | `whenUnsatisfiable` | `maxSkew` | Селектор | Манифест |
+|---|---|---|---|---|---|---|
+| `cnpg` | `topologySpreadConstraints`, две записи | `topology.kubernetes.io/zone`, `kubernetes.io/hostname` | `DoNotSchedule` | 1 | `cnpg.io/cluster: cnpg` | `operators/cnpg/postgres-cluster.yaml` |
+| `zalando` | `topologySpreadConstraints`, две записи | `topology.kubernetes.io/zone`, `kubernetes.io/hostname` | `DoNotSchedule` | 1 | `application: spilo`, `cluster-name: zalando` | `operators/zalando/postgres-cluster.yaml` |
+| `percona` | `topologySpreadConstraints`, две записи | `topology.kubernetes.io/zone`, `kubernetes.io/hostname` | `DoNotSchedule` | 1 | `postgres-operator.crunchydata.com/cluster: percona`, `postgres-operator.crunchydata.com/data: postgres` | `operators/percona/postgres-cluster.yaml` |
+| `stackgres` | `topologySpreadConstraints` по зоне; anti-affinity по хосту даёт профиль `production` (значение по умолчанию, в CR не задано) | `topology.kubernetes.io/zone` | `DoNotSchedule` | 1 | `app: StackGresCluster`, `stackgres.io/cluster-name: stackgres` | `operators/stackgres/postgres-cluster.yaml` |
 
-`maxSkew: 1` и `whenUnsatisfiable: DoNotSchedule` одинаковы у всех четырёх вариантов; различаются только `topologyKey` и селектор. Манифесты, где это задано, перечислены в разделе «Установка вариантов».
+Жёсткий spread держит по одному поду данных в каждой зоне, но под с зональным PVC после отказа зоны остаётся `Pending`, пока зона не вернётся. Подробнее — в разделе «Отказ пода, узла и зоны».
 
 **Разложение по зонам — пулер.**
 
@@ -70,6 +70,8 @@
 | `zalando` | ограничения по зоне нет: оператор не прокидывает `spec.topologySpreadConstraints` в Deployment пулера ([#3273](https://github.com/zalando/postgres-operator/issues/3273)), все три реплики могут оказаться в одной зоне | — | — | — | — | CR `operators/zalando/postgres-cluster.yaml`; upstream #3273 |
 | `percona` | жёсткая `podAntiAffinity` только по зоне, без хоста; PGO дополнительно добавляет мягкий spread по зоне и хосту (`ScheduleAnyway`) | зона | — (anti-affinity) | — | `postgres-operator.crunchydata.com/cluster: percona`, `postgres-operator.crunchydata.com/role: pgbouncer` | `operators/percona/postgres-cluster.yaml` |
 | `stackgres` | отдельных подов нет: PgBouncer — sidecar в поде с базой и наследует его планирование | `topology.kubernetes.io/zone` | `DoNotSchedule` | 1 | `app: StackGresCluster`, `stackgres.io/cluster-name: stackgres` | `operators/stackgres/postgres-cluster.yaml` |
+
+У пулера нет PVC, поэтому после отказа зоны под пересоздаётся в живой зоне и не остаётся `Pending`; исключение — Zalando, где spread в Deployment пулера не применяется. Подробнее — в разделе «Отказ пода, узла и зоны».
 
 **PDB — поды PostgreSQL.** Бюджет ограничивает только добровольное вытеснение при `drain`; к отказу зоны он не относится.
 
@@ -274,7 +276,9 @@ terraform -chdir=terraform output grafana_url
 terraform -chdir=terraform output vmselect_url
 ```
 
-Метрики хранит `VMCluster`, а не одиночный `VMSingle`: три `vmstorage` (по 10 Gi `yc-network-ssd`) с `replicationFactor: 2` и мягким spread по зонам, два `vmselect`, два `vminsert`, два `vmagent`, два `vmalert` и два Alertmanager. При отказе зоны остаются живыми реплики в двух других зонах, а уцелевшие `vmstorage` держат обе копии каждой точки — запись и чтение продолжаются. Под `vmstorage` из упавшей зоны не переезжает (диск зональный) и возвращается вместе с зоной; кэш `vmselect` лежит в emptyDir, поэтому сам `vmselect` переезжает. У `vmselect` подняты `search.maxConcurrentRequests` до 8 и `search.maxQueueDuration` до 30 с: с дефолтными 2 и 10 с vmalert с правилами чарта и Postgres-алертами получал `429` и терял вычисления. Grafana тоже без PVC: дашборды приходят из values чарта и скачиваются init-контейнером при старте, поэтому после отказа зоны под поднимается на живом узле, но вручную импортированные в UI дашборды теряются.
+Метрики хранит `VMCluster`, а не одиночный `VMSingle`: три `vmstorage` (по 10 Gi `yc-network-ssd`) с `replicationFactor: 2` и жёстким spread по зонам, два `vmselect`, два `vminsert`, два `vmagent`, два `vmalert`, два Alertmanager и два `kube-state-metrics`. Values чарта лежат в `terraform/vmks-values.yaml.tftpl` и рендерятся через `templatefile`; параметры шаблона — публичный IP балансировщика и `vm_retention_period`. При отказе зоны остаются живыми реплики в двух других зонах, а уцелевшие `vmstorage` держат обе копии каждой точки — запись и чтение продолжаются. Под `vmstorage` из упавшей зоны не переезжает (диск зональный) и возвращается вместе с зоной; кэш `vmselect` лежит в emptyDir, поэтому сам `vmselect` переезжает. Жёсткий spread стоит у всех компонентов, включая `vmstorage`, у которого зональный диск всё равно не даёт поду переехать; мягкий остался только у Alertmanager, чей диск привязан к зоне, а жёсткая раскладка при двух репликах требует storage class с `WaitForFirstConsumer` или третьей реплики. У `vmselect` подняты `search.maxConcurrentRequests` до 8, `search.maxQueueDuration` до 30 с, `search.maxUniqueTimeseries` до 5 млн, `search.maxWorkersPerQuery` до 8 и `search.maxQueryDuration` до 300 с: с дефолтными значениями vmalert с правилами чарта и Postgres-алертами получал `429` и `422 TooManyTimeseries` и терял вычисления. У `vminsert` заданы `maxConcurrentInserts: 64` и `insert.maxQueueDuration: 2m`, у `vmalert` — `evaluationInterval: 1m` и `concurrency: 4`. Grafana тоже без PVC: дашборды приходят из values чарта и скачиваются init-контейнером при старте, поэтому после отказа зоны под поднимается на живом узле, но вручную импортированные в UI дашборды теряются.
+
+`kube-state-metrics` работает двумя полными репликами без шардинга: отказ зоны или drain узла не уносит весь набор `kube_*`. Цена — каждый `kube_*` приходит двумя сериями с разным `instance` (pod IP), и `dedup.minScrapeInterval` их не схлопывает, поэтому `sum()` и `count()` по kube-метрикам считают объекты дважды, а `rate()` по `kube_state_metrics_*_total` может дёргаться. Для дашбордов PostgreSQL по `pg_*` и `cnpg_*` это неважно.
 
 Пароль администратора Grafana создаёт чарт:
 
@@ -312,7 +316,7 @@ curl -sG "$(terraform -chdir=terraform output -raw vmselect_url)/select/0/promet
 
 В Grafana в папке `PostgreSQL` два дашборда с datasource `VictoriaMetrics`: `PostgreSQL Database` (grafana.com, id 9628) для Zalando, Percona и StackGres — он построен на метриках postgres_exporter — и `CloudNativePG` (id 20417) для варианта `cnpg`. Штатные дашборды Kubernetes ставит сам чарт.
 
-Управляемый кластер не отдаёт метрики etcd, scheduler и controller-manager, поэтому соответствующие скрейпы в values выключены — иначе их target'ы постоянно были бы в состоянии `down`. `vmselect` открыт наружу без аутентификации: в одноразовом стенде это допустимо, для постоянного закройте ingress или добавьте basic auth в Traefik. При переходе со старого `VMSingle` исторические метрики не переносятся — на стенде они не нужны, а прежний PVC остаётся до ручного удаления. Мониторинг не входит в таблицы подов и запросов выше: он добавляет балансировщик, ещё два пода Traefik и поды стека в `vmks`.
+Управляемый кластер не отдаёт метрики etcd, scheduler и controller-manager, поэтому соответствующие скрейпы в values выключены — иначе их target'ы постоянно были бы в состоянии `down`. `vmselect` открыт наружу без аутентификации: в одноразовом стенде это допустимо, для постоянного закройте ingress или добавьте basic auth в Traefik. При переходе со старого `VMSingle` исторические метрики не переносятся — на стенде они не нужны, а прежний PVC остаётся до ручного удаления. Мониторинг не входит в таблицы подов и запросов выше: он добавляет балансировщик, ещё два пода Traefik и 24 пода стека в `vmks` — три `vmstorage`, по два `vmselect`, `vminsert`, `vmagent`, `vmalert`, Alertmanager, `kube-state-metrics` и оператора, Grafana и `node-exporter` на каждом из шести узлов.
 
 ## Сценарии сравнения
 
@@ -712,6 +716,8 @@ python3 run.py all         # install + collect + failover + sync-failover
 `e2e/artifacts/<run_id>/`; каталог в `.gitignore`, потому что содержит адреса
 подов. Подробности и переменные окружения — в `e2e/README.md`.
 
+Манифесты проверяются и без кластера: `scripts/validate-manifests.sh` прогоняет `kubeconform -strict` по схемам Kubernetes 1.35 и CRD из `datreeio/CRDs-catalog`, затем `yamllint`. Ресурсы без схемы в каталоге (часть CRD Percona и StackGres) уходят в `skipped`, гейт стоит на `invalid = 0`. Тот же скрипт запускает GitHub Actions на pull request и push; второй job рендерит четыре чарта через `helm template` и проверяет результат, но он не блокирующий — ему нужна сеть до helm-репозиториев.
+
 ## Chaos Mesh
 
 Ручные сценарии выше зависят от человека. [Chaos Mesh](https://github.com/chaos-mesh/chaos-mesh) делает отказы воспроизводимыми: эксперимент — это CR с selector, duration и статусом. Values, обёртка и пояснения лежат в [`chaos/`](chaos/README.md).
@@ -738,6 +744,7 @@ kubectl get pods -n chaos-mesh
 | сетевая изоляция подов зоны | `./chaos/run.sh zone-partition ru-central1-a 120s` | потерю связи primary с репликами, кворум, окно записи | запись восстанавливается после снятия; нет двух primary; это не отказ зоны |
 | primary без реплик | `./chaos/run.sh primary-partition percona 120s` | деградация sync/async, лаг | нет потери подтверждённого сверх ожидаемого |
 | узел без API server | `./chaos/run.sh node-fence cnpg primary 120s` | fencing: старый primary теряет API server и реплики, поды и сеть подов живы | запись на старом primary отклоняется, `acked_on_old_after_promotion = 0`, пишущий primary один, сервис восстанавливается после снятия |
+| зона выключена на NLB | `./chaos/run.sh nlb-disable ru-central1-a 180s` | внешний маршрут через балансировщик Traefik: Grafana и vmselect | оба endpoint доступны всё окно, запись в базу не прерывается, зона возвращается в балансировку; это не отказ зоны |
 | задержка сети | `./chaos/run.sh delay percona 50ms 120s` | latency коммита, очередь пулера | p99 в заданном бюджете |
 | давление CPU | `./chaos/run.sh stress cnpg 120s` | троттлинг, продление Lease | нет ложного failover |
 | убрать всё | `./chaos/run.sh cleanup` | — | CR удалены, кластер здоров |
