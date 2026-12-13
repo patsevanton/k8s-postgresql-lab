@@ -1,0 +1,17 @@
+# Правила yamllint для манифестов стенда.
+#
+# Длинные строки не ограничиваем: в values и манифестах комментарии объясняют
+# решения, и переносить их ради 80 колонок — терять смысл. Остальные правила —
+# штатные, чтобы ловить битую табуляцию, дубли ключей и кривые отступы.
+extends: default
+
+rules:
+  line-length: disable
+  document-start: disable
+  comments-indentation: disable
+  truthy:
+    allowed-values: ["true", "false", "yes", "no", "on", "off"]
+  key-duplicates: enable
+  indentation:
+    spaces: 2
+    indent-sequences: consistent
