@@ -11,7 +11,7 @@
 
 set -euo pipefail
 
-NAMESPACE="${CHAOS_NAMESPACE:-postgresql-lab}"
+NAMESPACE="${CHAOS_NAMESPACE:-postgresql-lab-a}"
 CONTEXT_SUFFIX="${CHAOS_CONTEXT_SUFFIX:--e2e}"
 DEFAULT_DURATION="${CHAOS_DEFAULT_DURATION:-120s}"
 # S3-эндпоинт бэкапов. Без него изолированная реплика продолжает получать WAL
@@ -58,7 +58,7 @@ usage() {
   задержка  latency для delay, по умолчанию 50ms
 
 Переменные окружения:
-  CHAOS_NAMESPACE         namespace стенда, по умолчанию postgresql-lab
+  CHAOS_NAMESPACE         namespace стенда, по умолчанию postgresql-lab-a (копия a)
   CHAOS_CONTEXT_SUFFIX    суффикс context, по умолчанию -e2e
   CHAOS_DEFAULT_DURATION  длительность по умолчанию, 120s
   CHAOS_S3_ENDPOINT       эндпоинт S3 для изоляции WAL-архива,

@@ -15,7 +15,6 @@ apiVersion: stackgres.io/v1beta1
 kind: SGObjectStorage
 metadata:
   name: stackgres-s3
-  namespace: postgresql-lab
   labels:
     app.kubernetes.io/part-of: postgresql-lab
 spec:

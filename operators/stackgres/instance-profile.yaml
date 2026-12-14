@@ -10,7 +10,6 @@ apiVersion: stackgres.io/v1
 kind: SGInstanceProfile
 metadata:
   name: stackgres
-  namespace: postgresql-lab
   labels:
     app.kubernetes.io/part-of: postgresql-lab
 spec:

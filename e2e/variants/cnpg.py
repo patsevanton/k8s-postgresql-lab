@@ -42,7 +42,7 @@ class CloudNativePG(Variant):
             raise KubectlError(["get", "cluster", "cnpg"], 1, "status.currentPrimary пуст")
         return primary
 
-    def install(self) -> None:
+    def install_operator(self) -> None:
         self.helm_repo_add("cnpg", "https://cloudnative-pg.github.io/charts")
         self.helm_upgrade(
             "cnpg",
@@ -62,7 +62,10 @@ class CloudNativePG(Variant):
         # раньше, и apply пулера может обогнать регистрацию poolers
         # в discovery и упасть с "no matches for kind Pooler".
         self.wait_crd("poolers.postgresql.cnpg.io")
+
+    def install_cluster(self) -> None:
         # Bootstrap-секрет CNPG требует оба ключа: username и password.
+        # Секрет живёт в namespace копии, у каждой копии он свой.
         import secrets
 
         try:
@@ -82,29 +85,9 @@ class CloudNativePG(Variant):
     def uninstall(self) -> None:
         # Пулер — отдельный CR: удаление кластера его не убирает. PDB пулера
         # удаляем первым, иначе его селектор остаётся без подов.
-        self.kubectl.run(
-            [
-                "delete",
-                "-f",
-                str(self.repo_path("operators/cnpg/poddisruptionbudget-pooler.yaml")),
-                "--ignore-not-found",
-                "--timeout=300s",
-            ],
-            check=False,
-            timeout=330,
-        )
-        self.kubectl.run(
-            ["delete", "-f", str(self.repo_path("operators/cnpg/pooler.yaml")),
-             "--ignore-not-found", "--timeout=300s"],
-            check=False,
-            timeout=330,
-        )
-        self.kubectl.run(
-            ["delete", "-f", str(self.repo_path("operators/cnpg/postgres-cluster.yaml")),
-             "--ignore-not-found", "--timeout=300s"],
-            check=False,
-            timeout=330,
-        )
+        self.delete_file("operators/cnpg/poddisruptionbudget-pooler.yaml")
+        self.delete_file("operators/cnpg/pooler.yaml")
+        self.delete_file("operators/cnpg/postgres-cluster.yaml")
         self.helm_uninstall("cnpg", namespace="cnpg-system")
 
     def pgbouncer_host(self) -> str:

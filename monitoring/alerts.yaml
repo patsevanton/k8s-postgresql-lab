@@ -33,7 +33,7 @@ spec:
         - alert: PostgresExporterDown
           expr: |
             max by (namespace, pod, cluster) (
-              pg_up{namespace="postgresql-lab"} == 0
+              pg_up{namespace=~"postgresql-lab(-[ab])?"} == 0
             )
           for: 1m
           labels:
@@ -49,7 +49,7 @@ spec:
         - alert: CloudNativePGExporterDown
           expr: |
             max by (namespace, pod, cluster) (
-              cnpg_collector_up{namespace="postgresql-lab"} == 0
+              cnpg_collector_up{namespace=~"postgresql-lab(-[ab])?"} == 0
             )
           for: 1m
           labels:
@@ -71,19 +71,19 @@ spec:
             (
               max by (namespace) (
                 cnpg_collector_sync_replicas{
-                  namespace="postgresql-lab", value="observed"
+                  namespace=~"postgresql-lab(-[ab])?", value="observed"
                 } == 0
               )
               and on (namespace)
               max by (namespace) (
                 cnpg_collector_sync_replicas{
-                  namespace="postgresql-lab", value="expected"
+                  namespace=~"postgresql-lab(-[ab])?", value="expected"
                 } > 0
               )
             )
             or
             max by (namespace, scope) (
-              patroni_sync_standby{namespace="postgresql-lab"}
+              patroni_sync_standby{namespace=~"postgresql-lab(-[ab])?"}
             ) < 1
           for: 1m
           labels:
@@ -100,15 +100,15 @@ spec:
         - alert: PostgresReplicaLagHigh
           expr: |
             max by (namespace, pod) (
-              pg_replication_lag{namespace="postgresql-lab"} > 10
+              pg_replication_lag{namespace=~"postgresql-lab(-[ab])?"} > 10
             )
             or
             max by (namespace, pod) (
-              pg_replication_lag_seconds{namespace="postgresql-lab"} > 10
+              pg_replication_lag_seconds{namespace=~"postgresql-lab(-[ab])?"} > 10
             )
             or
             max by (namespace, pod) (
-              cnpg_pg_replication_lag{namespace="postgresql-lab"} > 10
+              cnpg_pg_replication_lag{namespace=~"postgresql-lab(-[ab])?"} > 10
             )
           for: 5m
           labels:
@@ -125,15 +125,15 @@ spec:
         - alert: PostgresReplicationStreamDown
           expr: |
             max by (namespace, pod) (
-              pg_replication_lag{namespace="postgresql-lab"} > 60
+              pg_replication_lag{namespace=~"postgresql-lab(-[ab])?"} > 60
             )
             or
             max by (namespace, pod) (
-              pg_replication_lag_seconds{namespace="postgresql-lab"} > 60
+              pg_replication_lag_seconds{namespace=~"postgresql-lab(-[ab])?"} > 60
             )
             or
             max by (namespace, pod) (
-              cnpg_pg_replication_lag{namespace="postgresql-lab"} > 60
+              cnpg_pg_replication_lag{namespace=~"postgresql-lab(-[ab])?"} > 60
             )
           for: 2m
           labels:
@@ -152,7 +152,7 @@ spec:
           expr: |
             max by (namespace) (
               cnpg_pg_replication_streaming_replicas{
-                namespace="postgresql-lab"
+                namespace=~"postgresql-lab(-[ab])?"
               }
             ) < 1
           for: 2m

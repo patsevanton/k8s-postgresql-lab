@@ -24,7 +24,7 @@
     python3 run.py backup           # бэкап в Object Storage и восстановление
     python3 run.py all              # всё подряд
 
-KUBECONFIG берётся из окружения, namespace — postgresql-lab.
+KUBECONFIG берётся из окружения, namespace — postgresql-lab-a (копия a).
 """
 
 from __future__ import annotations
@@ -201,12 +201,11 @@ def pool_mode_probes(variant, report: RunReport, config: Config) -> None:
     курсором или подготовленным запросом.
     """
 
-    name = variant.name
     mode = config.pool_mode or "transaction"
     host = variant.pgbouncer_host()
     if not host:
         report.add_scenario(
-            name,
+            variant.key,
             "pool_mode",
             "skip",
             metrics={"requested": mode},
@@ -217,7 +216,7 @@ def pool_mode_probes(variant, report: RunReport, config: Config) -> None:
         actual = variant.ensure_pool_mode(mode)
     except (KubectlError, TimeoutError, NotImplementedError) as exc:
         report.add_scenario(
-            name,
+            variant.key,
             "pool_mode",
             "fail",
             metrics={"requested": mode, "error": str(exc)[:300]},
@@ -284,7 +283,7 @@ def pool_mode_probes(variant, report: RunReport, config: Config) -> None:
     leaked = sorted(probe for probe, result in results.items() if result["visible"])
     no_leak = not (mode == "session" and leaked)
     report.add_scenario(
-        name,
+        variant.key,
         "pool_mode",
         "pass" if no_leak else "fail",
         metrics={
@@ -330,10 +329,9 @@ def wait_service_write(
 
 
 def functional(variant, report: RunReport) -> None:
-    name = variant.name
     description = variant.describe()
-    report.add_description(name, description)
-    print(f"[{name}] {json.dumps(description, ensure_ascii=False)[:400]}")
+    report.add_description(variant.key, description)
+    print(f"[{variant.key}] {json.dumps(description, ensure_ascii=False)[:400]}")
 
     health = description.get("health") or {}
     separation = variant.sync_zone_report()
@@ -386,7 +384,7 @@ def functional(variant, report: RunReport) -> None:
             metrics["pgbouncer_error"] = str(exc)[:300]
 
     report.add_scenario(
-        name,
+        variant.key,
         "functional",
         "pass" if all(invariants.values()) else "fail",
         metrics=metrics,
@@ -396,14 +394,19 @@ def functional(variant, report: RunReport) -> None:
 
 def collect(variant, report: RunReport) -> None:
     report.add_scenario(
-        variant.name,
+        variant.key,
         "pdb",
         "pass",
         metrics={"pdbs": variant.pdb_info()},
     )
 
 
-def drain(kubectl: Kubectl, variants, report: RunReport, config: Config) -> None:
+def drain(
+    kubectls: dict[str, Kubectl],
+    variants_by_copy: dict[str, dict[str, Any]],
+    report: RunReport,
+    config: Config,
+) -> None:
     """Реально вытесняет поды с каждого узла и возвращает узел в строй.
 
     В отличие от проверки одного PDB, `kubectl drain` без `--dry-run`
@@ -411,38 +414,68 @@ def drain(kubectl: Kubectl, variants, report: RunReport, config: Config) -> None
     вытеснение встало на бюджете (например, на primary). После каждого узла
     узел возвращается через `uncordon`, дожидаемся Ready и готовности
     вариантов — иначе следующий drain работал бы на полуразобранном стенде.
+
+    Поды считаются по всем копиям стенда: у каждого namespace свой kubectl,
+    а в отчёте поды подписаны namespace, чтобы копия b не потерялась.
     """
 
+    any_kubectl = next(iter(kubectls.values()))
+    variants = [variant for group in variants_by_copy.values() for variant in group.values()]
+
+    def node_pods(node: str) -> list[str]:
+        return sorted(
+            f"{kubectl.namespace}/{pod}"
+            for kubectl in kubectls.values()
+            for pod in kubectl.pods_on_node(node)
+        )
+
     nodes: dict[str, Any] = {}
-    for node in kubectl.nodes():
+    for node in any_kubectl.nodes():
         name = node.name
-        before = kubectl.pods_on_node(name)
+        before = node_pods(name)
         started = time.monotonic()
         try:
-            ok, output = kubectl.drain(name, timeout=config.drain_timeout)
+            ok, output = any_kubectl.drain(name, timeout=config.drain_timeout)
         except KubectlError as exc:
             ok, output = False, str(exc)
         finally:
             # Даже если drain встал на PDB или по таймауту, узел уже
             # переведён в cordon: без uncordon стенд остаётся полуживым.
-            kubectl.uncordon(name)
+            any_kubectl.uncordon(name)
         elapsed = round(time.monotonic() - started, 1)
-        after = kubectl.pods_on_node(name)
-        restored = True
+        after = node_pods(name)
+        node_ready = True
         try:
-            kubectl.wait_node_ready(name, timeout=config.recovery_timeout)
+            any_kubectl.wait_node_ready(name, timeout=config.recovery_timeout)
         except TimeoutError:
-            restored = False
-        for variant in variants.values():
+            node_ready = False
+        # 300 с хватает на один namespace; две копии сразу — это 42 пода,
+        # и StackGres/Percona после вытеснения поднимаются дольше. Один
+        # общий дедлайн на все варианты вместо таймаута на каждый: иначе
+        # отчёт врёт про восстановление, хотя стенд уже ожил.
+        deadline = time.monotonic() + config.recovery_timeout * 2
+        health: dict[str, bool] = {}
+        for variant in variants:
+            remaining = max(1.0, deadline - time.monotonic())
             try:
-                variant.wait_healthy(timeout=config.recovery_timeout)
+                variant.wait_healthy(timeout=remaining)
             except TimeoutError:
-                restored = False
+                health[variant.key] = False
+            else:
+                health[variant.key] = True
+        restored = node_ready and all(health.values())
+        by_copy = {
+            copy: all(value for key, value in health.items() if key.endswith(f"/{copy}"))
+            for copy in variants_by_copy
+        }
         nodes[name] = {
             "ok": ok,
             "elapsed_s": elapsed,
+            "node_ready": node_ready,
             "evicted": sorted(set(before) - set(after)),
             "restored": restored,
+            "restored_by_copy": by_copy,
+            "variants": health,
             "output": output[-400:],
         }
 
@@ -452,6 +485,156 @@ def drain(kubectl: Kubectl, variants, report: RunReport, config: Config) -> None
         "pass" if all(node["restored"] for node in nodes.values()) else "fail",
         metrics={"nodes": nodes},
     )
+
+
+def placement(variant) -> list[dict[str, str]]:
+    """Под → узел → зона для копии стенда."""
+
+    return [
+        {"pod": node.pod, "node": node.node, "zone": node.zone, "role": node.role}
+        for node in variant.nodes()
+    ]
+
+
+def coexistence(
+    variants_by_copy: dict[str, dict[str, Any]], report: RunReport, config: Config
+) -> None:
+    """Две копии каждого варианта в разных namespace (issue #93).
+
+    Проверяет то, что не видно при одной копии: поды копий не пересекаются,
+    каждая копия раскладывается по трём зонам и трём узлам, маркерная
+    запись одной копии не видна в другой, а отказ primary копии `a` не
+    меняет primary копии `b` и не рвёт запись в неё.
+    """
+
+    import secrets
+
+    for name, left in variants_by_copy["a"].items():
+        right = variants_by_copy["b"][name]
+        metrics: dict[str, Any] = {}
+        invariants: dict[str, bool] = {}
+
+        pods_a = left.data_pods()
+        pods_b = right.data_pods()
+        metrics["pods_a"] = pods_a
+        metrics["pods_b"] = pods_b
+        full_a = {f"{left.kubectl.namespace}/{pod}" for pod in pods_a}
+        full_b = {f"{right.kubectl.namespace}/{pod}" for pod in pods_b}
+        # Голые имена подов у копий могут совпадать (cnpg-1 в обоих
+        # namespace) — это не общий под. Пересечение проверяем по полному
+        # имени namespace/pod, а для совпавших имён — по UID.
+        invariants["pods_disjoint"] = not (full_a & full_b)
+        same_named = sorted(set(pods_a) & set(pods_b))
+        metrics["same_named_pods"] = same_named
+        try:
+            invariants["same_named_are_distinct"] = all(
+                left.kubectl.pod(pod).raw["metadata"]["uid"]
+                != right.kubectl.pod(pod).raw["metadata"]["uid"]
+                for pod in same_named
+            )
+        except (KubectlError, KeyError, TypeError):
+            invariants["same_named_are_distinct"] = False
+        invariants["three_pods_a"] = len(pods_a) == 3
+        invariants["three_pods_b"] = len(pods_b) == 3
+
+        spread_a = placement(left)
+        spread_b = placement(right)
+        metrics["spread_a"] = spread_a
+        metrics["spread_b"] = spread_b
+        for copy, spread in (("a", spread_a), ("b", spread_b)):
+            zones = {row["zone"] for row in spread if row["zone"]}
+            nodes = {row["node"] for row in spread if row["node"]}
+            invariants[f"zones_three_{copy}"] = len(zones) == 3
+            invariants[f"hosts_three_{copy}"] = len(nodes) == 3
+        shared_nodes = sorted(
+            {row["node"] for row in spread_a} & {row["node"] for row in spread_b}
+        )
+        # Совпадение узлов у двух копий — не ошибка: на шести узлах обе
+        # копии получают по поду в каждом узле, но каждая всё равно лежит
+        # 1/1/1 по зонам. Значение пишется в отчёт, инвариантом не является.
+        metrics["shared_nodes"] = shared_nodes
+
+        marker = f"coexist-{int(time.time())}-{secrets.token_hex(4)}"
+        metrics["marker"] = marker
+        try:
+            for variant in (left, right):
+                variant.psql("CREATE SCHEMA IF NOT EXISTS e2e", database=variant.database)
+                variant.psql(
+                    "CREATE TABLE IF NOT EXISTS e2e.coexist ("
+                    "marker text primary key, ts timestamptz default now())",
+                    database=variant.database,
+                )
+                variant.psql(
+                    f"GRANT ALL ON TABLE e2e.coexist TO {variant.user}",
+                    database=variant.database,
+                )
+                variant.psql(
+                    f"GRANT USAGE, CREATE ON SCHEMA e2e TO {variant.user}",
+                    database=variant.database,
+                )
+            left.psql(
+                f"INSERT INTO e2e.coexist(marker) VALUES ('{marker}')",
+                database=left.database,
+            )
+            visible_in_b = right.psql(
+                f"SELECT count(*) FROM e2e.coexist WHERE marker = '{marker}'",
+                database=right.database,
+            ).strip()
+            metrics["marker_visible_in_b"] = visible_in_b
+            invariants["marker_isolated"] = visible_in_b == "0"
+        except (KubectlError, TimeoutError) as exc:
+            invariants["marker_isolated"] = False
+            metrics["marker_error"] = str(exc)[:300]
+
+        # Отказ primary копии a не должен трогать копию b.
+        try:
+            b_primary = right.primary_pod()
+            a_primary = left.primary_pod()
+            metrics["b_primary_before"] = b_primary
+            metrics["a_primary"] = a_primary
+            started = time.monotonic()
+            left.kubectl.delete_pod(a_primary, wait=False)
+            elapsed, write_error = wait_service_write(
+                left, timeout=config.failover_timeout, started=started
+            )
+            metrics["a_write_restored_s"] = round(elapsed, 2) if elapsed >= 0 else None
+            if write_error:
+                metrics["a_write_error"] = write_error[:300]
+            invariants["a_write_restored"] = elapsed >= 0
+            try:
+                b_write = service_probe(
+                    right,
+                    sql=f"INSERT INTO e2e.coexist(marker) VALUES ('{marker}-b')",
+                )
+                metrics["b_write_during_failover"] = b_write.strip() or "ok"
+                invariants["b_write_during_failover"] = True
+            except (KubectlError, TimeoutError) as exc:
+                invariants["b_write_during_failover"] = False
+                metrics["b_write_error"] = str(exc)[:300]
+            metrics["b_primary_after"] = right.primary_pod()
+            invariants["b_primary_unchanged"] = metrics["b_primary_after"] == b_primary
+            try:
+                left.wait_healthy(timeout=config.recovery_timeout)
+                invariants["a_healthy"] = True
+            except TimeoutError:
+                invariants["a_healthy"] = False
+        except (KubectlError, TimeoutError) as exc:
+            metrics["failover_error"] = str(exc)[:300]
+            for key in (
+                "a_write_restored",
+                "b_write_during_failover",
+                "b_primary_unchanged",
+                "a_healthy",
+            ):
+                invariants.setdefault(key, False)
+
+        report.add_scenario(
+            left.key,
+            "coexistence",
+            "pass" if all(invariants.values()) else "fail",
+            metrics=metrics,
+            invariants=invariants,
+        )
 
 
 def failover(variant, report: RunReport, config: Config) -> None:
@@ -518,7 +701,7 @@ def failover(variant, report: RunReport, config: Config) -> None:
     except TimeoutError:
         healthy = False
     report.add_scenario(
-        variant.name,
+        variant.key,
         "failover",
         "pass" if healthy and direct_elapsed >= 0 else "fail",
         metrics=metrics,
@@ -549,7 +732,7 @@ def sync_failover(variant, report: RunReport, config: Config) -> None:
     invariants["separated_before"] = bool(before.get("separated"))
     if len(sync_before) != variant.expected_synchronous:
         report.add_scenario(
-            name, "sync_failover", "fail", metrics=metrics, invariants=invariants
+            variant.key, "sync_failover", "fail", metrics=metrics, invariants=invariants
         )
         return
 
@@ -669,7 +852,7 @@ def sync_failover(variant, report: RunReport, config: Config) -> None:
         invariants["healthy"] = False
 
     report.add_scenario(
-        name,
+        variant.key,
         "sync_failover",
         "pass" if all(invariants.values()) else "fail",
         metrics=metrics,
@@ -745,7 +928,7 @@ def zone_outage(variant, report: RunReport, config: Config, zone: str) -> None:
         _zone_outage(variant, report, config, zone)
     except Exception as exc:  # noqa: BLE001 - отчёт важнее трейса
         report.add_scenario(
-            variant.name,
+            variant.key,
             "zone_outage",
             "fail",
             metrics={"zone": zone, "error": f"{type(exc).__name__}: {exc}"[:500]},
@@ -772,7 +955,7 @@ def _zone_outage(variant, report: RunReport, config: Config, zone: str) -> None:
         assert_owned(config.cluster_name)
     except StandError as exc:
         report.add_scenario(
-            name, "zone_outage", "invalid", metrics={"error": str(exc)[:300]}
+            variant.key, "zone_outage", "invalid", metrics={"error": str(exc)[:300]}
         )
         return
 
@@ -783,7 +966,7 @@ def _zone_outage(variant, report: RunReport, config: Config, zone: str) -> None:
     metrics["zone_nodes"] = [node.name for node in zone_nodes]
     if not zone_nodes:
         report.add_scenario(
-            name,
+            variant.key,
             "zone_outage",
             "invalid",
             metrics={**metrics, "error": f"зоны {zone} нет среди узлов"},
@@ -791,7 +974,7 @@ def _zone_outage(variant, report: RunReport, config: Config, zone: str) -> None:
         return
     if len(zone_nodes) == len(nodes):
         report.add_scenario(
-            name,
+            variant.key,
             "zone_outage",
             "invalid",
             metrics={**metrics, "error": "в зоне все узлы: отказ уносит стенд целиком"},
@@ -807,7 +990,7 @@ def _zone_outage(variant, report: RunReport, config: Config, zone: str) -> None:
         metrics["master_zone_error"] = str(exc)[:300]
     if master_zone and master_zone == zone:
         report.add_scenario(
-            name,
+            variant.key,
             "zone_outage",
             "invalid",
             metrics={
@@ -829,7 +1012,7 @@ def _zone_outage(variant, report: RunReport, config: Config, zone: str) -> None:
     metrics["sync_in_failing_zone"] = any(z == zone for z in sync_zones)
     if not all(invariants.values()):
         report.add_scenario(
-            name,
+            variant.key,
             "zone_outage",
             "invalid",
             metrics=metrics,
@@ -847,7 +1030,7 @@ def _zone_outage(variant, report: RunReport, config: Config, zone: str) -> None:
     invariants["instances_found"] = len(instances) == len(zone_nodes)
     if not instances:
         report.add_scenario(
-            name,
+            variant.key,
             "zone_outage",
             "invalid",
             metrics=metrics,
@@ -863,7 +1046,7 @@ def _zone_outage(variant, report: RunReport, config: Config, zone: str) -> None:
         stand.set_auto_repair(False)
     except StandError as exc:
         report.add_scenario(
-            name,
+            variant.key,
             "zone_outage",
             "invalid",
             metrics={**metrics, "auto_repair_error": str(exc)[:300]},
@@ -1088,7 +1271,7 @@ def _zone_outage(variant, report: RunReport, config: Config, zone: str) -> None:
             "удержать зону выключенной весь window"
         )
     report.add_scenario(
-        name,
+        variant.key,
         "zone_outage",
         "pass" if all(invariants.values()) else "fail",
         metrics=metrics,
@@ -1354,7 +1537,6 @@ def sync_commit(variant, report: RunReport, config: Config) -> None:
     кластера, а демонстрация границы гарантии (issue #66).
     """
 
-    name = variant.name
     metrics: dict[str, Any] = {}
     invariants: dict[str, bool] = {}
     original = variant.psql("SHOW synchronous_standby_names", database="postgres").strip()
@@ -1362,7 +1544,7 @@ def sync_commit(variant, report: RunReport, config: Config) -> None:
     # Пустое значение — strict sync не настроен, проверять нечего.
     if not original:
         report.add_scenario(
-            name,
+            variant.key,
             "sync_commit",
             "skip",
             metrics=metrics,
@@ -1557,7 +1739,7 @@ def sync_commit(variant, report: RunReport, config: Config) -> None:
         "при отказе primary."
     )
     report.add_scenario(
-        name,
+        variant.key,
         "sync_commit",
         "pass" if all(invariants.values()) else "fail",
         metrics=metrics,
@@ -1617,7 +1799,7 @@ def load(variant, report: RunReport, config: Config, path: str = "service") -> N
     if path == "pgbouncer":
         host = variant.pgbouncer_host()
         if not host:
-            print(f"[{variant.name}] пулера нет, путь pgbouncer пропущен")
+            print(f"[{variant.key}] пулера нет, путь pgbouncer пропущен")
             return
         pod_name = "e2e-load-pooler"
         scenario = "load_pgbouncer"
@@ -1710,11 +1892,69 @@ def load(variant, report: RunReport, config: Config, path: str = "service") -> N
         "throughput_measured": result.tps is not None,
     }
     report.add_scenario(
-        variant.name,
+        variant.key,
         scenario,
         "pass" if all(invariants.values()) else "fail",
         metrics=metrics,
         invariants=invariants,
+    )
+
+
+def copy_isolation(variant, report: RunReport, config: Config) -> None:
+    """Копия `b` не получила записей, пока `load` шёл в `a`.
+
+    `load` пишет в `e2e.load`. Если трафик по ошибке ушёл в копию `b`,
+    таблица либо появится с ненулевым числом строк, либо запрос упадёт.
+    Отсутствие таблицы (`to_regclass` = NULL) — тоже доказательство: ни
+    одной вставки не было. Проверка идёт только когда нагрузка запускалась
+    на копии `a` и копия `b` установлена.
+    """
+
+    b_config = config.with_copy("b")
+    try:
+        b_kubectl = kube(b_config)
+        b_kubectl.get("namespace", b_config.namespace)
+    except KubectlError:
+        report.add_scenario(
+            variant.key,
+            "load_isolation",
+            "skip",
+            metrics={"reason": f"namespace {b_config.namespace} не установлен"},
+        )
+        return
+    other = CLASSES[variant.name](b_kubectl, b_config)
+    # Два запроса: `SELECT count(*) FROM e2e.load` не годится в CASE-ветке,
+    # которую не выполняют, — планировщик всё равно разбирает имя таблицы и
+    # падает с "relation does not exist". Сначала проверяем существование.
+    try:
+        exists = other.psql(
+            "SELECT to_regclass('e2e.load') IS NOT NULL", database=other.database
+        ).strip()
+        if exists == "f":
+            rows = -1
+        else:
+            rows = int(
+                other.psql("SELECT count(*) FROM e2e.load", database=other.database).strip()
+            )
+    except (KubectlError, TimeoutError, ValueError) as exc:
+        report.add_scenario(
+            variant.key,
+            "load_isolation",
+            "fail",
+            metrics={"error": str(exc)[:300]},
+            invariants={"b_rows_known": False},
+        )
+        return
+    report.add_scenario(
+        variant.key,
+        "load_isolation",
+        "pass" if rows in (-1, 0) else "fail",
+        metrics={
+            "copy_b_namespace": b_config.namespace,
+            # -1 — таблицы e2e.load в копии b нет, то есть вставок не было.
+            "copy_b_rows": rows,
+        },
+        invariants={"b_untouched": rows in (-1, 0)},
     )
 
 
@@ -1732,7 +1972,7 @@ def backup(variant, report: RunReport, config: Config) -> None:
         metrics, invariants, error = BackupScenario(variant, config).run()
     except BackupError as exc:
         report.add_scenario(
-            variant.name,
+            variant.key,
             "backup",
             "fail",
             metrics={"error": str(exc)[:500]},
@@ -1742,7 +1982,7 @@ def backup(variant, report: RunReport, config: Config) -> None:
     if error:
         metrics["error"] = error[:500]
     report.add_scenario(
-        variant.name,
+        variant.key,
         "backup",
         "pass" if not error and all(invariants.values()) else "fail",
         metrics=metrics,
@@ -1802,7 +2042,6 @@ def read_present_seqs(
 
 
 def rpo(variant, report: RunReport, config: Config) -> None:
-    name = variant.name
     variant.psql("CREATE SCHEMA IF NOT EXISTS e2e", database=variant.database)
     variant.psql(
         "CREATE TABLE IF NOT EXISTS e2e.writer ("
@@ -1898,7 +2137,7 @@ def rpo(variant, report: RunReport, config: Config) -> None:
         # иначе confirmed_per_s остаётся None при валидном результате.
         write_duration = summary.events[-1].epoch - summary.events[0].epoch
     report.add_scenario(
-        name,
+        variant.key,
         "rpo",
         "pass" if all(invariants.values()) else "fail",
         metrics={
@@ -2032,17 +2271,16 @@ def pool_failover(variant, report: RunReport, config: Config, mode: str) -> None
     и окно двух primary считаются по ledger'у, как в `rpo`.
     """
 
-    name = variant.name
     host = variant.pgbouncer_host()
     if not host:
         report.add_scenario(
-            name, "pool_failover", "skip", metrics={"mode": mode},
+            variant.key, "pool_failover", "skip", metrics={"mode": mode},
             note="у варианта нет отдельного пулера",
         )
         return
     if not variant.auto_failover:
         report.add_scenario(
-            name, "pool_failover", "skip", metrics={"mode": mode},
+            variant.key, "pool_failover", "skip", metrics={"mode": mode},
             note="вариант без автоматического failover",
         )
         return
@@ -2128,7 +2366,7 @@ def pool_failover(variant, report: RunReport, config: Config, mode: str) -> None
         }
     )
     report.add_scenario(
-        name,
+        variant.key,
         "pool_failover",
         "pass" if all(invariants.values()) else "fail",
         metrics=metrics,
@@ -2153,7 +2391,7 @@ def lag_failover(variant, report: RunReport, config: Config, delay: str) -> None
 
     if not variant.auto_failover:
         report.add_scenario(
-            name,
+            variant.key,
             "lag_failover",
             "skip",
             metrics=metrics,
@@ -2162,7 +2400,7 @@ def lag_failover(variant, report: RunReport, config: Config, delay: str) -> None
         return
     if not ensure_chaos_mesh(variant):
         report.add_scenario(
-            name,
+            variant.key,
             "lag_failover",
             "skip",
             metrics=metrics,
@@ -2171,7 +2409,7 @@ def lag_failover(variant, report: RunReport, config: Config, delay: str) -> None
         return
     if not variant.replicas():
         report.add_scenario(
-            name,
+            variant.key,
             "lag_failover",
             "skip",
             metrics=metrics,
@@ -2226,7 +2464,7 @@ def lag_failover(variant, report: RunReport, config: Config, delay: str) -> None
             workload.stop()
             workload.delete()
             report.add_scenario(
-                name,
+                variant.key,
                 "lag_failover",
                 "fail",
                 metrics={**metrics, "error": str(exc)[:300]},
@@ -2286,7 +2524,7 @@ def lag_failover(variant, report: RunReport, config: Config, delay: str) -> None
         workload.stop()
         workload.delete()
         report.add_scenario(
-            name,
+            variant.key,
             "lag_failover",
             "fail",
             metrics={**metrics, "error": "не удалось выбрать primary до отказа"},
@@ -2328,7 +2566,7 @@ def lag_failover(variant, report: RunReport, config: Config, delay: str) -> None
     invariants["present_read"] = bool(present)
     invariants["single_primary"] = not variant.split_brain()
     report.add_scenario(
-        name,
+        variant.key,
         "lag_failover",
         "pass" if all(invariants.values()) else "fail",
         metrics=metrics,
@@ -2477,7 +2715,7 @@ def soak(variant, report: RunReport, config: Config, duration: float, interval: 
         }
     )
     report.add_scenario(
-        name,
+        variant.key,
         "soak",
         "pass" if all(invariants.values()) else "fail",
         metrics=metrics,
@@ -2506,6 +2744,7 @@ def main() -> int:
         choices=[
             "install",
             "collect",
+            "coexistence",
             "drain",
             "failover",
             "sync-failover",
@@ -2521,6 +2760,11 @@ def main() -> int:
         ],
     )
     parser.add_argument("--variants", default="")
+    parser.add_argument(
+        "--copy",
+        default="a",
+        help="копия стенда: a, b или a,b через запятую (issue #93)",
+    )
     parser.add_argument(
         "--zone",
         default="",
@@ -2627,67 +2871,100 @@ def main() -> int:
     if args.kill_interval:
         config = replace(config, soak_kill_interval=parse_duration(args.kill_interval))
     selected = tuple(v.strip() for v in args.variants.split(",") if v.strip()) or None
+    copy_names = tuple(
+        name.strip() for name in args.copy.split(",") if name.strip()
+    )
+    if not copy_names:
+        parser.error("--copy: укажите a, b или a,b")
+    unknown_copies = sorted(set(copy_names) - {"a", "b"})
+    if unknown_copies:
+        parser.error(f"неизвестные копии стенда: {', '.join(unknown_copies)}")
+    # coexistence ставит и проверяет обе копии; остальные команды работают
+    # с копией из --copy, по умолчанию — a.
+    if args.command == "coexistence":
+        copy_names = ("a", "b")
+    configs = {name: config.with_copy(name) for name in copy_names}
     report = RunReport(
         run={
             "started_at": utc_now(),
-            "namespace": config.namespace,
+            "namespace_base": config.base_namespace,
+            "namespaces": [cfg.namespace for cfg in configs.values()],
             "cluster_name": config.cluster_name,
             "variants": list(selected or config.variants),
+            "copies": list(copy_names),
         }
     )
-    kubectl = kube(config)
-    ensure_namespace(kubectl)
-    variants = build_variants(config, selected)
+    kubectls = {name: kube(cfg) for name, cfg in configs.items()}
+    for kubectl in kubectls.values():
+        ensure_namespace(kubectl)
+    variants_by_copy = {
+        name: build_variants(cfg, selected) for name, cfg in configs.items()
+    }
+    variants = [
+        variant
+        for group in variants_by_copy.values()
+        for variant in group.values()
+    ]
 
-    if args.command in {"install", "all"} and not args.no_install:
-        for variant in variants.values():
-            print(f"[{variant.name}] install")
-            variant.install()
+    if args.command in {"install", "all", "coexistence"} and not args.no_install:
+        # Оператор — один релиз на вариант, кластер — на каждую копию.
+        for variant in variants_by_copy[copy_names[0]].values():
+            print(f"[{variant.key}] install operator")
+            variant.install_operator()
+        for copy in copy_names:
+            for variant in variants_by_copy[copy].values():
+                print(f"[{variant.key}] install cluster")
+                variant.install_cluster()
 
-    if args.command in {"install", "all"}:
-        for variant in variants.values():
-            print(f"[{variant.name}] wait ready")
-            variant.wait_ready()
+    if args.command in {"install", "all", "coexistence"}:
+        for copy in copy_names:
+            for variant in variants_by_copy[copy].values():
+                print(f"[{variant.key}] wait ready")
+                variant.wait_ready()
 
-    if args.command in {"collect", "all"}:
-        for variant in variants.values():
-            functional(variant, report)
-            collect(variant, report)
+    if args.command in {"collect", "all", "coexistence"}:
+        for copy in copy_names:
+            for variant in variants_by_copy[copy].values():
+                functional(variant, report)
+                collect(variant, report)
+
+    if args.command == "coexistence":
+        coexistence(variants_by_copy, report, config)
 
     if args.command == "drain":
-        drain(kubectl, variants, report, config)
+        drain(kubectls, variants_by_copy, report, config)
 
     if args.command in {"failover", "all"}:
-        for variant in variants.values():
+        for variant in variants:
             if not variant.auto_failover:
                 continue
             failover(variant, report, config)
 
     if args.command in {"sync-failover", "all"}:
-        for variant in variants.values():
+        for variant in variants:
             sync_failover(variant, report, config)
 
     if args.command == "sync-commit":
-        for variant in variants.values():
+        for variant in variants:
             sync_commit(variant, report, config)
 
     if args.command == "rpo":
-        for variant in variants.values():
+        for variant in variants:
             if variant.auto_failover:
                 rpo(variant, report, config)
 
     if args.command == "zone-outage":
         if not args.zone:
             parser.error("zone-outage: укажите --zone, например ru-central1-a")
-        for variant in variants.values():
+        for variant in variants:
             zone_outage(variant, report, config, args.zone)
 
     if args.command == "lag-failover":
-        for variant in variants.values():
+        for variant in variants:
             lag_failover(variant, report, config, args.delay or config.lag_delay)
 
     if args.command == "soak":
-        for variant in variants.values():
+        for variant in variants:
             soak(
                 variant,
                 report,
@@ -2697,7 +2974,7 @@ def main() -> int:
             )
 
     if args.command == "pool-mode":
-        for variant in variants.values():
+        for variant in variants:
             pool_mode_probes(variant, report, config)
             if (config.pool_mode or "transaction") == "transaction":
                 pool_failover(variant, report, config, "transaction")
@@ -2709,7 +2986,7 @@ def main() -> int:
                 "варианту (--variants), иначе варианты делят CPU узлов",
                 file=sys.stderr,
             )
-        for variant in variants.values():
+        for variant in variants:
             if config.pool_mode:
                 try:
                     actual = variant.ensure_pool_mode(config.pool_mode)
@@ -2736,6 +3013,8 @@ def main() -> int:
                     continue
                 seen_hosts.add(host)
                 load(variant, report, config, path=path)
+            if variant.config.copy == "a":
+                copy_isolation(variant, report, config)
 
     if args.command == "backup":
         if len(variants) > 1:
@@ -2744,7 +3023,7 @@ def main() -> int:
                 "варианту (--variants): каждый прогон создаёт клон в хранилище",
                 file=sys.stderr,
             )
-        for variant in variants.values():
+        for variant in variants:
             backup(variant, report, config)
 
     report.run["finished_at"] = utc_now()
