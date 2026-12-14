@@ -20,7 +20,6 @@ apiVersion: postgresql.cnpg.io/v1
 kind: Pooler
 metadata:
   name: cnpg-pooler
-  namespace: postgresql-lab
   labels:
     app.kubernetes.io/part-of: postgresql-lab
 spec:

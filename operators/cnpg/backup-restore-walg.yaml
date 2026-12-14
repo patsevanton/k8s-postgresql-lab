@@ -16,7 +16,6 @@ apiVersion: postgresql.cnpg.io/v1
 kind: Cluster
 metadata:
   name: cnpg-restore
-  namespace: postgresql-lab
   labels:
     app.kubernetes.io/part-of: postgresql-lab
     app.kubernetes.io/component: backup-restore

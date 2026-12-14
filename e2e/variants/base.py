@@ -58,11 +58,29 @@ class Variant(ABC):
         self.kubectl = kubectl
         self.config = config
 
+    @property
+    def key(self) -> str:
+        """Ключ отчёта: вариант и копия стенда (`cnpg/a`)."""
+
+        return f"{self.name}/{self.config.copy}"
+
     # -- установка -------------------------------------------------------
 
-    @abstractmethod
     def install(self) -> None:
-        raise NotImplementedError
+        """Оператор ставится один раз, кластер — на каждую копию (issue #93)."""
+
+        self.install_operator()
+        self.install_cluster()
+
+    def install_operator(self) -> None:
+        """Один релиз оператора и его CRD; namespace оператора фиксирован."""
+
+        raise NotImplementedError(f"{self.name}: установка оператора не реализована")
+
+    def install_cluster(self) -> None:
+        """CR и вспомогательные объекты в namespace копии стенда."""
+
+        raise NotImplementedError(f"{self.name}: установка кластера не реализована")
 
     @abstractmethod
     def uninstall(self) -> None:
@@ -522,9 +540,35 @@ class Variant(ABC):
                 check=False,
             )
 
-    def apply_file(self, relative: str, timeout: float = 300) -> None:
+    def apply_file(
+        self, relative: str, *, namespace: str | None = None, timeout: float = 300
+    ) -> None:
+        # В манифестах namespace больше не прописан: он приходит из -n, чтобы
+        # один и тот же файл ставился в копию a и копию b (issue #93).
         self.kubectl.run(
-            ["apply", "-f", str(self.repo_path(relative))], timeout=timeout
+            ["apply", "-f", str(self.repo_path(relative))],
+            namespace=namespace or self.kubectl.namespace,
+            timeout=timeout,
+        )
+
+    def delete_file(
+        self,
+        relative: str,
+        *,
+        namespace: str | None = None,
+        timeout: float = 330,
+    ) -> None:
+        self.kubectl.run(
+            [
+                "delete",
+                "-f",
+                str(self.repo_path(relative)),
+                "--ignore-not-found",
+                "--timeout=300s",
+            ],
+            namespace=namespace or self.kubectl.namespace,
+            check=False,
+            timeout=timeout,
         )
 
     def wait_crd(self, name: str, timeout: float = 180) -> None:
@@ -567,7 +611,7 @@ class Variant(ABC):
             "env",
             "PGPASSWORD=" + secret,
             f"PGSSLMODE={self.sslmode}",
-            f"PGCONNECT_TIMEOUT=5",
+            "PGCONNECT_TIMEOUT=5",
             "psql",
             "-X",
             "-q",

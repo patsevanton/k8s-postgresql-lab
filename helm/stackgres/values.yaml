@@ -28,7 +28,7 @@ cert:
   createForCollector: false
 
 # Пустой список — оператор смотрит на все namespace, поэтому SGCluster
-# можно положить в postgresql-lab.
+# можно положить в postgresql-lab-a.
 allowedNamespaces: []
 
 operator:

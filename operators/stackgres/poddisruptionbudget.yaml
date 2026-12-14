@@ -11,7 +11,6 @@ apiVersion: policy/v1
 kind: PodDisruptionBudget
 metadata:
   name: stackgres
-  namespace: postgresql-lab
   labels:
     app.kubernetes.io/part-of: postgresql-lab
 spec:

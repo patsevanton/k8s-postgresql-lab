@@ -39,7 +39,7 @@ class Zalando(Variant):
             )
         return pods[0].name
 
-    def install(self) -> None:
+    def install_operator(self) -> None:
         self.helm_repo_add(
             "postgres-operator-charts",
             "https://opensource.zalando.com/postgres-operator/charts/postgres-operator",
@@ -58,27 +58,14 @@ class Zalando(Variant):
             timeout=330,
         )
         self.wait_crd("postgresqls.acid.zalan.do")
+
+    def install_cluster(self) -> None:
         self.apply_file("operators/zalando/postgres-cluster.yaml")
         self.apply_file("operators/zalando/poddisruptionbudget-pooler.yaml")
 
     def uninstall(self) -> None:
-        self.kubectl.run(
-            [
-                "delete",
-                "-f",
-                str(self.repo_path("operators/zalando/poddisruptionbudget-pooler.yaml")),
-                "--ignore-not-found",
-                "--timeout=300s",
-            ],
-            check=False,
-            timeout=330,
-        )
-        self.kubectl.run(
-            ["delete", "-f", str(self.repo_path("operators/zalando/postgres-cluster.yaml")),
-             "--ignore-not-found", "--timeout=300s"],
-            check=False,
-            timeout=330,
-        )
+        self.delete_file("operators/zalando/poddisruptionbudget-pooler.yaml")
+        self.delete_file("operators/zalando/postgres-cluster.yaml")
         self.helm_uninstall("postgres-operator", namespace="postgres-operator")
 
     def pgbouncer_host(self) -> str:

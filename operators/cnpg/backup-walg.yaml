@@ -34,7 +34,6 @@ apiVersion: cnpg-extensions.yandex.cloud/v1beta1
 kind: BackupConfig
 metadata:
   name: cnpg-s3
-  namespace: postgresql-lab
   labels:
     app.kubernetes.io/part-of: postgresql-lab
 spec:

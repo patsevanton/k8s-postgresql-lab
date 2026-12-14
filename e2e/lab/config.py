@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import os
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
@@ -53,7 +53,12 @@ class Config:
     session-режиме упирается в число серверных соединений.
     """
 
-    namespace: str = "postgresql-lab"
+    # База namespace и копия стенда (issue #93): копия «a» живёт в
+    # postgresql-lab-a, копия «b» — в postgresql-lab-b. Свойство namespace
+    # отдаёт фактический namespace копии, поэтому остальной код продолжает
+    # обращаться к config.namespace так же, как раньше.
+    base_namespace: str = "postgresql-lab"
+    copy: str = "a"
     variants: tuple[str, ...] = VARIANTS
     # RPO-писатель: постоянные соединения, каждый поток держит один INSERT в
     # полёте. Это на порядки быстрее подключения на каждый INSERT, поэтому
@@ -116,6 +121,17 @@ class Config:
     kubeconfig: str | None = None
     yc_profile: str | None = None
 
+    @property
+    def namespace(self) -> str:
+        return f"{self.base_namespace}-{self.copy}"
+
+    def with_copy(self, copy: str) -> "Config":
+        """Копия стенда — отдельный namespace, остальные параметры общие."""
+
+        if copy not in {"a", "b"}:
+            raise ValueError(f"неизвестная копия стенда: {copy} (ожидались a или b)")
+        return replace(self, copy=copy)
+
     @classmethod
     def from_env(cls) -> "Config":
         raw_variants = os.environ.get("E2E_VARIANTS", "")
@@ -145,7 +161,8 @@ class Config:
                 "(ожидался session или transaction)"
             )
         return cls(
-            namespace=os.environ.get("E2E_NAMESPACE", cls.namespace),
+            base_namespace=os.environ.get("E2E_NAMESPACE", cls.base_namespace),
+            copy=os.environ.get("E2E_COPY", cls.copy),
             variants=variants,
             threads=_env_int("E2E_THREADS", cls.threads),
             payload_bytes=_env_int("E2E_PAYLOAD_BYTES", cls.payload_bytes),

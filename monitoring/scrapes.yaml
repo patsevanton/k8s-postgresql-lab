@@ -3,7 +3,8 @@
 # Чарт ставит VMAgent с selectAllByDefault: true, поэтому он подхватывает
 # VMPodScrape из любого namespace. Кладём их в vmks — рядом с агентом, чтобы
 # отбор не зависел от того, как настроены селекторы VMAgent. У каждого объекта
-# namespaceSelector выбирает поды в postgresql-lab — по одному VMPodScrape на
+# namespaceSelector выбирает поды в postgresql-lab-a и postgresql-lab-b —
+# по одному VMPodScrape на
 # вариант.
 #
 # Экспортёр у каждого варианта разный:
@@ -27,7 +28,8 @@ metadata:
 spec:
   namespaceSelector:
     matchNames:
-      - postgresql-lab
+      - postgresql-lab-a
+      - postgresql-lab-b
   selector:
     matchLabels:
       cnpg.io/cluster: cnpg
@@ -45,7 +47,8 @@ metadata:
 spec:
   namespaceSelector:
     matchNames:
-      - postgresql-lab
+      - postgresql-lab-a
+      - postgresql-lab-b
   selector:
     matchLabels:
       application: spilo
@@ -64,7 +67,8 @@ metadata:
 spec:
   namespaceSelector:
     matchNames:
-      - postgresql-lab
+      - postgresql-lab-a
+      - postgresql-lab-b
   selector:
     matchLabels:
       postgres-operator.crunchydata.com/cluster: percona
@@ -83,7 +87,8 @@ metadata:
 spec:
   namespaceSelector:
     matchNames:
-      - postgresql-lab
+      - postgresql-lab-a
+      - postgresql-lab-b
   selector:
     matchLabels:
       app: StackGresCluster
@@ -102,7 +107,8 @@ metadata:
 spec:
   namespaceSelector:
     matchNames:
-      - postgresql-lab
+      - postgresql-lab-a
+      - postgresql-lab-b
   selector:
     matchLabels:
       application: spilo
@@ -114,13 +120,31 @@ spec:
       scrapeTimeout: 25s
 # PGO не объявляет 8008 в containerPorts, поэтому pod-скрейп этого порта
 # отбрасывается фильтром по declared port. Headless-сервис даёт эндпоинты
-# подов на 8008, и VMServiceScrape собирает Patroni по ним.
+# подов на 8008, и VMServiceScrape собирает Patroni по ним. Сервис нужен в
+# каждой копии стенда: селектор namespace-локальный.
 ---
 apiVersion: v1
 kind: Service
 metadata:
   name: percona-patroni
-  namespace: postgresql-lab
+  namespace: postgresql-lab-a
+  labels:
+    app: percona-patroni
+spec:
+  clusterIP: None
+  selector:
+    postgres-operator.crunchydata.com/cluster: percona
+    postgres-operator.crunchydata.com/data: postgres
+  ports:
+    - name: patroni
+      port: 8008
+      targetPort: 8008
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: percona-patroni
+  namespace: postgresql-lab-b
   labels:
     app: percona-patroni
 spec:
@@ -141,7 +165,8 @@ metadata:
 spec:
   namespaceSelector:
     matchNames:
-      - postgresql-lab
+      - postgresql-lab-a
+      - postgresql-lab-b
   selector:
     matchLabels:
       app: percona-patroni
@@ -162,7 +187,8 @@ metadata:
 spec:
   namespaceSelector:
     matchNames:
-      - postgresql-lab
+      - postgresql-lab-a
+      - postgresql-lab-b
   selector:
     matchLabels:
       app: StackGresCluster

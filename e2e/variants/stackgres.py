@@ -71,7 +71,7 @@ class StackGres(Variant):
         ]
         return bool(bundles) and all(bundles)
 
-    def install(self) -> None:
+    def install_operator(self) -> None:
         self.helm_repo_add(
             "stackgres-charts",
             "https://stackgres.io/downloads/stackgres-k8s/stackgres/helm/",
@@ -114,6 +114,8 @@ class StackGres(Variant):
              "-n", "stackgres", "--timeout=300s"],
             timeout=330,
         )
+
+    def install_cluster(self) -> None:
         self.apply_file("operators/stackgres/instance-profile.yaml")
         self.apply_file("operators/stackgres/postgres-config.yaml")
         self.apply_file("operators/stackgres/pooling-config.yaml")
@@ -130,12 +132,7 @@ class StackGres(Variant):
             "operators/stackgres/postgres-config.yaml",
             "operators/stackgres/instance-profile.yaml",
         ):
-            self.kubectl.run(
-                ["delete", "-f", str(self.repo_path(relative)),
-                 "--ignore-not-found", "--timeout=300s"],
-                check=False,
-                timeout=330,
-            )
+            self.delete_file(relative)
         self.helm_uninstall("stackgres-operator", namespace="stackgres")
 
     def pgbouncer_host(self) -> str:

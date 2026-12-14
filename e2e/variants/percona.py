@@ -48,7 +48,7 @@ class Percona(Variant):
             )
         return pods[0].name
 
-    def install(self) -> None:
+    def install_operator(self) -> None:
         self.helm_repo_add("percona", "https://percona.github.io/percona-helm-charts/")
         self.helm_upgrade(
             "pg-operator",
@@ -64,6 +64,8 @@ class Percona(Variant):
             timeout=330,
         )
         self.wait_crd("perconapgclusters.pgv2.percona.com")
+
+    def install_cluster(self) -> None:
         self.apply_file("operators/percona/postgres-cluster.yaml")
 
     def uninstall(self) -> None:
@@ -80,13 +82,17 @@ class Percona(Variant):
         ):
             self.kubectl.run(
                 ["delete", resource, "--ignore-not-found", "--wait=false"],
+                namespace=self.kubectl.namespace,
                 check=False,
                 timeout=30,
             )
-            if self.kubectl.run(["get", resource], check=False, timeout=30).returncode == 0:
+            if self.kubectl.run(
+                ["get", resource], namespace=self.kubectl.namespace, check=False, timeout=30
+            ).returncode == 0:
                 self.kubectl.run(
                     ["patch", resource, "--type=merge",
                      "-p", '{"metadata":{"finalizers":null}}'],
+                    namespace=self.kubectl.namespace,
                     check=False,
                     timeout=60,
                 )

@@ -17,7 +17,7 @@ rbac:
   create: true
 
 controllerManager:
-  targetNamespace: postgresql-lab
+  targetNamespace: postgresql-lab-a
   # Для экспериментов достаточно одного лидера: три реплики на шести узлах
   # стенда занимают память, которую лучше отдать PostgreSQL.
   replicaCount: 1

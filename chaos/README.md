@@ -20,7 +20,7 @@ kubectl -n chaos-mesh get pods
 ```
 
 `values.yaml` включает namespace-scoped режим: `clusterScoped: false`,
-`controllerManager.targetNamespace: postgresql-lab`. Controller-manager видит
+`controllerManager.targetNamespace: postgresql-lab-a`. Controller-manager видит
 только namespace стенда, dashboard и DNS-сервер выключены, `chaos-daemon`
 настроен на containerd. ClusterRole чарт всё равно создаёт: заменить его на
 Role он не умеет, это ограничение самого чарта, а не стенда.
@@ -202,15 +202,15 @@ YC принимает изменение зон NLB не чаще раза в д
 
 ```bash
 # размещение подов и зоны
-kubectl -n postgresql-lab get pods -o wide
+kubectl -n postgresql-lab-a get pods -o wide
 
 # лаг и sync-состояние на primary (подставьте свой вариант)
-kubectl -n postgresql-lab exec <primary> -c postgres -- \
+kubectl -n postgresql-lab-a exec <primary> -c postgres -- \
   psql -U postgres -c \
   'SELECT client_addr, state, sync_state, write_lag, flush_lag, replay_lag FROM pg_stat_replication;'
 
 # текущий LSN до отказа
-kubectl -n postgresql-lab exec <primary> -c postgres -- \
+kubectl -n postgresql-lab-a exec <primary> -c postgres -- \
   psql -U postgres -Atc 'SELECT pg_current_wal_lsn();'
 ```
 
@@ -235,7 +235,7 @@ p99 под задержкой нельзя.
 
 ```bash
 ./chaos/run.sh cleanup
-kubectl -n postgresql-lab get podchaos,networkchaos,stresschaos
+kubectl -n postgresql-lab-a get podchaos,networkchaos,stresschaos
 ```
 
 Завершённые CR остаются в namespace до `cleanup` — по ним видно, что именно

@@ -142,17 +142,17 @@ kubectl get nodes -o wide
 
 ## Установка вариантов
 
-Рабочие нагрузки кладутся в namespace `postgresql-lab`:
+Рабочие нагрузки кладутся в namespace `postgresql-lab-a` — это копия `a` стенда (issue [#93](https://github.com/patsevanton/k8s-postgresql-lab/issues/93)); копия `b` живёт в `postgresql-lab-b`. Namespace не прописан в манифестах, поэтому один и тот же файл ставится в любую копию через `-n`:
 
 ```bash
-kubectl create namespace postgresql-lab
+kubectl create namespace postgresql-lab-a
 ```
 
 Паролей в манифестах нет: [CloudNativePG](https://github.com/cloudnative-pg/cloudnative-pg) читает секрет, созданный один раз, [StackGres](https://github.com/ongres/stackgres) генерирует пароли superuser, replication и authenticator при создании кластера. Прочитать пароль можно из секрета:
 
 ```bash
 # CloudNativePG: пользователь и база создаются из этого секрета при bootstrap
-kubectl create secret generic cnpg-lab -n postgresql-lab \
+kubectl create secret generic cnpg-lab -n postgresql-lab-a \
   --from-literal=username=lab \
   --from-literal=password="$(openssl rand -hex 16)"
 ```
@@ -160,7 +160,7 @@ kubectl create secret generic cnpg-lab -n postgresql-lab \
 Пароль суперпользователя [StackGres](https://github.com/ongres/stackgres) (его создаёт оператор):
 
 ```bash
-kubectl get secret stackgres -n postgresql-lab \
+kubectl get secret stackgres -n postgresql-lab-a \
   -o jsonpath='{.data.superuser-password}' | base64 -d
 ```
 
@@ -173,9 +173,9 @@ helm install cnpg cnpg/cloudnative-pg \
   --version 0.30.0 -n cnpg-system --create-namespace \
   -f helm/cnpg/values.yaml
 
-kubectl apply -f operators/cnpg/postgres-cluster.yaml
-kubectl apply -f operators/cnpg/pooler.yaml
-kubectl apply -f operators/cnpg/poddisruptionbudget-pooler.yaml
+kubectl apply -f operators/cnpg/postgres-cluster.yaml -n postgresql-lab-a
+kubectl apply -f operators/cnpg/pooler.yaml -n postgresql-lab-a
+kubectl apply -f operators/cnpg/poddisruptionbudget-pooler.yaml -n postgresql-lab-a
 ```
 
 Пулер — отдельный CR `Pooler` (`operators/cnpg/pooler.yaml`): три реплики по зонам и сервис `cnpg-pooler:5432`, который смотрит на primary. Роль `cnpg_pooler_pgbouncer`, функцию `user_search` и сертификат для `auth_query` оператор создаёт сам и убирает, когда пулеров у кластера не остаётся. PDB для пулера оператор не создаёт, поэтому бюджет добавлен отдельным манифестом `operators/cnpg/poddisruptionbudget-pooler.yaml` (`maxUnavailable: 1`). Подключение — пользователем `lab` с паролем из секрета `cnpg-lab` и `sslmode=require`; пулер принимает TLS, сертификат выдаёт оператор.
@@ -192,8 +192,8 @@ helm install postgres-operator postgres-operator-charts/postgres-operator \
   --version 2.0.3 -n postgres-operator --create-namespace \
   -f helm/zalando/values.yaml
 
-kubectl apply -f operators/zalando/postgres-cluster.yaml
-kubectl apply -f operators/zalando/poddisruptionbudget-pooler.yaml
+kubectl apply -f operators/zalando/postgres-cluster.yaml -n postgresql-lab-a
+kubectl apply -f operators/zalando/poddisruptionbudget-pooler.yaml -n postgresql-lab-a
 ```
 
 Пулер включён в CR кластера секцией `connectionPooler`: три реплики, сервис `zalando-pooler:5432`. Оператор сам создаёт роль `pooler` и схему `pooler` с функцией `user_lookup` в базе `lab`, приложение ходит пользователем `lab` с паролем из секрета `lab.zalando.credentials.postgresql.acid.zalan.do`. Клиентские соединения к пулеру только по TLS, поэтому `sslmode=require`. PDB для пулера оператор не создаёт: `enable_pod_disruption_budget` относится только к подам [Spilo](https://github.com/zalando/spilo), поэтому бюджет добавлен отдельным манифестом `operators/zalando/poddisruptionbudget-pooler.yaml` (`maxUnavailable: 1`). Ресурсы в CR уменьшены относительно дефолта чарта: 50m/64Mi в запросе вместо 500m/100Mi на реплику.
@@ -209,15 +209,15 @@ helm install pg-operator percona/pg-operator \
   --version 3.1.1 -n percona --create-namespace \
   -f helm/percona/values.yaml
 
-kubectl apply -f operators/percona/postgres-cluster.yaml
+kubectl apply -f operators/percona/postgres-cluster.yaml -n postgresql-lab-a
 ```
 
 pgBouncer в CR включён и работает в трёх репликах; режим — `session`, как и у остальных трёх вариантов. PDB для pgBouncer оператор создаёт сам из `proxy.pgBouncer.minAvailable`; в CR стоит `2`, и при трёх репликах это тот же бюджет, что `maxUnavailable: 1` у остальных вариантов: вытеснить можно только один под. Дефолт оператора — `1`, он разрешает вытеснить два пода из трёх. Подключение выполняется пользователем `lab` к базе `lab`, и `sslmode=require` обязателен — без него pgBouncer отвечает `SSL required`. Пароль берётся из секрета, который оператор создаёт сам:
 
 ```bash
-PGPASS=$(kubectl get secret percona-pguser-lab -n postgresql-lab \
+PGPASS=$(kubectl get secret percona-pguser-lab -n postgresql-lab-a \
   -o jsonpath='{.data.password}' | base64 -d)
-kubectl exec -n postgresql-lab "$(kubectl get pod -n postgresql-lab \
+kubectl exec -n postgresql-lab-a "$(kubectl get pod -n postgresql-lab-a \
   -l postgres-operator.crunchydata.com/role=primary \
   -o jsonpath='{.items[0].metadata.name}')" -c database -- \
   env PGPASSWORD="$PGPASS" psql \
@@ -239,11 +239,11 @@ helm install stackgres-operator stackgres-charts/stackgres-operator \
   --version 1.19.7 -n stackgres --create-namespace \
   -f helm/stackgres/values.yaml
 
-kubectl apply -f operators/stackgres/instance-profile.yaml
-kubectl apply -f operators/stackgres/postgres-config.yaml
-kubectl apply -f operators/stackgres/pooling-config.yaml
-kubectl apply -f operators/stackgres/postgres-cluster.yaml
-kubectl apply -f operators/stackgres/poddisruptionbudget.yaml
+kubectl apply -f operators/stackgres/instance-profile.yaml -n postgresql-lab-a
+kubectl apply -f operators/stackgres/postgres-config.yaml -n postgresql-lab-a
+kubectl apply -f operators/stackgres/pooling-config.yaml -n postgresql-lab-a
+kubectl apply -f operators/stackgres/postgres-cluster.yaml -n postgresql-lab-a
+kubectl apply -f operators/stackgres/poddisruptionbudget.yaml -n postgresql-lab-a
 ```
 
 Чарт ставит только оператор: REST API, веб-консоль и collector в `helm/stackgres/values.yaml` выключены. Кластер описывается CR `SGCluster`: три инстанса, PostgreSQL 18.7, `SGInstanceProfile` с лимитом 3 CPU / 4 ГиБ, `SGPostgresConfig` с `shared_buffers = 1GB` и `max_connections = 400`, `SGPoolingConfig` с `pool_mode = session`, `default_pool_size = 270` и `max_client_conn = 400`.
@@ -278,7 +278,17 @@ terraform -chdir=terraform output vmselect_url
 
 Метрики хранит `VMCluster`, а не одиночный `VMSingle`: три `vmstorage` (по 10 Gi `yc-network-ssd`) с `replicationFactor: 2` и жёстким spread по зонам, два `vmselect`, два `vminsert`, два `vmagent`, два `vmalert`, два Alertmanager и два `kube-state-metrics`. Values чарта лежат в `terraform/vmks-values.yaml.tftpl` и рендерятся через `templatefile`; параметры шаблона — публичный IP балансировщика и `vm_retention_period`. При отказе зоны остаются живыми реплики в двух других зонах, а уцелевшие `vmstorage` держат обе копии каждой точки — запись и чтение продолжаются. Под `vmstorage` из упавшей зоны не переезжает (диск зональный) и возвращается вместе с зоной; кэш `vmselect` лежит в emptyDir, поэтому сам `vmselect` переезжает. Жёсткий spread стоит у всех компонентов, включая `vmstorage`, у которого зональный диск всё равно не даёт поду переехать; мягкий остался только у Alertmanager, чей диск привязан к зоне, а жёсткая раскладка при двух репликах требует storage class с `WaitForFirstConsumer` или третьей реплики. У `vmselect` подняты `search.maxConcurrentRequests` до 8, `search.maxQueueDuration` до 30 с, `search.maxUniqueTimeseries` до 5 млн, `search.maxWorkersPerQuery` до 8 и `search.maxQueryDuration` до 300 с: с дефолтными значениями vmalert с правилами чарта и Postgres-алертами получал `429` и `422 TooManyTimeseries` и терял вычисления. У `vminsert` заданы `maxConcurrentInserts: 64` и `insert.maxQueueDuration: 2m`, у `vmalert` — `evaluationInterval: 1m` и `concurrency: 4`. Grafana тоже без PVC: дашборды приходят из values чарта и скачиваются init-контейнером при старте, поэтому после отказа зоны под поднимается на живом узле, но вручную импортированные в UI дашборды теряются.
 
-`kube-state-metrics` работает двумя полными репликами без шардинга: отказ зоны или drain узла не уносит весь набор `kube_*`. Цена — каждый `kube_*` приходит двумя сериями с разным `instance` (pod IP), и `dedup.minScrapeInterval` их не схлопывает, поэтому `sum()` и `count()` по kube-метрикам считают объекты дважды, а `rate()` по `kube_state_metrics_*_total` может дёргаться. Для дашбордов PostgreSQL по `pg_*` и `cnpg_*` это неважно.
+`kube-state-metrics` работает двумя полными репликами без шардинга: отказ зоны или drain узла не уносит весь набор `kube_*`. Чтобы две реплики не давали два ряда на объект, в `VMServiceScrape` включён `labeldrop` для `instance` (pod IP) и на уровне target снимается `pod` — vmagent добавляет его к каждой серии и у реплик он разный; свои `pod`-лейблы метрик вроде `kube_pod_info` приходят в теле ответа и остаются. После этого наборы лейблов у реплик совпадают и `dedup.minScrapeInterval: 20s` (одинаковый у `vmstorage` и `vmselect`) схлопывает `kube_*`. Проверено на стенде (issue [#100](https://github.com/patsevanton/k8s-postgresql-lab/issues/100)):
+
+```bash
+curl -sG "$(terraform -chdir=terraform output -raw vmselect_url)/select/0/prometheus/api/v1/query" \
+  --data-urlencode 'query=max(count by (node) (kube_node_info))'
+# 1: одна серия на узел (6 узлов -> count(kube_node_info) = 6)
+# avg(count_over_time(kube_node_info[1m])) = 3 при интервале 20s
+# count(count_over_time(kube_node_info[10m]) < 25) = 0
+```
+
+PDB `vmks-kube-state-metrics` создан (`minAvailable: 1`, `ALLOWED DISRUPTIONS: 1`). Поле `podDisruptionBudget.enabled` из values убрано: шаблон PDB чарта `kube-state-metrics` 9.1.1 рендерит этот блок целиком в `spec`, а поля `enabled` в `PodDisruptionBudget` нет. Self-метрики KSM (`kube_state_metrics_*`) отдаются на порту 8081, а чарт скрейпит только `port: http` (8080), поэтому `rate()` по ним в этом стеке посчитать нельзя.
 
 Пароль администратора Grafana создаёт чарт:
 
@@ -302,7 +312,7 @@ kubectl apply -f monitoring/scrapes.yaml
 kubectl apply -f monitoring/alerts.yaml
 ```
 
-Каждый `VMPodScrape` лежит в namespace `vmks` рядом с VMAgent и через `namespaceSelector` смотрит в `postgresql-lab`.
+Каждый `VMPodScrape` лежит в namespace `vmks` рядом с VMAgent и через `namespaceSelector` смотрит в `postgresql-lab-a` и `postgresql-lab-b` — обе копии стенда (issue [#93](https://github.com/patsevanton/k8s-postgresql-lab/issues/93)). Для Patroni в каждой копии создан свой headless-сервис `percona-patroni`: PGO не объявляет порт 8008 в `containerPorts`, поэтому pod-скрейп этого порта отбрасывается, а сервис отдаёт эндпоинты подов на 8008.
 
 `monitoring/alerts.yaml` добавляет `VMRule` с алертами на состояние репликации: `PostgresExporterDown` и `CloudNativePGExporterDown` (экспортёр не отвечает минуту), `PostgresNoSyncReplica` (при strict sync запись стоит), `PostgresReplicaLagHigh` (replay lag выше 10 с дольше 5 минут), `PostgresReplicationStreamDown` (лаг выше 60 с дольше 2 минут) и `PostgresNoStreamingReplica` (у primary нет streaming-реплик). Пороги выбраны так, чтобы не ловить один пропуск скрейпа (интервал 30 с) и короткий всплеск при checkpoint или вакууме. Два правила сначала давали ложное срабатывание: `patroni_sync_standby` и `cnpg_pg_replication_streaming_replicas` выставляются на всех подах и у реплик равны нулю, поэтому сравнение `< 1` по подам горело всегда. Теперь оба правила сравнивают максимум по кластеру — это и есть «sync-роль есть» и «есть streaming-реплики». Для Patroni-вариантов алерт на отсутствие sync-реплики использует `patroni_sync_standby` (1 — под держит sync-роль, 0 — нет): сравнивается максимум по кластеру, иначе нули у не-sync реплик давали ложное срабатывание. Эта метрика появляется, только если REST API Patroni (порт 8008, у StackGres — 8009) попал в скрейп, иначе правило молчит. Проверка, что экспортёры во всех четырёх вариантах отвечают (по строке на под с базой):
 
@@ -324,24 +334,24 @@ curl -sG "$(terraform -chdir=terraform output -raw vmselect_url)/select/0/promet
 
 ```bash
 # Версия сервера
-kubectl exec -n postgresql-lab cnpg-1 -- \
+kubectl exec -n postgresql-lab-a cnpg-1 -- \
   psql -U postgres -c 'SHOW server_version;'
-kubectl exec -n postgresql-lab zalando-0 -- \
+kubectl exec -n postgresql-lab-a zalando-0 -- \
   psql -U postgres -c 'SHOW server_version;'
-kubectl exec -n postgresql-lab "$(kubectl get pod -n postgresql-lab \
+kubectl exec -n postgresql-lab-a "$(kubectl get pod -n postgresql-lab-a \
   -l postgres-operator.crunchydata.com/cluster=percona,postgres-operator.crunchydata.com/role=primary \
   -o jsonpath='{.items[0].metadata.name}')" -- \
   psql -U postgres -c 'SHOW server_version;'
-kubectl exec -n postgresql-lab stackgres-0 -c postgres-util -- \
+kubectl exec -n postgresql-lab-a stackgres-0 -c postgres-util -- \
   psql -U postgres -c 'SHOW server_version;'
 ```
 
 Базовые команды и поведение:
 
 ```bash
-kubectl exec -n postgresql-lab cnpg-1 -- \
+kubectl exec -n postgresql-lab-a cnpg-1 -- \
   psql -U postgres -c "CREATE TABLE IF NOT EXISTS lab(id serial primary key, v text);"
-kubectl exec -n postgresql-lab cnpg-1 -- \
+kubectl exec -n postgresql-lab-a cnpg-1 -- \
   psql -U postgres -c "INSERT INTO lab(v) VALUES ('hello'); SELECT * FROM lab;"
 ```
 
@@ -351,23 +361,23 @@ kubectl exec -n postgresql-lab cnpg-1 -- \
 
 ```bash
 # CloudNativePG: статус кластера и роли подов
-kubectl get cluster -n postgresql-lab cnpg
-kubectl get pods -n postgresql-lab -l cnpg.io/cluster=cnpg \
+kubectl get cluster -n postgresql-lab-a cnpg
+kubectl get pods -n postgresql-lab-a -l cnpg.io/cluster=cnpg \
   -L cnpg.io/instanceRole
 
 # Zalando/Patroni: кто лидер
-kubectl exec -n postgresql-lab zalando-0 -- \
+kubectl exec -n postgresql-lab-a zalando-0 -- \
   patronictl -c /home/postgres/postgres.yml list
 
 # Percona: статус и роли
-kubectl get perconapgcluster -n postgresql-lab percona
-kubectl get pods -n postgresql-lab \
+kubectl get perconapgcluster -n postgresql-lab-a percona
+kubectl get pods -n postgresql-lab-a \
   -l postgres-operator.crunchydata.com/cluster=percona \
   -L postgres-operator.crunchydata.com/role
 
 # StackGres: статус и роли
-kubectl get sgcluster -n postgresql-lab stackgres
-kubectl get pods -n postgresql-lab \
+kubectl get sgcluster -n postgresql-lab-a stackgres
+kubectl get pods -n postgresql-lab-a \
   -l app=StackGresCluster,stackgres.io/cluster-name=stackgres \
   -L role
 ```
@@ -389,10 +399,10 @@ kubectl get pods -n postgresql-lab \
 
 ```bash
 # CloudNativePG: роль видна в метке пода
-kubectl get pods -n postgresql-lab -l cnpg.io/cluster=cnpg \
+kubectl get pods -n postgresql-lab-a -l cnpg.io/cluster=cnpg \
   -L cnpg.io/instanceRole
-kubectl delete pod -n postgresql-lab <под-primary> --wait=false
-kubectl get pods -n postgresql-lab -w
+kubectl delete pod -n postgresql-lab-a <под-primary> --wait=false
+kubectl get pods -n postgresql-lab-a -w
 ```
 
 Для [Zalando](https://github.com/zalando/postgres-operator) и [Percona](https://github.com/percona/percona-postgresql-operator) роль показывает `patronictl list`, у [StackGres](https://github.com/ongres/stackgres) — метка `role=primary`/`role=replica`, которую выставляет Patroni.
@@ -675,8 +685,8 @@ terraform output -raw backup_secret_key
 cp operators/backup/s3-configmap.example.yaml operators/backup/s3-configmap.yaml
 cp operators/backup/s3-secret.example.yaml operators/backup/s3-secret.yaml
 # подставьте бакет и ключи из terraform output
-kubectl apply -f operators/backup/s3-configmap.yaml
-kubectl apply -f operators/backup/s3-secret.yaml
+kubectl apply -f operators/backup/s3-configmap.yaml -n postgresql-lab-a
+kubectl apply -f operators/backup/s3-secret.yaml -n postgresql-lab-a
 ```
 
 Заполненные `s3-configmap.yaml`, `s3-secret.yaml` и `operators/percona/backup-pgbackrest-secret.yaml` в `.gitignore`: имя бакета и ключ в репозиторий не попадают.
@@ -699,7 +709,7 @@ python3 run.py backup --variants cnpg --cnpg-plugin walg
 
 ```bash
 cd e2e
-python3 run.py install     # четыре оператора и их CR
+python3 run.py install     # четыре оператора и их CR в копии a
 python3 run.py collect     # версии, запись, сервис, pgBouncer, PDB
 python3 run.py drain       # реально вытеснить поды с каждого узла
 python3 run.py failover    # удалить primary и замерить окно записи
@@ -709,6 +719,35 @@ python3 run.py load        # pgbench: TPS и перцентили задержк
 python3 run.py backup      # бэкап в Object Storage и восстановление в клон
 python3 run.py all         # install + collect + failover + sync-failover
 ```
+
+По умолчанию скрипты работают с копией `a` в namespace
+`postgresql-lab-a`: копия `b` в `postgresql-lab-b` остаётся контролем и не
+получает трафика. Две копии каждого варианта ставит и проверяет отдельная
+команда — она поднимает четыре оператора и восемь кластеров, смотрит, что
+поды копий не пересекаются по полному имени `namespace/pod` (одинаковые имена
+вроде `cnpg-1` в двух namespace — разные объекты, это проверяется по UID),
+каждая копия лежит 1/1/1 по зонам и узлам, маркерная запись одной копии не
+видна в другой, а отказ primary копии `a` не меняет primary копии `b` и не
+рвёт запись в неё:
+
+```bash
+python3 run.py coexistence
+```
+
+После `load` на копии `a` сценарий `load_isolation` заглядывает в копию `b`
+и проверяет, что таблицы `e2e.load` там нет или в ней ноль строк: значит,
+трафик не утёк во вторую копию.
+
+Выбрать копию для остальных команд можно флагом `--copy a` или `--copy b`
+(`--copy a,b` прогоняет команду по обеим). Ёмкость: одна копия — 21 под
+(12 подов с PostgreSQL и 9 подов пулеров), две копии — 42 пода плюс четыре
+пода операторов; PVC — 8 кластеров × 3 × 20 ГиБ = 480 ГиБ. Нагрузку и замеры
+пулера (`load`, `pool-mode`) гоняйте на одной копии, обычно `a`: копия `b`
+занимает место и должна оставаться контролем без трафика, иначе сравнивать
+варианты нельзя. Ограничение по числу узлов: на шести узлах 4 vCPU / 32 ГБ
+обе копии получают по поду в каждом узле, и hostname копий совпадают —
+сценарий пишет это в отчёт, но не считает ошибкой; каждая копия всё равно
+раскладывается 1/1/1 по трём зонам.
 
 `rpo`, `load`, `drain` и `backup` меняют данные или вытесняют поды, поэтому в
 `all` не входят. `backup` вдобавок требует бакет и ключи `pg-backup-s3`.
@@ -733,7 +772,7 @@ helm install chaos-mesh chaos-mesh/chaos-mesh \
 kubectl get pods -n chaos-mesh
 ```
 
-`chaos/values.yaml` ставит Chaos Mesh в namespace-scoped режим: `clusterScoped: false`, `controllerManager.targetNamespace: postgresql-lab`. Эксперименты создаются в `postgresql-lab`, а `chaos-daemon` настроен на containerd.
+`chaos/values.yaml` ставит Chaos Mesh в namespace-scoped режим: `clusterScoped: false`, `controllerManager.targetNamespace: postgresql-lab-a`. Эксперименты создаются в `postgresql-lab-a`, а `chaos-daemon` настроен на containerd.
 
 ### Сценарии
 
@@ -792,7 +831,7 @@ helm uninstall pg-operator -n percona 2>/dev/null
 helm uninstall stackgres-operator -n stackgres 2>/dev/null
 
 # Namespace, сети и узлы
-kubectl delete namespace postgresql-lab
+kubectl delete namespace postgresql-lab-a postgresql-lab-b
 
 cd terraform
 terraform destroy

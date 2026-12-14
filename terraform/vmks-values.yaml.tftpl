@@ -80,14 +80,33 @@ kube-state-metrics:
   priorityClassName: vmks-critical
   # Две полные реплики, без шардинга: отказ зоны или drain узла не уносит
   # весь набор kube_*. Цена — каждый kube_* приходит двумя сериями с разным
-  # instance (pod IP), dedup их не схлопывает, поэтому sum()/count() по
-  # kube-метрикам считают объекты дважды, а rate() по kube_state_metrics_*
-  # может дёргаться. Для дашбордов PostgreSQL по pg_* и cnpg_* это неважно.
+  # instance (pod IP); labeldrop ниже убирает instance, и dedup.minScrapeInterval
+  # схлопывает копии, как только наборы лейблов совпадают.
   replicas: 2
-  # minAvailable: 1 не даёт drain унести обе реплики сразу.
+  # minAvailable: 1 не даёт drain унести обе реплики сразу. Поле enabled
+  # здесь недопустимо: шаблон PDB чарта kube-state-metrics 9.1.1 рендерит
+  # этот блок целиком в spec, а поля enabled в PodDisruptionBudget нет.
   podDisruptionBudget:
-    enabled: true
     minAvailable: 1
+  # Чарт по умолчанию дропает uid, container_id и image_id, но не instance.
+  # Одного instance мало: vmagent добавляет к каждой серии лейбл pod с именем
+  # пода KSM, и у двух реплик он разный, поэтому наборы лейблов не совпадают и
+  # dedup.minScrapeInterval не схлопывает kube_*. Поэтому на уровне target
+  # (relabelConfigs) снимается pod: свои pod-лейблы метрик вроде kube_pod_info
+  # приходят в теле ответа и остаются, а чужой pod реплики KSM уходит.
+  # metricRelabelConfigs снимает instance, uid, container_id и image_id.
+  # Массив endpoints заменяется целиком, поэтому port и honorLabels — явно.
+  vmScrape:
+    spec:
+      endpoints:
+        - port: http
+          honorLabels: true
+          relabelConfigs:
+            - action: labeldrop
+              regex: pod
+          metricRelabelConfigs:
+            - action: labeldrop
+              regex: (uid|container_id|image_id|instance)
   # PVC у kube-state-metrics нет, поэтому жёсткий spread безопасен: поды
   # пересоздаются в живых зонах. Ключ чарта — replicas, а не replicaCount.
   topologySpreadConstraints:

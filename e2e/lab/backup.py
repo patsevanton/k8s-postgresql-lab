@@ -801,7 +801,14 @@ class BackupScenario:
     # -- kubectl ---------------------------------------------------------
 
     def _apply(self, text: str, timeout: float = 300) -> None:
-        self.kubectl.run(["apply", "-f", "-"], input_text=text, timeout=timeout)
+        # В манифестах бэкапа namespace не прописан: он приходит из -n, чтобы
+        # бэкап работал в namespace копии стенда (issue #93).
+        self.kubectl.run(
+            ["apply", "-f", "-"],
+            namespace=self.kubectl.namespace,
+            input_text=text,
+            timeout=timeout,
+        )
         self._manifests.append(text)
 
     def _patch(self, kind: str, name: str, relative: str) -> ClusterPatch:

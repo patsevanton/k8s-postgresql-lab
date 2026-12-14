@@ -27,7 +27,6 @@ apiVersion: acid.zalan.do/v1
 kind: postgresql
 metadata:
   name: zalando-restore
-  namespace: postgresql-lab
   labels:
     app.kubernetes.io/part-of: postgresql-lab
     app.kubernetes.io/component: backup-restore

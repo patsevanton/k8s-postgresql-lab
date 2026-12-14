@@ -15,7 +15,7 @@ crds:
   create: true
 
 # clusterWide: оператор и его webhook смотрят на все namespace, поэтому CR
-# можно класть в postgresql-lab. При false пришлось бы ставить оператор туда же.
+# можно класть в postgresql-lab-a. При false пришлось бы ставить оператор туда же.
 config:
   create: true
   clusterWide: true

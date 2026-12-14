@@ -12,7 +12,7 @@
 
 replicaCount: 1
 
-# CR лежит в postgresql-lab, оператор — в percona, поэтому нужен cluster-wide
+# CR лежит в postgresql-lab-a, оператор — в percona, поэтому нужен cluster-wide
 # режим. При watchAllNamespaces: false оператор видит только свой namespace.
 watchAllNamespaces: true
 
