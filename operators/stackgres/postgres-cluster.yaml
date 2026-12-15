@@ -104,7 +104,7 @@ spec:
             cpu: 10m
             memory: 32Mi
 
-    # По одному поду в каждой зоне. Жёсткую anti-affinity по хосту StackGres
+    # По одному поду в каждой зоне. Строгую anti-affinity по хосту StackGres
     # включает сам в production-профиле; zone spread задаёт разложение по
     # трём зонам стенда.
     scheduling:

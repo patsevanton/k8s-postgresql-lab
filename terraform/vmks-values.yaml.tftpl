@@ -107,7 +107,7 @@ kube-state-metrics:
           metricRelabelConfigs:
             - action: labeldrop
               regex: (uid|container_id|image_id|instance)
-  # PVC у kube-state-metrics нет, поэтому жёсткий spread безопасен: поды
+  # PVC у kube-state-metrics нет, поэтому строгий spread безопасен: поды
   # пересоздаются в живых зонах. Ключ чарта — replicas, а не replicaCount.
   topologySpreadConstraints:
     - maxSkew: 1
@@ -176,7 +176,7 @@ vmcluster:
       # обе копии каждой точки.
       podDisruptionBudget:
         minAvailable: 2
-      # Жёсткий spread по зонам: три реплики стоят по одной в каждой зоне.
+      # Строгий spread по зонам: три реплики стоят по одной в каждой зоне.
       # Диск зональный, поэтому под из упавшей зоны не переедет и останется
       # Pending до возврата зоны — это ожидаемая цена, а не дефект: две живые
       # vmstorage при RF=2 держат обе копии каждой точки.
@@ -215,7 +215,7 @@ vmcluster:
       replicaCount: 2
       podDisruptionBudget:
         minAvailable: 1
-      # PVC нет (кэш в emptyDir), поэтому жёсткий spread безопасен: при отказе
+      # PVC нет (кэш в emptyDir), поэтому строгий spread безопасен: при отказе
       # зоны под пересоздаётся в живой зоне, а не висит Pending.
       topologySpreadConstraints:
         - maxSkew: 1
@@ -321,7 +321,7 @@ vmagent:
     scrapeInterval: 20s
     podDisruptionBudget:
       minAvailable: 1
-    # Жёсткий зональный spread: при отказе зоны вторая реплика остаётся в
+    # Строгий зональный spread: при отказе зоны вторая реплика остаётся в
     # другой зоне и сбор метрик не прерывается. PVC у vmagent нет.
     topologySpreadConstraints:
       - maxSkew: 1
@@ -333,7 +333,7 @@ vmagent:
 
 # Две реплики в кластерном режиме: silences и notification log переживают
 # отказ зоны вместе со вторым подом. Spread мягкий: диск Alertmanager
-# зональный, и жёсткая раскладка при двух репликах требует storage class с
+# зональный, и строгая раскладка при двух репликах требует storage class с
 # WaitForFirstConsumer или третьей реплики.
 alertmanager:
   spec:

@@ -115,7 +115,7 @@ class CloudNativePG(Variant):
         )
 
     def restart_pooler(self, *, timeout: float | None = None) -> None:
-        # Пулер раскидан по зонам жёстким spread с maxSkew 1 и
+        # Пулер раскидан по зонам строгим spread с maxSkew 1 и
         # DoNotSchedule. Rolling update создаёт новый под в зоне, где уже
         # стоит старый, и он не планируется, пока не уйдёт старый; деплой
         # встаёт на несколько минут. Удаление подов сразу освобождает зоны,
