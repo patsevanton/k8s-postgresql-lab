@@ -25,14 +25,16 @@
 
 Размер пула под 240 клиентов нагрузочного профиля (пять генераторов по 48) в режиме `session`, где каждый клиент держит серверное соединение:
 
-| Вариант | Пул на реплику пулера | Всего серверных соединений | Откуда значение | Манифест |
-|---|---|---|---|---|
-| `cnpg` | 90 | 270 (3 × 90) | `default_pool_size` | `operators/cnpg/pooler.yaml` |
-| `zalando` | 90 | 270 (3 × 90) | `maxDBConnections: 540`; оператор делит на три реплики и берёт половину | `operators/zalando/postgres-cluster.yaml` |
-| `percona` | 90 | 270 (3 × 90) | `default_pool_size` | `operators/percona/postgres-cluster.yaml` |
-| `stackgres` | 270 | 270 | `default_pool_size` на единственный PgBouncer primary-пода; `max_client_conn: 400` | `operators/stackgres/pooling-config.yaml` |
+| Вариант | Пул на реплику пулера | Всего серверных соединений | Откуда значение |
+|---|---|---|---|
+| `cnpg` | 90 | 270 (3 × 90) | `default_pool_size` |
+| `zalando` | 90 | 270 (3 × 90) | `maxDBConnections: 540`; оператор делит на три реплики и берёт половину |
+| `percona` | 90 | 270 (3 × 90) | `default_pool_size` |
+| `stackgres` | 270 | 270 | `default_pool_size` на единственный PgBouncer primary-пода; `max_client_conn: 400` |
 
-Запись у StackGres идёт только через PgBouncer того пода, который сейчас primary, поэтому его пул должен покрывать всех клиентов один. Прежние пулы на 60 соединений на реплику и 180 у StackGres давали `query_wait_timeout` и обрывы; у Percona путь через пулер поднимается, потому что в `proxy.pgBouncer.config.global` добавлен `ignore_startup_parameters: extra_float_digits,options` — без него клиент получал `unsupported startup parameter in options: statement_timeout`. `max_connections = 400` оставляет запас на прямые клиентские подключения и этот профиль.
+Колонка «Пул на реплику пулера» считает один PgBouncer, а не вариант целиком. У `cnpg`, `zalando` и `percona` пулер — отдельный Deployment из трёх подов, клиентские соединения сервисом делятся между ними, поэтому на каждый пул достаточно 90, а сумма — те же 270. У StackGres пулер один: PgBouncer — sidecar в поде с базой, а сервис `stackgres:5432` ведёт через Envoy в PgBouncer того пода, который сейчас primary. Запись идёт только через него, поэтому его единственный пул должен покрывать всех клиентов один: 270 здесь — размер одного пула, а не сумма по трём. Во всех четырёх вариантах суммарно выходит 270 серверных соединений; различается только число пулов, в которых они разложены.
+
+Прежние пулы на 60 соединений на реплику и 180 у StackGres давали `query_wait_timeout` и обрывы; у Percona путь через пулер поднимается, потому что в `proxy.pgBouncer.config.global` добавлен `ignore_startup_parameters: extra_float_digits,options` — без него клиент получал `unsupported startup parameter in options: statement_timeout`. `max_connections = 400` оставляет запас на прямые клиентские подключения и этот профиль.
 
 Где задаётся режим и что нужно поменять для `transaction`:
 
