@@ -1,8 +1,21 @@
 # k8s-postgresql-lab
 
+## Введение
+
 Стенд проверяет, как решения для запуска PostgreSQL в Kubernetes переживают отказы. Рассматриваются четыре оператора — [CloudNativePG](https://github.com/cloudnative-pg/cloudnative-pg), [Zalando](https://github.com/zalando/postgres-operator) ([Spilo](https://github.com/zalando/spilo) + [Patroni](https://github.com/patroni/patroni)), [Percona](https://github.com/percona/percona-postgresql-operator) (PGO + Patroni) и [StackGres](https://github.com/ongres/stackgres) (Patroni + PgBouncer и служебные sidecar). Terraform поднимает управляемый кластер в Yandex Cloud, Helm-чарт и CR-манифесты разворачивают четыре варианта рядом, и каждый проходит одинаковые проверки: функциональность, отказ primary, PDB и плановое обслуживание. Отказ узла и отказ зоны — отдельные воспроизводимые сценарии: их результаты публикуются отдельно и не выводятся из отказа пода.  Кроме отказоустойчивости, варианты сравниваются по функциональности и актуальности версии, потреблению ресурсов и ограничениям при эксплуатации.
 
 Дальше в статье — команды установки и проверок, ожидаемое поведение при отказах и результаты живого прогона: версии серверов, время переключения primary, TPS и память подов. Живой прогон прошли все четыре варианта: [CloudNativePG](https://github.com/cloudnative-pg/cloudnative-pg), [Zalando](https://github.com/zalando/postgres-operator), [Percona](https://github.com/percona/percona-postgresql-operator) и [StackGres](https://github.com/ongres/stackgres) развернулись и прошли проверки из «Сценариев сравнения», а замеры и ограничения собраны в разделе «Результаты прогона». Повторить прогон можно скриптами из `e2e/` (см. «E2E-прогон») или расширить новыми сценариями.
+
+### Вопросы, на которые отвечает статья
+
+1. **Переживают ли все четыре варианта отказ primary**, и с каким окном записи?
+2. **Теряются ли подтверждённые записи** при отказе primary под нагрузкой?
+3. **Переживает ли кластер отказ узла и отказ зоны** и возвращается ли в норму сам?
+4. **Не становится ли пулер узким местом**, и что меняет режим `transaction`?
+5. **Какой вариант быстрее** на одинаковом профиле и где упирается стенд?
+6. **Какие гарантии стенд не проверяет** — что остаётся за рамками прогона?
+
+Ответы — в заключении, после разбора стенда и результатов прогона.
 
 ## Что разворачивается
 
@@ -850,7 +863,7 @@ yc vpc security-group delete --id "$(yc vpc security-group list --format json \
 
 ## Issue
 
-Сгруппировано по проектам: сначала upstream-issue, из-за которых в стенде есть обходы, затем задачи этого репозитория. Состояние — на 2026-12-12.
+Сгруппировано по проектам: upstream-issue, из-за которых в стенде есть обходы. Состояние — на 2026-12-12.
 
 **Zalando Postgres Operator**
 
@@ -861,14 +874,22 @@ yc vpc security-group delete --id "$(yc vpc security-group list --format json \
 
 - [#1850](https://github.com/percona/percona-postgresql-operator/issues/1850) — после смены лидера pgBouncer ждёт `server_login_retry` секунд, клиент получает `FATAL: SSL required`. В стенде обойдено настройкой `server_login_retry: "1"`; в 3.1.1 исправления нет. 2026-11-25 мейнтейнеры выбрали `RECONNECT` по колбэку Patroni вместо меньшего ретрая, до реализации настройка остаётся в CR. Открыт.
 
-**patsevanton/k8s-postgresql-lab**
+## Заключение: ответы на вопросы
 
-- [#39](https://github.com/patsevanton/k8s-postgresql-lab/issues/39) — выбор sync-реплики CloudNativePG после возврата пода. Проверено 6 декабря: и CloudNativePG, и Patroni возвращают sync вернувшемуся поду, отдельного различия между операторами нет.
-- [#35](https://github.com/patsevanton/k8s-postgresql-lab/issues/35) — жёсткое разнесение подов пулера Zalando по зонам; закрыт после выноса в [zalando/postgres-operator#3273](https://github.com/zalando/postgres-operator/issues/3273).
-- [#59](https://github.com/patsevanton/k8s-postgresql-lab/issues/59) — изоляция узла от API server для проверки fencing: `chaos/run.sh node-fence` режет узлу исходящий трафик к API server и входящий от реплик, печатает `overlap_seconds` и `acked_on_old_after_promotion` по ledger'у и снимает правила в `trap`. Закрыт, сценарий в `chaos/run.sh`.
-- [#63](https://github.com/patsevanton/k8s-postgresql-lab/issues/63) — согласование `failoverDelay` и `smartShutdownTimeout` против окна двух primary; в CR заданы `failoverDelay: 30` и `smartShutdownTimeout: 0`. Закрыт, результаты — в разделе «Отказ пода, узла и зоны».
-- [#64](https://github.com/patsevanton/k8s-postgresql-lab/issues/64) — деградация сети primary, при которой Patroni отказывается от failover; закрыт, сценарий `run.py lag-failover`.
-- [#66](https://github.com/patsevanton/k8s-postgresql-lab/issues/66) — `synchronous_commit` можно понизить на уровне сессии, поэтому RPO 0 — контракт клиента, а не свойство кластера; закрыт, проверка `run.py sync-commit`.
-- [#68](https://github.com/patsevanton/k8s-postgresql-lab/issues/68) — soak-тест с повторяющимся pod-kill primary; закрыт, сценарий `run.py soak`.
-- [#81](https://github.com/patsevanton/k8s-postgresql-lab/issues/81) — отдельный прогон пулеров в режиме `transaction`; закрыт, сценарий `run.py pool-mode`.
-- [#84](https://github.com/patsevanton/k8s-postgresql-lab/issues/84) — отдельные таблицы «Разложение по зонам» для подов PostgreSQL и пулера; таблицы в README уже разведены. Открыт.
+**1. Переживают ли все четыре варианта отказ primary, и с каким окном записи?**  
+Да, все четыре восстанавливают запись сами. Текущий под primary удалён без grace-периода: первая запись через сервис прошла за 18,9–25,8 с, через pgBouncer — за 31,4–45,9 с, готовность наступила за 45,6–156,0 с. Если удалить sync-реплику, первая запись проходит за 4,6–19,9 с, а кластер снова сходится к одной sync-реплике за 14,0–28,0 с. При изоляции primary от API server (`./chaos/run.sh node-fence cnpg primary`) старый primary отказал в записи через 97 с, сервис восстановился через 1 с после снятия правил, двух primary не было (`overlap_seconds = 0`, `acked_on_old_after_promotion = 0`).
+
+**2. Теряются ли подтверждённые записи при отказе primary под нагрузкой?**  
+Нет. В прогоне `rpo` подтверждено от 47 656 до 313 479 строк на вариант, потеряно 0 у всех четырёх, доля потерь 0,000. RPO 0 при этом — контракт клиента, а не свойство кластера: `SET synchronous_commit = local` или `off` позволяет сессии закоммитить, не дождавшись sync-реплики. Проверка `run.py sync-commit` показывает границу: у Zalando, Percona и StackGres сессия с `local` коммитит за 1,9 с, а сессия с дефолтным `on` висит в `wait_event = SyncRep`; у CloudNativePG `local` тоже принимается, но `ALTER SYSTEM` запрещён, поэтому остановку записи там показать нельзя.
+
+**3. Переживает ли кластер отказ узла и отказ зоны и возвращается ли в норму сам?**  
+Да, пока доступен control plane. Отказ одного узла — это не отказ зоны: при шести узлах в каждой зоне по два, и поды переезжают на второй узел той же зоны. При отказе железа зоны под с зональным PVC остаётся `Pending` до возврата зоны: `run.py zone-outage` выключает `auto_repair`, останавливает ВМ зоны, фиксирует `Pending`, возвращает узлы и проверяет вход реплик в кластер без ручного удаления PVC. Отказ зоны с мастером (`ru-central1-d`) стенд не покрывает — API server уходит вместе с зоной, и автоматического повышения не будет ни у одного варианта. Сетевой `zone-partition` — отдельный сценарий и отказом зоны не считается.
+
+**4. Не становится ли пулер узким местом, и что меняет режим `transaction`?**  
+Пропускной способности пулер не добавляет: путь через pgBouncer дал +1,5–4 % у CloudNativePG и Percona и −2,5 % у Zalando, у StackGres оба пути совпадают. В режиме `session` пул обязан покрывать всех клиентов — 270 серверных соединений на вариант. Отдельная цена — окно восстановления: у Percona с `server_login_retry: "1"` запись через пулер поднялась за 9,3 и 10,2 с при прямых 4,6 и 5,5 с, а на прогоне с удалённым primary — 43,8 с при 23,2 с напрямую. `transaction` даёт мультиплексирование, но состояние остаётся на серверном соединении: в прогоне `pool-mode` следующий клиент увидел временную таблицу, курсор `WITH HOLD`, подготовленный запрос и `LISTEN`-канал (`server_reset_query_always = 0`).
+
+**5. Какой вариант быстрее на одинаковом профиле и где упирается стенд?**  
+На прямом пути к primary TPS 7 823,8–9 152,7: быстрее всех Zalando (9 152,7), затем StackGres (8 856,1), CloudNativePG (7 827,0) и Percona (7 823,8). Разница отражает не только движок: у всех четырёх включена строгая синхронная репликация, а настройки WAL и checkpoint операторы задают сами. Узкое место — процессор пода с primary: 88 % лимита у CloudNativePG, 82 % у Percona, 74 % у Zalando и 53 % у StackGres, при этом пулеры брали 177–303 m из 1 000 m, а `client_side_limited` остался `False` — генераторы в свой лимит не упирались.
+
+**6. Какие гарантии стенд не проверяет?**  
+Потерю региона и самого диска (для этого нужны бэкапы и PITR), отказ зоны с control plane, RPO при отказе железа зоны (этим прогоном он не измерялся) и длительную деградацию на многочасовом профиле. Живого прогона бэкапов не было: манифесты и код проверены статически, RTO и RPO бэкапов не измерялись. Отказ сети зоны (`zone-partition`) остаётся проверкой потери связи primary с репликами, а не отказом зоны.
