@@ -46,7 +46,6 @@ kubectl -n chaos-mesh get pods -l app.kubernetes.io/component=chaos-daemon -o wi
 ./chaos/run.sh pod-kill cnpg
 ./chaos/run.sh pod-failure zalando 60s
 ./chaos/run.sh zone-partition ru-central1-a 120s
-./chaos/run.sh nlb-disable ru-central1-a 180s
 ./chaos/run.sh primary-partition percona 120s
 ./chaos/run.sh node-fence cnpg primary 120s
 ./chaos/run.sh delay percona 50ms 120s
@@ -84,7 +83,6 @@ kubectl -n chaos-mesh get pods -l app.kubernetes.io/component=chaos-daemon -o wi
 | `pod-failure <вариант> [длит.]` | под primary остаётся, но контейнеры заменены на pause | readiness, Lease/Patroni DCS, поведение пулера, возврат после duration |
 | `primary-partition <вариант> [длит.]` | изолирует primary от реплик данных и реплики от S3, API server доступен | деградация sync-режима, лаг, `pg_stat_wal_receiver`, остаётся ли один primary |
 | `zone-partition <зона> [длит.]` | изолирует сеть подов стенда в зоне от подов в остальных зонах и от S3 | потерю связи primary с репликами, кворум, окно записи, `receive_lsn`/`replay_lsn`, возврат после duration; это **не** отказ зоны |
-| `nlb-disable <зона> [длит.]` | выключает зону на Network Load Balancer Traefik через `yc load-balancer nlb disable-zones`; узлы, поды и диски живы, гаснет только внешний трафик | доступность Grafana и vmselect через балансировщик всё окно, отсутствие обрыва записи в базу, возврат зоны в балансировку; это **не** отказ зоны |
 | `node-fence <вариант> <узел> [длит.]` | привилегированный под с `hostNetwork` режет на узле исходящий TCP 443/6443 к API server и входящий 5432 от подов реплик (кроме проверяющего); поды и сеть подов живы | отказ записи на старом primary по его IP, окно записи через сервис, окно двух primary по ledger'у (`overlap_seconds`, `acked_on_old_after_promotion`) и по опросу ролей (`max_writable_primaries`, `two_primary_from_s`), возврат после duration |
 | `delay <вариант> [задержка] [длит.]` | добавляет latency на всех подах данных варианта | p50/p99 коммита, очередь pgBouncer, таймауты клиентов |
 | `stress <вариант> [длит.]` | грузит CPU на primary | троттлинг, продление Lease, ложный failover |
@@ -127,38 +125,23 @@ primary разорвано. `pg_last_wal_replay_lsn()` при этом раст�
 тогда под с зональным PVC останется `Pending`, а кластер потеряет и узел, и
 kubelet, и доступ к диску. Результаты этих двух сценариев нельзя смешивать.
 
-### `nlb-disable` — это не отказ зоны
+### `nlb-disable` и PostgreSQL
 
-`nlb-disable` — единственный сценарий, который меняет ресурс облака. Зона
-выключается не на узлах, а на Network Load Balancer Traefik: `yc
-load-balancer nlb disable-zones` перестаёт отдавать внешний трафик на узлы
-этой зоны. Узлы, поды, диски и API server при этом живы, поэтому проверяется
-не кворум Postgres, а внешний маршрут до Grafana и vmselect и то, что запись
-в базу не прерывается.
-
-Перед выключением скрипт печатает раскладку подов Traefik по узлам и зонам и
-отказывается запускаться, если реплик меньше двух или все живые реплики стоят
-в выключаемой зоне: тогда сценарий проверяет не отказоустойчивость, а
-отсутствие внешнего доступа. Обход — `--force`. Зона мастера запрещена: на
-NLB это не отказ control plane, и мастер в `ru-central1-d` остаётся
-единственной точкой API.
-
-YC принимает изменение зон NLB не чаще раза в две минуты, а `--duration`
-считает минуты. Скрипт округляет окно вверх до минуты, а возврат зоны
-повторяет с паузой 130 с. Отключение записывается в файл состояния
-(`CHAOS_NLB_STATE_FILE`), поэтому `cleanup` вернёт зону, даже если скрипт
-упал или его прервали; `trap` на `EXIT`, `INT` и `TERM` делает то же самое
-при штатном выходе. Если `enable-zones` не проходит, но зона уже вернулась по
-`--duration`, это не ошибка восстановления.
+`nlb-disable` выключает зону на Network Load Balancer Traefik и проверяет
+только внешний маршрут до Grafana и vmselect. Трафик PostgreSQL идёт по
+in-cluster Service мимо NLB, поэтому на кворум, выборы и запись сценарий не
+влияет и в сценарии PostgreSQL не входит — в таблице выше его нет. Команда
+остаётся в `run.sh` для отдельной проверки внешнего маршрута.
 
 ## Чего эти эксперименты не проверяют
 
 - **Отказ зоны как железа.** `NetworkChaos` изолирует сеть, но диски, узлы,
   kubelet и API server остаются на месте. `zone-partition` — это проверка
   сетевой изоляции, а не отказа зоны. `nlb-disable` выключает зону только на
-  балансировщике: внешний трафик гаснет, но узлы и поды живы. Потерю зоны
-  проверяет `yc compute instance stop` с выключенным `auto_repair`: под с
-  зональным PVC останется `Pending`, пока зона не вернётся.
+  балансировщике и к PostgreSQL не относится: внешний трафик гаснет, но узлы
+  и поды живы. Потерю зоны проверяет `yc compute instance stop` с выключенным
+  `auto_repair`: под с зональным PVC останется `Pending`, пока зона не
+  вернётся.
 - **Потерю диска.** Ни `PodChaos`, ни `NetworkChaos` не удаляют данные;
   сценарий с потерей диска требует отдельного стенда и бэкапов.
 - **Fencing при split-brain.** `primary-partition` рвёт связь primary с
@@ -183,12 +166,11 @@ YC принимает изменение зон NLB не чаще раза в д
   расхождении часов узлов `overlap_seconds` искажается, поэтому в отчёт
   выводятся сами epoch'и первого ответа нового primary и последней записи
   старого.
-- **Отказ control plane.** Мастер Kubernetes зональный в `ru-central1-d`.
-  Если узел зоны `d` выключится, вместе с ним уйдёт API server: это уже
-  проверка отказа control plane, а не кворума данных, и автоматического
-  повышения в ней не будет. `zone-partition` зоны `d` такого не проверяет:
-  он изолирует поды зоны от подов других зон, но API server остаётся
-  доступен.
+- **Отказ control plane.** Мастер Kubernetes зональный. Если узел зоны с
+  мастером выключится, вместе с ним уйдёт API server: это уже проверка
+  отказа control plane, а не кворума данных, и автоматического повышения в
+  ней не будет. `zone-partition` зоны с мастером такого не проверяет: он
+  изолирует поды зоны от подов других зон, но API server остаётся доступен.
 
 `NetworkChaos` работает через `tc` в network namespace пода. На Cilium в
 туннельном режиме VxLAN правила надо проверить отдельно: если `tc` не
@@ -240,6 +222,6 @@ kubectl -n postgresql-lab-a get podchaos,networkchaos,stresschaos
 
 Завершённые CR остаются в namespace до `cleanup` — по ним видно, что именно
 применялось. `cleanup` также возвращает зону на NLB, если в файле состояния
-осталось отключение от `nlb-disable`. Удаление Chaos Mesh (`helm uninstall
-chaos-mesh -n chaos-mesh`) эксперименты не отменяет, поэтому сначала
-`cleanup`, потом uninstall.
+осталось отключение от `nlb-disable` (внешний маршрут, к PostgreSQL не
+относится). Удаление Chaos Mesh (`helm uninstall chaos-mesh -n chaos-mesh`)
+эксперименты не отменяет, поэтому сначала `cleanup`, потом uninstall.
