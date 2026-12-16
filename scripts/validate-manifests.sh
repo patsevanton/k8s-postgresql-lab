@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Проверка манифестов стенда без кластера.
 #
-# kubeconform сверяет operators/, monitoring/ и chaos/rbac-remotecluster.yaml
+# kubeconform сверяет operators/ и monitoring/
 # со схемами Kubernetes 1.35 и CRD из datreeio/CRDs-catalog, yamllint ловит
 # битую табуляцию, дубли ключей и кривые отступы. Ни kubectl, ни сети до
 # кластера не нужно; нужна только сеть до схем CRD.
@@ -43,7 +43,6 @@ done
 # chaos/values.yaml — values чарта Chaos Mesh, а не манифест: kind у него нет.
 mapfile -t MANIFESTS < <(
     find operators monitoring -type f \( -name '*.yaml' -o -name '*.yml' \) -print
-    printf '%s\n' chaos/rbac-remotecluster.yaml
 )
 
 (( ${#MANIFESTS[@]} > 0 )) || { echo "манифесты не найдены" >&2; exit 2; }

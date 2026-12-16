@@ -81,7 +81,7 @@ resource "helm_release" "prometheus_operator_crds" {
   name             = "prometheus-operator-crds"
   chart            = "prometheus-operator-crds"
   repository       = "https://prometheus-community.github.io/helm-charts"
-  version          = "33.0.2"
+  version          = "34.0.0"
   namespace        = "vmks"
   create_namespace = true
 
@@ -110,7 +110,7 @@ resource "helm_release" "victoriametrics" {
 resource "helm_release" "traefik" {
   name             = "traefik"
   chart            = "oci://ghcr.io/traefik/helm/traefik"
-  version          = "43.2.0"
+  version          = "43.3.0"
   namespace        = "traefik"
   create_namespace = true
 

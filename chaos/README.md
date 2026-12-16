@@ -12,9 +12,8 @@ duration и статусом, а не последовательность ко�
 helm repo add chaos-mesh https://charts.chaos-mesh.org
 helm repo update
 helm install chaos-mesh chaos-mesh/chaos-mesh \
-  --version 2.8.9 -n chaos-mesh --create-namespace \
+  --version 2.8.10 -n chaos-mesh --create-namespace \
   -f chaos/values.yaml
-kubectl apply -f chaos/rbac-remotecluster.yaml
 kubectl -n chaos-mesh rollout status deployment/chaos-controller-manager
 kubectl -n chaos-mesh get pods
 ```
@@ -25,12 +24,11 @@ kubectl -n chaos-mesh get pods
 настроен на containerd. ClusterRole чарт всё равно создаёт: заменить его на
 Role он не умеет, это ограничение самого чарта, а не стенда.
 
-В 2.8.9 этого мало: кэш controller-manager смотрит cluster-scoped
-`RemoteCluster`, а ClusterRole при `clusterScoped: false` не даёт на него
-прав. Без `chaos/rbac-remotecluster.yaml` под падает в CrashLoop с
+В 2.8.10 чарт сам выдаёт ClusterRole права на cluster-scoped `RemoteCluster`
+при `clusterScoped: false`, поэтому отдельный `rbac-remotecluster.yaml` больше
+не нужен. В 2.8.9 этих прав не было: controller-manager падал в CrashLoop с
 `cannot list resource "remoteclusters" ... at the cluster scope`, и вебхук
-отвечает `no endpoints available`. Отдельная ClusterRole только читает
-RemoteCluster; Helm-объект она не трогает и переживает `helm upgrade`.
+отвечал `no endpoints available`.
 
 Проверка, что daemon поднялся на всех узлах:
 

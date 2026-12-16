@@ -165,7 +165,7 @@ spec:
       # 2 даёт тот же бюджет, что maxUnavailable: 1 у остальных вариантов, —
       # вытесняется только один под. Поля maxUnavailable в CR нет.
       minAvailable: 2
-      image: docker.io/percona/percona-pgbouncer:1.26.1-2
+      image: docker.io/percona/percona-pgbouncer:1.26.1-5
       # После смены лидера pgBouncer ждёт server_login_retry секунд, прежде
       # чем снова идти на уже повышенный primary: с дефолтом 15 с запись через
       # пулер встаёт заметно позже, чем напрямую (Percona issue #1850).
