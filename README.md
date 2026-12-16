@@ -620,7 +620,7 @@ TPS и число транзакций — сумма по пяти генера
 | PostgreSQL | 18.7 | 19.0 | 18.7 — релиз 2026-11-12, 19.0 — 2026-11-19; мажор 19 есть у [Percona](https://github.com/percona/percona-postgresql-operator), но стенд использует 18.7 для сравнения одинаковых миноров |
 | [CloudNativePG](https://github.com/cloudnative-pg/cloudnative-pg) | 1.31.0 | 1.31.0 | релиз 2026-12-10; у новых кластеров без `imageName` по умолчанию PostgreSQL 19.0, здесь образ `18.7-system-trixie` закреплён; `CONNECT` отозван у `PUBLIC`, `lab` владеет базой |
 | [Zalando Postgres Operator](https://github.com/zalando/postgres-operator) | 2.0.3, [Spilo](https://github.com/zalando/spilo) 18:4.1-p2 | 2.0.3 | релиз 2026-10-02; Spilo собран с PostgreSQL 18.3; отдельного тега на 18.7 нет |
-| [Percona Operator for PostgreSQL](https://github.com/percona/percona-postgresql-operator) | 3.1.1, образ 18.7.1-3, pgBouncer 1.26.1-2 | 3.1.1 | релиз 2026-12-01; поддержка PostgreSQL 19 (образ 19.0.1-2) и исправление pause/resume pgBouncer 1.26 |
+| [Percona Operator for PostgreSQL](https://github.com/percona/percona-postgresql-operator) | 3.1.1, образ 18.7.1-3, pgBouncer 1.26.1-5 | 3.1.1 | релиз 2026-12-01; поддержка PostgreSQL 19 (образ 19.0.1-2) и исправление pause/resume pgBouncer 1.26 |
 | [StackGres](https://github.com/ongres/stackgres) | 1.19.7, образ `patroni` 4.1.5-pg18.7-build-6.60 | 1.19.7 | релиз 2026-12-04; PostgreSQL 18.7 доступен с 1.19.6 |
 
 Расхождение по вине вендора одно: у [Zalando](https://github.com/zalando/postgres-operator) точный минор задаёт сборка [Spilo](https://github.com/zalando/spilo), а не тег оператора. `spilo-18:4.1-p2` — это 18.3, хотя версия PostgreSQL в CR указывается мажором `18`; отдельного тега на 18.7 нет. [Percona](https://github.com/percona/percona-postgresql-operator) 3.1.1 работает на upstream 18.7, у [StackGres](https://github.com/ongres/stackgres) 1.19.7 тоже 18.7.
@@ -751,7 +751,7 @@ python3 run.py coexistence
 helm repo add chaos-mesh https://charts.chaos-mesh.org
 helm repo update
 helm install chaos-mesh chaos-mesh/chaos-mesh \
-  --version 2.8.9 -n chaos-mesh --create-namespace \
+  --version 2.8.10 -n chaos-mesh --create-namespace \
   -f chaos/values.yaml
 kubectl get pods -n chaos-mesh
 ```
