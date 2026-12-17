@@ -54,7 +54,7 @@ resource "kubernetes_priority_class_v1" "vmks_critical" {
 }
 
 # Статичный публичный адрес балансировщика Traefik. Адрес зональный, поэтому
-# берём зону мастера: она уже ограничена живыми зонами ADE.
+# берём зону мастера: она уже ограничена живыми зонами ADF.
 resource "yandex_vpc_address" "ingress" {
   name      = "${var.cluster_name}-ingress"
   folder_id = local.folder_id

@@ -29,13 +29,13 @@ variable "backup_bucket" {
 }
 
 variable "zone" {
-  description = "Зона доступности мастер-узла. Рабочие зоны стенда — ru-central1-a, -d и -e; rc1b не работает, rc1c выведена из эксплуатации, rc1f не входит в набор ADE."
+  description = "Зона доступности мастер-узла. Рабочие зоны стенда — ru-central1-a, -d и -f; rc1b не работает, rc1c выведена из эксплуатации, rc1e не входит в набор ADF."
   type        = string
   default     = "ru-central1-d"
 
   validation {
-    condition     = contains(["ru-central1-a", "ru-central1-d", "ru-central1-e"], var.zone)
-    error_message = "Допустимы только зоны ADE: ru-central1-a, ru-central1-d и ru-central1-e."
+    condition     = contains(["ru-central1-a", "ru-central1-d", "ru-central1-f"], var.zone)
+    error_message = "Допустимы только зоны ADF: ru-central1-a, ru-central1-d и ru-central1-f."
   }
 }
 
@@ -44,11 +44,11 @@ variable "zone" {
 variable "node_zones" {
   description = "Зоны доступности для групп узлов. Три зоны дают по узлу в каждой и проверку отказа любой зоны."
   type        = list(string)
-  default     = ["ru-central1-d", "ru-central1-a", "ru-central1-e"]
+  default     = ["ru-central1-d", "ru-central1-a", "ru-central1-f"]
 
   validation {
-    condition     = length(var.node_zones) > 0 && alltrue([for z in var.node_zones : contains(["ru-central1-a", "ru-central1-d", "ru-central1-e"], z)])
-    error_message = "Перечислите зоны из набора ADE: ru-central1-a, -d и -e."
+    condition     = length(var.node_zones) > 0 && alltrue([for z in var.node_zones : contains(["ru-central1-a", "ru-central1-d", "ru-central1-f"], z)])
+    error_message = "Перечислите зоны из набора ADF: ru-central1-a, -d и -f."
   }
 }
 
@@ -100,7 +100,7 @@ variable "allow_ssh_from_admin" {
 }
 
 variable "node_count" {
-  description = "Число узлов. По два узла в каждой из трёх зон ADE дают шесть узлов: отказ одного узла не равен отказу зоны, а нагрузочный профиль получает пять генераторов."
+  description = "Число узлов. По два узла в каждой из трёх зон ADF дают шесть узлов: отказ одного узла не равен отказу зоны, а нагрузочный профиль получает пять генераторов."
   type        = number
   default     = 6
 
