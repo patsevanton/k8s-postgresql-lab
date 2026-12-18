@@ -42,7 +42,7 @@ PROBE_TABLE = "e2e.backup_probe"
 
 CERT_MANAGER_MANIFEST = (
     "https://github.com/cert-manager/cert-manager/releases/download/"
-    "v1.21.3/cert-manager.yaml"
+    "v1.22.0/cert-manager.yaml"
 )
 
 # Плагины CloudNativePG. Оба требуют cert-manager и живут в namespace

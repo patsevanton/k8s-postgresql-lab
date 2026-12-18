@@ -1,4 +1,4 @@
-# PostgreSQL-кластер под управлением StackGres 1.19.7.
+# PostgreSQL-кластер под управлением StackGres 1.19.8.
 #
 #   kubectl apply -f operators/stackgres/instance-profile.yaml
 #   kubectl apply -f operators/stackgres/postgres-config.yaml
