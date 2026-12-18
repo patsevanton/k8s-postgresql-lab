@@ -829,19 +829,6 @@ yc vpc security-group delete --id "$(yc vpc security-group list --format json \
   | jq -r '.[] | select(.name | startswith("default-sg-")) | .id')"
 ```
 
-## Issue
-
-Сгруппировано по проектам: upstream-issue, из-за которых в стенде есть обходы.
-
-**Zalando Postgres Operator**
-
-- [#3273](https://github.com/zalando/postgres-operator/issues/3273) — `connectionPooler.numberOfInstances` создаёт Deployment pgBouncer, но поды пулера не получают `spec.topologySpreadConstraints`: все три реплики могут оказаться на одном узле или в одной зоне. Открыт.
-- [#3274](https://github.com/zalando/postgres-operator/issues/3274) — оператор не создаёт PDB для пулера; предложено поле `connectionPooler.podDisruptionBudget`. В стенде PDB добавлен отдельным манифестом. Открыт.
-
-**Percona Operator for PostgreSQL**
-
-- [#1850](https://github.com/percona/percona-postgresql-operator/issues/1850) — после смены лидера pgBouncer ждёт `server_login_retry` секунд, клиент получает `FATAL: SSL required`. В стенде обход — настройка `server_login_retry: "1"`; в 3.1.1 исправления нет. Мейнтейнеры выбрали `RECONNECT` по колбэку Patroni вместо меньшего ретрая, до реализации настройка остаётся в CR. Открыт.
-
 ## Заключение: ответы на вопросы
 
 **1. Переживают ли все четыре варианта отказ primary, и с каким окном записи?**  
@@ -861,3 +848,16 @@ yc vpc security-group delete --id "$(yc vpc security-group list --format json \
 
 **6. Какие гарантии стенд не проверяет?**  
 Потерю региона и самого диска (для этого нужны бэкапы и PITR), отказ зоны с control plane, RPO при отказе железа зоны (отдельным замером он не проверяется) и длительную деградацию на многочасовом профиле. Живого прогона бэкапов нет: манифесты и код проверяются статически, RTO и RPO бэкапов не измеряются. Отказ сети зоны (`zone-partition`) — это проверка потери связи primary с репликами, а не отказ зоны.
+
+## Issue
+
+Сгруппировано по проектам: upstream-issue, из-за которых в стенде есть обходы.
+
+**Zalando Postgres Operator**
+
+- [#3273](https://github.com/zalando/postgres-operator/issues/3273) — `connectionPooler.numberOfInstances` создаёт Deployment pgBouncer, но поды пулера не получают `spec.topologySpreadConstraints`: все три реплики могут оказаться на одном узле или в одной зоне. Открыт.
+- [#3274](https://github.com/zalando/postgres-operator/issues/3274) — оператор не создаёт PDB для пулера; предложено поле `connectionPooler.podDisruptionBudget`. В стенде PDB добавлен отдельным манифестом. Открыт.
+
+**Percona Operator for PostgreSQL**
+
+- [#1850](https://github.com/percona/percona-postgresql-operator/issues/1850) — после смены лидера pgBouncer ждёт `server_login_retry` секунд, клиент получает `FATAL: SSL required`. В стенде обход — настройка `server_login_retry: "1"`; в 3.1.1 исправления нет. Мейнтейнеры выбрали `RECONNECT` по колбэку Patroni вместо меньшего ретрая, до реализации настройка остаётся в CR. Открыт.
