@@ -32,20 +32,11 @@
 
 Всего подов — поды с данными и отдельные поды пулеров. Поды операторов в подсчёт не входят: [CloudNativePG](https://github.com/cloudnative-pg/cloudnative-pg), [Zalando](https://github.com/zalando/postgres-operator), [Percona](https://github.com/percona/percona-postgresql-operator) и [StackGres](https://github.com/ongres/stackgres) добавляют по одному поду в свои namespace. Три варианта с отдельными пулерами вместе — 18 подов, [StackGres](https://github.com/ongres/stackgres) добавляет три пода без отдельных пулеров: всего 21. Расчёт памяти на узлах, раскладка при строгом spread и ограничение нагрузочного профиля — в разделе «Установка вариантов».
 
-**Пулер.** У [CloudNativePG](https://github.com/cloudnative-pg/cloudnative-pg), [Zalando](https://github.com/zalando/postgres-operator) и [Percona](https://github.com/percona/percona-postgresql-operator) — три отдельные реплики [pgBouncer](https://github.com/pgbouncer/pgbouncer), столько же, сколько подов с данными; у [StackGres](https://github.com/ongres/stackgres) PgBouncer — sidecar в каждом из трёх подов с базой, отдельных подов пулера нет.  Строгий зональный spread задан у всех четырёх вариантов: у [CloudNativePG](https://github.com/cloudnative-pg/cloudnative-pg), [Percona](https://github.com/percona/percona-postgresql-operator) и [StackGres](https://github.com/ongres/stackgres) — в CR, у [Zalando](https://github.com/zalando/postgres-operator) — через `topologySpreadConstraints` в CR.
+**Пулер.** У [CloudNativePG](https://github.com/cloudnative-pg/cloudnative-pg), [Zalando](https://github.com/zalando/postgres-operator) и [Percona](https://github.com/percona/percona-postgresql-operator) — три отдельных пода [pgBouncer](https://github.com/pgbouncer/pgbouncer), столько же, сколько подов с данными; у [StackGres](https://github.com/ongres/stackgres) PgBouncer — sidecar в каждом из трёх подов с базой, отдельных подов пулера нет.  Строгий зональный spread задан у всех четырёх вариантов: у [CloudNativePG](https://github.com/cloudnative-pg/cloudnative-pg), [Percona](https://github.com/percona/percona-postgresql-operator) и [StackGres](https://github.com/ongres/stackgres) — в CR, у [Zalando](https://github.com/zalando/postgres-operator) — через `topologySpreadConstraints` в CR.
 
 Режим `session` выбран для одинаковых условий замера. `transaction` даёт настоящее мультиплексирование, но ломает состояние сессии и подготовленные выражения — это отдельный сценарий, а не базовый.
 
-Размер пула под 240 клиентов нагрузочного профиля (пять генераторов по 48) в режиме `session`, где каждый клиент держит серверное соединение:
-
-| Вариант | Пул на под PgBouncer | Всего серверных соединений | Откуда значение |
-|---|---|---|---|
-| `cnpg` | 90 | 270 (3 × 90) | `default_pool_size` |
-| `zalando` | 90 | 270 (3 × 90) | `maxDBConnections: 540`; оператор делит на три пода пулера и берёт половину |
-| `percona` | 90 | 270 (3 × 90) | `default_pool_size` |
-| `stackgres` | 270 | 270 | `default_pool_size` на единственный PgBouncer primary-пода; `max_client_conn: 400` |
-
-Колонка «Пул на под PgBouncer» считает один под пулера, а не вариант целиком. У `cnpg`, `zalando` и `percona` пулер — отдельный Deployment из трёх подов, клиентские соединения сервисом делятся между ними, поэтому на каждый пул достаточно 90, а сумма — те же 270. У StackGres пулер один: PgBouncer — sidecar в поде с базой, а сервис `stackgres:5432` ведёт через Envoy в PgBouncer того пода, который сейчас primary. Запись идёт только через него, поэтому его единственный пул должен покрывать всех клиентов один: 270 здесь — размер одного пула, а не сумма по трём. Во всех четырёх вариантах суммарно выходит 270 серверных соединений; различается только число пулов, в которых они разложены.
+Размер пула под 240 клиентов нагрузочного профиля (пять генераторов по 48) в режиме `session`, где каждый клиент держит серверное соединение. `default_pool_size` считает соединения от PgBouncer к PostgreSQL на один пул: у `cnpg`, `zalando` и `percona` пулер — отдельный Deployment из трёх подов и на каждый пул приходится 90 соединений, у `stackgres` PgBouncer один — sidecar в primary-поде, и его пул покрывает всех клиентов целиком (270). У Zalando значение задаётся через `maxDBConnections: 540`, у StackGres клиентский лимит — `max_client_conn: 400`. Во всех вариантах суммарно 270 серверных соединений, различается только число пулов, в которых они разложены.
 
 Схема для `cnpg`, `zalando` и `percona`:
 
