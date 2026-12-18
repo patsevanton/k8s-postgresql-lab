@@ -1,4 +1,4 @@
-# k8s-postgresql-lab
+# PostgreSQL в Kubernetes: отказоустойчивость и замеры
 
 ## Введение
 
@@ -282,7 +282,7 @@ PDB оператор для `SGCluster` не создаёт, поэтому бю
 
 При spread на узел приходится 4 пода данных и, как правило, 3 пулера — около 870m CPU и 4,8 ГиБ запросов. Пулер добавляет к трём подам данных ещё три: +300m CPU и +384 МиБ запроса на вариант. На три варианта с отдельными пулерами — 18 подов, 1,9 CPU и 10,3 ГиБ в запросах, 27,6 CPU и 41,3 ГиБ в лимитах; StackGres добавляет 750m / 4,03 ГиБ запросов и 9 / 13,5 ГиБ лимитов на три пода. Сверх подов вариантов у каждого оператора идёт под оператора (50m / 128Mi запроса, 300m / 256Mi лимита; у StackGres — 50m / 128Mi и 500m / 512Mi).
 
-### Мониторинг
+## Мониторинг: VictoriaMetrics и Grafana
 
 Terraform ставит в кластер [VictoriaMetrics K8s Stack](https://github.com/VictoriaMetrics/helm-charts/tree/master/charts/victoria-metrics-k8s-stack): кластер VictoriaMetrics (VMCluster), VMAgent, vmalert, Alertmanager, Grafana, kube-state-metrics и node-exporter, а также CRD Prometheus Operator и Traefik. Стек и Grafana работают в namespace `vmks`, Traefik — в `traefik`. Наружу они выходят через статичный публичный IP балансировщика и имена `sslip.io`:
 
