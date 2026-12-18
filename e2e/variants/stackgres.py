@@ -1,4 +1,4 @@
-"""StackGres 1.19.7: Patroni, sidecar-контейнеры и встроенный PgBouncer."""
+"""StackGres 1.19.8: Patroni, sidecar-контейнеры и встроенный PgBouncer."""
 
 from __future__ import annotations
 
@@ -12,7 +12,7 @@ from variants.base import Variant
 class StackGres(Variant):
     name = "stackgres"
     family = "operator"
-    chart = "stackgres-operator 1.19.7"
+    chart = "stackgres-operator 1.19.8"
     image = "quay.io/ongres/patroni:v4.1.5-pg18.7-build-6.60"
     mode = "managed cluster, Patroni + PgBouncer sidecar"
     # Пользователя lab StackGres не создаёт: оператор заводит только
@@ -79,7 +79,7 @@ class StackGres(Variant):
         self.helm_upgrade(
             "stackgres-operator",
             "stackgres-charts/stackgres-operator",
-            version="1.19.7",
+            version="1.19.8",
             namespace="stackgres",
             create_namespace=True,
             values=("helm/stackgres/values.yaml",),

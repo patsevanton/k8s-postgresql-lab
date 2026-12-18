@@ -69,7 +69,7 @@ jobs:
             "cnpg cnpg/cloudnative-pg 0.30.0 helm/cnpg/values.yaml cnpg-system"
             "postgres-operator postgres-operator-charts/postgres-operator 2.0.3 helm/zalando/values.yaml postgres-operator"
             "pg-operator percona/pg-operator 3.1.1 helm/percona/values.yaml percona"
-            "stackgres-operator stackgres-charts/stackgres-operator 1.19.7 helm/stackgres/values.yaml stackgres"
+            "stackgres-operator stackgres-charts/stackgres-operator 1.19.8 helm/stackgres/values.yaml stackgres"
           )
           # Без --include-crds: CRD пропускаются схемами, а в CRD StackGres
           # upstream есть дубли ключей, на которых парсер kubeconform падает

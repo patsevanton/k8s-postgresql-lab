@@ -140,6 +140,14 @@ prometheus-node-exporter:
 # из живой зоны и продолжает reconcile.
 victoria-metrics-operator:
   priorityClassName: vmks-critical
+  # Штатное обновление CRD при helm upgrade: чарт кладёт CRD в crds/ и
+  # применяет их только на install. Хук pre-install,pre-upgrade запускает Job
+  # и обновляет CRD через server-side apply. forceConflicts нужен, потому что
+  # существующие CRD созданы field manager helm, а хук применяет их от kubectl.
+  crds:
+    upgrade:
+      enabled: true
+      forceConflicts: true
   replicaCount: 2
   podDisruptionBudget:
     enabled: true
