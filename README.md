@@ -63,8 +63,8 @@ flowchart TD
     subgraph PG["Поды PostgreSQL — три пода"]
         direction LR
         L["pod PostgreSQL<br/>leader (primary)<br/>max_connections = 400"]
-        R1["pod PostgreSQL<br/>replica"]
-        R2["pod PostgreSQL<br/>replica"]
+        R1["pod PostgreSQL<br/>replica (sync)"]
+        R2["pod PostgreSQL<br/>replica (async)"]
     end
 
     S --> P1
@@ -73,8 +73,8 @@ flowchart TD
     P1 --> L
     P2 --> L
     P3 --> L
-    L -.->|репликация| R1
-    L -.->|репликация| R2
+    L -.->|sync| R1
+    L -.->|async| R2
 
     classDef pool fill:#dbeafe,stroke:#2563eb,color:#1e3a8a
     classDef leader fill:#dcfce7,stroke:#16a34a,color:#14532d
@@ -122,6 +122,8 @@ flowchart TD
 ```
 
 Итог: `1 пул × 270 = 270` серверных соединений.
+
+Зачем Envoy: PgBouncer в поде StackGres слушает Unix-сокет, а не TCP-порт на pod IP, поэтому Service `stackgres:5432` попадает в сетевой вход пода — Envoy, который принимает соединение и передаёт его локальному PgBouncer по сокету. У реплик такие же sidecar-контейнеры есть, но сервис primary в их путь не ведёт; подробнее — в [архитектуре StackGres](https://stackgres.io/doc/latest/intro/architecture/).
 
 Пула меньше 90 соединений на реплику (и меньше 270 у StackGres) на профиль из 240 клиентов не хватает: клиенты получают `query_wait_timeout` и обрывы. У Percona путь через пулер поднимается, потому что в `proxy.pgBouncer.config.global` добавлен `ignore_startup_parameters: extra_float_digits,options` — без него клиент получает `unsupported startup parameter in options: statement_timeout`. `max_connections = 400` оставляет запас на прямые клиентские подключения и этот профиль.
 
