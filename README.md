@@ -47,6 +47,82 @@
 
 Колонка «Пул на реплику пулера» считает один PgBouncer, а не вариант целиком. У `cnpg`, `zalando` и `percona` пулер — отдельный Deployment из трёх подов, клиентские соединения сервисом делятся между ними, поэтому на каждый пул достаточно 90, а сумма — те же 270. У StackGres пулер один: PgBouncer — sidecar в поде с базой, а сервис `stackgres:5432` ведёт через Envoy в PgBouncer того пода, который сейчас primary. Запись идёт только через него, поэтому его единственный пул должен покрывать всех клиентов один: 270 здесь — размер одного пула, а не сумма по трём. Во всех четырёх вариантах суммарно выходит 270 серверных соединений; различается только число пулов, в которых они разложены.
 
+Схема для `cnpg`, `zalando` и `percona`:
+
+```mermaid
+flowchart TD
+    C["240 клиентов"] --> S["Service пулера :5432<br/>трафик делится между подами"]
+
+    subgraph D["Deployment пулера — три отдельных пода"]
+        direction LR
+        P1["pod PgBouncer<br/>пул 90"]
+        P2["pod PgBouncer<br/>пул 90"]
+        P3["pod PgBouncer<br/>пул 90"]
+    end
+
+    subgraph PG["Поды PostgreSQL — три пода"]
+        direction LR
+        L["pod PostgreSQL<br/>leader (primary)<br/>max_connections = 400"]
+        R1["pod PostgreSQL<br/>replica"]
+        R2["pod PostgreSQL<br/>replica"]
+    end
+
+    S --> P1
+    S --> P2
+    S --> P3
+    P1 --> L
+    P2 --> L
+    P3 --> L
+    L -.->|репликация| R1
+    L -.->|репликация| R2
+
+    classDef pool fill:#dbeafe,stroke:#2563eb,color:#1e3a8a
+    classDef leader fill:#dcfce7,stroke:#16a34a,color:#14532d
+    classDef replica fill:#f3f4f6,stroke:#9ca3af,color:#374151
+    class P1,P2,P3 pool
+    class L leader
+    class R1,R2 replica
+```
+
+Итог: `3 пула × 90 = 270` серверных соединений.
+
+Схема для `stackgres`:
+
+```mermaid
+flowchart TD
+    C["240 клиентов"] --> S["Service stackgres:5432"]
+
+    subgraph P1["pod PostgreSQL — leader (primary)"]
+        direction LR
+        E["Envoy"] --> B1["PgBouncer<br/>пул 270"] --> PG1["PostgreSQL<br/>leader"]
+    end
+
+    subgraph P2["pod PostgreSQL — replica (sync)"]
+        direction LR
+        B2["PgBouncer sidecar<br/>не в клиентском пути"] --- PG2["PostgreSQL<br/>replica"]
+    end
+
+    subgraph P3["pod PostgreSQL — replica (async)"]
+        direction LR
+        B3["PgBouncer sidecar<br/>не в клиентском пути"] --- PG3["PostgreSQL<br/>replica"]
+    end
+
+    S --> E
+    PG1 -.->|sync| PG2
+    PG1 -.->|async| PG3
+
+    classDef pool fill:#dbeafe,stroke:#2563eb,color:#1e3a8a
+    classDef leader fill:#dcfce7,stroke:#16a34a,color:#14532d
+    classDef replica fill:#f3f4f6,stroke:#9ca3af,color:#374151
+    classDef inactive fill:#ffffff,stroke:#9ca3af,stroke-dasharray:4 3,color:#6b7280
+    class E,B1 pool
+    class PG1 leader
+    class PG2,PG3 replica
+    class B2,B3 inactive
+```
+
+Итог: `1 пул × 270 = 270` серверных соединений.
+
 Пула меньше 90 соединений на реплику (и меньше 270 у StackGres) на профиль из 240 клиентов не хватает: клиенты получают `query_wait_timeout` и обрывы. У Percona путь через пулер поднимается, потому что в `proxy.pgBouncer.config.global` добавлен `ignore_startup_parameters: extra_float_digits,options` — без него клиент получает `unsupported startup parameter in options: statement_timeout`. `max_connections = 400` оставляет запас на прямые клиентские подключения и этот профиль.
 
 Где задаётся режим и что нужно поменять для `transaction`:
