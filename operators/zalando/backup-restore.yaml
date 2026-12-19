@@ -38,7 +38,7 @@ spec:
     version: "18"
 
   volume:
-    size: 10Gi
+    size: ${RESTORE_SIZE}
     storageClass: yc-network-ssd
 
   resources:

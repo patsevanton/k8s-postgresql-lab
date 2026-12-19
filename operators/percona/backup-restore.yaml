@@ -38,7 +38,9 @@ spec:
       repoName: repo1
       options:
         - "--type=time"
-        - "--target=${RESTORE_TARGET_TIME}"
+        # Оператор подставляет options в шелл-строку без кавычек; время
+        # pgBackRest содержит пробел, поэтому кавычки нужны прямо здесь.
+        - "--target='${RESTORE_TARGET_TIME}'"
 
   instances:
     - name: instance1
@@ -58,7 +60,7 @@ spec:
         storageClassName: yc-network-ssd
         resources:
           requests:
-            storage: 10Gi
+            storage: ${RESTORE_SIZE}
 
   users:
     - name: lab
@@ -68,6 +70,7 @@ spec:
   backups:
     enabled: true
     pgbackrest:
+      image: docker.io/percona/percona-pgbackrest:2.60.1-2
       configuration:
         - secret:
             name: percona-pgbackrest-s3

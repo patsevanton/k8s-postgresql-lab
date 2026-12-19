@@ -19,6 +19,12 @@ metadata:
   name: percona
   labels:
     app.kubernetes.io/part-of: postgresql-lab
+  # Сценарий backup временно включает pgBackRest и затем возвращает
+  # `backups.enabled: false`. Без этой аннотации Percona Operator 3.1.1
+  # ставит реконсиляцию на паузу с условием Progressing=False и перестаёт
+  # применять изменения CR, включая размер PVC.
+  annotations:
+    postgres-operator.crunchydata.com/authorizeBackupRemoval: "true"
 spec:
   crVersion: 3.1.1
   image: docker.io/percona/percona-distribution-postgresql:18.7.1-3
