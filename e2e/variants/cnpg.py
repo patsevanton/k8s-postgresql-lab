@@ -114,6 +114,60 @@ class CloudNativePG(Variant):
             namespace=self.config.namespace,
         )
 
+    def set_storage_size(self, size: str) -> None:
+        self.kubectl.run(
+            [
+                "patch",
+                "cluster",
+                "cnpg",
+                "--type=merge",
+                "-p",
+                json.dumps({"spec": {"storage": {"size": size}}}),
+            ],
+            namespace=self.config.namespace,
+        )
+
+    def pooler_pool_size(self) -> str | None:
+        try:
+            pooler = self.kubectl.get("pooler", "cnpg-pooler")
+        except KubectlError:
+            return None
+        pgbouncer = (pooler.raw.get("spec") or {}).get("pgbouncer") or {}
+        parameters = pgbouncer.get("parameters") or {}
+        value = parameters.get("default_pool_size")
+        return str(value) if value is not None else None
+
+    def pooler_query_wait_timeout(self) -> str:
+        try:
+            pooler = self.kubectl.get("pooler", "cnpg-pooler")
+        except KubectlError:
+            return "120 (default)"
+        pgbouncer = (pooler.raw.get("spec") or {}).get("pgbouncer") or {}
+        parameters = pgbouncer.get("parameters") or {}
+        value = parameters.get("query_wait_timeout")
+        return str(value) if value is not None else "120 (default)"
+
+    def set_pooler_pool_size(self, size: int) -> None:
+        self.kubectl.run(
+            [
+                "patch",
+                "pooler",
+                "cnpg-pooler",
+                "--type=merge",
+                "-p",
+                json.dumps(
+                    {
+                        "spec": {
+                            "pgbouncer": {
+                                "parameters": {"default_pool_size": str(size)}
+                            }
+                        }
+                    }
+                ),
+            ],
+            namespace=self.config.namespace,
+        )
+
     def restart_pooler(self, *, timeout: float | None = None) -> None:
         # Пулер раскидан по зонам строгим spread с maxSkew 1 и
         # DoNotSchedule. Rolling update создаёт новый под в зоне, где уже

@@ -92,6 +92,70 @@ class Zalando(Variant):
             namespace=self.config.namespace,
         )
 
+    def set_storage_size(self, size: str) -> None:
+        self.kubectl.run(
+            [
+                "patch",
+                "postgresql",
+                "zalando",
+                "--type=merge",
+                "-p",
+                json.dumps({"spec": {"volume": {"size": size}}}),
+            ],
+            namespace=self.config.namespace,
+        )
+
+    def _pooler_instances(self, pooler: dict, cluster: dict) -> int:
+        value = (
+            pooler.get("numberOfInstances")
+            or ((cluster.get("spec") or {}).get("numberOfInstances"))
+            or 3
+        )
+        return int(value)
+
+    def pooler_pool_size(self) -> str | None:
+        try:
+            cluster = self.kubectl.get("postgresql", "zalando")
+        except KubectlError:
+            return None
+        spec = cluster.raw.get("spec") or {}
+        pooler = spec.get("connectionPooler") or {}
+        max_db = pooler.get("maxDBConnections")
+        if max_db is None:
+            return None
+        # Оператор делит maxDBConnections на число подов пулера и берёт
+        # половину: 540 / 3 / 2 = 90 серверных соединений на под.
+        return str(int(max_db) // (self._pooler_instances(pooler, cluster.raw) * 2))
+
+    def set_pooler_pool_size(self, size: int) -> None:
+        try:
+            cluster = self.kubectl.get("postgresql", "zalando")
+        except KubectlError as exc:
+            raise NotImplementedError(f"zalando: нет CR postgresql: {exc}") from exc
+        spec = cluster.raw.get("spec") or {}
+        pooler = spec.get("connectionPooler") or {}
+        instances = self._pooler_instances(pooler, cluster.raw)
+        max_db = size * instances * 2
+        self.kubectl.run(
+            [
+                "patch",
+                "postgresql",
+                "zalando",
+                "--type=merge",
+                "-p",
+                json.dumps(
+                    {
+                        "spec": {
+                            "connectionPooler": {
+                                "maxDBConnections": max_db,
+                            }
+                        }
+                    }
+                ),
+            ],
+            namespace=self.config.namespace,
+        )
+
     def restart_pooler(self, *, timeout: float | None = None) -> None:
         timeout = timeout or 300
         self.kubectl.run(

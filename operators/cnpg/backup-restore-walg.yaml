@@ -25,7 +25,7 @@ spec:
 
   storage:
     storageClass: yc-network-ssd
-    size: 10Gi
+    size: ${RESTORE_SIZE}
 
   resources:
     requests:

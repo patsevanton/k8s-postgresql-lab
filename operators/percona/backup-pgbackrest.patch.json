@@ -23,7 +23,8 @@
               "region": "${S3_REGION}"
             }
           }
-        ]
+        ],
+        "image": "docker.io/percona/percona-pgbackrest:2.60.1-2"
       }
     }
   }

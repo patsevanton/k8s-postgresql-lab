@@ -22,6 +22,8 @@
                                     # что ломает transaction-режим пулера
     python3 run.py load             # pgbench: TPS, перцентили, лаг
     python3 run.py backup           # бэкап в Object Storage и восстановление
+python3 run.py data-prep --variants cnpg --target-gib 50
+                                    # детерминированные 50 ГиБ данных (issue #123)
     python3 run.py all              # всё подряд
 
 KUBECONFIG берётся из окружения, namespace — postgresql-lab-a (копия a).
@@ -44,13 +46,15 @@ sys.path.insert(0, str(E2E_DIR))
 from lab.backup import BackupError, BackupScenario  # noqa: E402
 from lab.cluster import Kubectl, KubectlError  # noqa: E402
 from lab.config import Config  # noqa: E402
-from lab.load import LoadClient  # noqa: E402
+from lab.dataset import DEFAULT_TARGET_GIB, DatasetScenario  # noqa: E402
+from lab.load import LoadClient, resolved_protocol  # noqa: E402
 from lab.pg import (  # noqa: E402
     CONNECTIONS_SQL,
     LAG_SQL,
     connection_stats,
     replication_lag,
 )
+from lab.pvc import DEFAULT_TARGET, PvcExpansionScenario  # noqa: E402
 from lab.report import RunReport, utc_now  # noqa: E402
 from lab.rpo import writer_identity_report  # noqa: E402
 from lab.stand import Stand, StandError, assert_owned  # noqa: E402
@@ -1772,10 +1776,39 @@ def load(variant, report: RunReport, config: Config, path: str = "service") -> N
     # Чистый старт: иначе диск заполнится прошлыми прогонами, а TPS будет
     # падать на autovacuum.
     variant.psql("TRUNCATE e2e.load", database=variant.database)
+    if config.load_profile == "business":
+        variant.psql(
+            "CREATE TABLE IF NOT EXISTS e2e.business_account ("
+            "id int primary key, balance bigint not null default 0, "
+            "updated_at timestamptz not null default now())",
+            database=variant.database,
+        )
+        variant.psql(
+            "CREATE TABLE IF NOT EXISTS e2e.business_ledger ("
+            "id bigserial primary key, client int not null, "
+            "account_id int not null, payload text, "
+            "ts timestamptz default now())",
+            database=variant.database,
+        )
+        # 10 000 счетов: случайный id в транзакции не создаёт одну горячую
+        # строку и не подменяет нагрузку блокировкой единственного счёта.
+        variant.psql(
+            "INSERT INTO e2e.business_account(id, balance) "
+            "SELECT g, 0 FROM generate_series(1, 10000) AS g "
+            "ON CONFLICT (id) DO NOTHING",
+            database=variant.database,
+        )
+        variant.psql("TRUNCATE e2e.business_ledger", database=variant.database)
     try:
-        variant.psql(f"GRANT ALL ON TABLE e2e.load TO {variant.user}", database=variant.database)
+        tables = ["e2e.load"]
+        if config.load_profile == "business":
+            tables.extend(["e2e.business_account", "e2e.business_ledger"])
+        for table in tables:
+            variant.psql(f"GRANT ALL ON TABLE {table} TO {variant.user}", database=variant.database)
         variant.psql(f"GRANT USAGE, CREATE ON SCHEMA e2e TO {variant.user}", database=variant.database)
         variant.psql(f"GRANT ALL ON SEQUENCE e2e.load_id_seq TO {variant.user}", database=variant.database)
+        if config.load_profile == "business":
+            variant.psql(f"GRANT ALL ON SEQUENCE e2e.business_ledger_id_seq TO {variant.user}", database=variant.database)
     except KubectlError:
         pass
 
@@ -1817,6 +1850,8 @@ def load(variant, report: RunReport, config: Config, path: str = "service") -> N
             host=host,
             name=pod_name,
             sync_commit=config.load_sync_commit,
+            profile=config.load_profile,
+            protocol=config.load_protocol,
         ),
     )
     client.create()
@@ -1877,6 +1912,11 @@ def load(variant, report: RunReport, config: Config, path: str = "service") -> N
         "replication_lag": merge_lag(samples),
         "max_server_connections": connection_peaks,
         "pool_mode": config.pool_mode,
+        "profile": config.load_profile,
+        "protocol": resolved_protocol(client.config),
+        "pooler_pool_size": variant.pooler_pool_size(),
+        "pooler_query_wait_timeout": variant.pooler_query_wait_timeout(),
+        "query_wait_timeout": variant.pooler_query_wait_timeout(),
         "pod_peak_usage": variant_usage,
         "generator_peak_usage": generator_peaks,
         "node_peak_usage": node_peaks,
@@ -1964,8 +2004,10 @@ def backup(variant, report: RunReport, config: Config) -> None:
     Сценарий прогоняется по одному варианту: оператор получает патч на живой
     CR, снимает бэкап, пишет контрольную строку после точки восстановления и
     поднимает клон из хранилища. Проверяется, что маркер вернулся, а запись
-    после точки восстановления — нет. Замеров RTO/RPO нет: это отдельная
-    задача, а не проверка корректности.
+    после точки восстановления — нет. В отчёт попадают длительность бэкапа,
+    объём и прирост в S3, время архивации WAL, время готовности restored
+    primary и суммарное время восстановления до проверки PITR, наблюдения за
+    подами и репликацией. RPO под нагрузкой измеряет отдельный `rpo`.
     """
 
     try:
@@ -2041,7 +2083,23 @@ def read_present_seqs(
     return {}, last_error
 
 
+def _variant_disk_usage(variant) -> dict[str, Any]:
+    """`df` по PVC данных после сценария; ошибка не валит отчёт."""
+
+    try:
+        from lab.pvc import _all_claims, _data_pvcs_for_pods, _df_by_pod
+
+        mounts = _data_pvcs_for_pods(
+            variant.kubectl, variant.data_pods(), variant.container
+        )
+        result = _df_by_pod(variant.kubectl, mounts, variant.container)
+        return {"claims": _all_claims(mounts), "df": result}
+    except Exception as exc:  # noqa: BLE001 - метрика вспомогательная
+        return {"error": str(exc)[:250]}
+
+
 def rpo(variant, report: RunReport, config: Config) -> None:
+    scenario_started = time.time()
     variant.psql("CREATE SCHEMA IF NOT EXISTS e2e", database=variant.database)
     variant.psql(
         "CREATE TABLE IF NOT EXISTS e2e.writer ("
@@ -2076,7 +2134,34 @@ def rpo(variant, report: RunReport, config: Config) -> None:
     time.sleep(config.warmup_seconds)
     lag_before = lag_snapshot(variant)
 
+    try:
+        database_size_bytes = int(
+            variant.psql(
+                "SELECT pg_database_size(current_database())",
+                database=variant.database,
+            ).strip()
+            or 0
+        )
+    except (KubectlError, TimeoutError, ValueError):
+        database_size_bytes = 0
+    pods_before = variant.data_pods()
+    restarts_before: dict[str, int] = {}
+    for pod_name in pods_before:
+        try:
+            pod = variant.kubectl.pod(pod_name)
+        except KubectlError:
+            continue
+        status = pod.raw.get("status") or {}
+        restarts_before[pod_name] = sum(
+            int(item.get("restartCount") or 0)
+            for item in (status.get("containerStatuses") or [])
+            + (status.get("initContainerStatuses") or [])
+        )
     old = variant.primary_pod()
+    from lab.backup import _BackupMonitor
+
+    pod_monitor = _BackupMonitor(variant)
+    pod_monitor.start()
     started = time.monotonic()
     variant.kubectl.delete_pod(old, wait=False)
     # Ждём восстановление записи, а не смену имени primary: StatefulSet может
@@ -2085,26 +2170,58 @@ def rpo(variant, report: RunReport, config: Config) -> None:
         variant, timeout=config.failover_timeout, started=started
     )
     failover_ok = write_elapsed >= 0
+    healthy = False
     try:
         variant.wait_healthy(timeout=config.recovery_timeout)
+        healthy = True
         time.sleep(5)
     except TimeoutError:
         pass
+    t_healthy_s = round(time.monotonic() - started, 2) if healthy else None
+    try:
+        new_primary = variant.primary_pod()
+    except (KubectlError, TimeoutError):
+        new_primary = None
 
     workload.stop()
     try:
         workload.wait_finished(timeout=config.recovery_timeout)
     except TimeoutError:
         pass
+    pod_monitor.stop()
     summary = workload.summary()
     workload.delete()
 
     present, present_error = read_present_seqs(variant)
+    pods_after = variant.data_pods()
+    restarts_after: dict[str, int] = {}
+    pending_after: list[str] = []
+    for pod_name in pods_after:
+        try:
+            pod = variant.kubectl.pod(pod_name)
+        except KubectlError:
+            pending_after.append(pod_name)
+            continue
+        status = pod.raw.get("status") or {}
+        if str(status.get("phase") or "") != "Running":
+            pending_after.append(pod_name)
+        restarts_after[pod_name] = sum(
+            int(item.get("restartCount") or 0)
+            for item in (status.get("containerStatuses") or [])
+            + (status.get("initContainerStatuses") or [])
+        )
     from lab.rpo import compute_loss
 
     loss = compute_loss(summary.confirmed, present, summary.errors)
     overlap = writer_identity_report(summary.events)
     elapsed = time.monotonic() - started
+    from lab.events import scenario_events
+
+    events_after = scenario_events(
+        variant.kubectl,
+        [variant.name],
+        since_epoch=scenario_started,
+    )
     confirmed_total = loss.confirmed_total
     # Критерий валидности RPO — не маркеры START/STOP, а подтверждённый
     # префикс: если клиент подтвердил хотя бы одну строку, потери считаются
@@ -2142,6 +2259,10 @@ def rpo(variant, report: RunReport, config: Config) -> None:
         "pass" if all(invariants.values()) else "fail",
         metrics={
             "old_primary": old,
+            "new_primary": new_primary,
+            "primary_changed": new_primary is not None and new_primary != old,
+            "healthy": healthy,
+            "t_healthy_s": t_healthy_s,
             "t_first_write_s": round(write_elapsed, 2) if write_elapsed >= 0 else None,
             "write_error": write_error[:300] if write_error else "",
             "present_error": present_error,
@@ -2161,6 +2282,15 @@ def rpo(variant, report: RunReport, config: Config) -> None:
             "overlap_seconds": overlap["overlap_seconds"],
             "acked_on_old_after_promotion": overlap["acked_on_old_after_promotion"],
             "writer_identities": overlap["identities"],
+            "database_size_gib": round(database_size_bytes / 1024**3, 2),
+            "pending_after": pending_after,
+            "restart_delta": {
+                pod: restarts_after.get(pod, 0) - restarts_before.get(pod, 0)
+                for pod in sorted(set(restarts_before) | set(restarts_after))
+            },
+            "pod_monitor": pod_monitor.report(),
+            "disk_usage_after": _variant_disk_usage(variant),
+            "events": events_after,
         },
         invariants=invariants,
     )
@@ -2755,6 +2885,8 @@ def main() -> int:
             "soak",
             "pool-mode",
             "load",
+            "pvc-expand",
+            "data-prep",
             "backup",
             "all",
         ],
@@ -2834,6 +2966,40 @@ def main() -> int:
         help="synchronous_commit клиентской сессии нагрузки (issue #65)",
     )
     parser.add_argument(
+        "--load-profile",
+        choices=["", "single", "business"],
+        default="",
+        help="профиль нагрузки: single (INSERT) или business (BEGIN/COMMIT, issue #121)",
+    )
+    parser.add_argument(
+        "--load-protocol",
+        choices=["", "simple", "extended", "prepared"],
+        default="",
+        help="протокол pgbench; по умолчанию prepared для single, extended для business (issue #121)",
+    )
+    parser.add_argument(
+        "--pooler-pool-size",
+        type=int,
+        default=0,
+        help="default_pool_size на под пулера для load (issue #121)",
+    )
+    parser.add_argument(
+        "--size",
+        default=DEFAULT_TARGET,
+        help="новый размер PVC для pvc-expand, например 22Gi (issue #122)",
+    )
+    parser.add_argument(
+        "--target-gib",
+        type=float,
+        default=DEFAULT_TARGET_GIB,
+        help="объём БД для data-prep в ГиБ (issue #123, по умолчанию 50)",
+    )
+    parser.add_argument(
+        "--restore-size",
+        default="",
+        help="размер PVC восстановленного клона в backup, например 80Gi (issue #123)",
+    )
+    parser.add_argument(
         "--cnpg-plugin",
         choices=["barman", "walg"],
         default="",
@@ -2844,6 +3010,8 @@ def main() -> int:
     config = Config.from_env()
     if args.cnpg_plugin:
         config = replace(config, cnpg_plugin=args.cnpg_plugin)
+    if args.restore_size:
+        config = replace(config, restore_size=args.restore_size)
     if args.load_clients:
         config = replace(config, load_clients=args.load_clients)
     if args.load_jobs:
@@ -2852,6 +3020,12 @@ def main() -> int:
         config = replace(config, load_seconds=float(args.load_seconds))
     if args.load_payload_bytes:
         config = replace(config, load_payload_bytes=args.load_payload_bytes)
+    if args.load_profile:
+        config = replace(config, load_profile=args.load_profile)
+    if args.load_protocol:
+        config = replace(config, load_protocol=args.load_protocol)
+    if args.pooler_pool_size:
+        config = replace(config, pooler_pool_size=args.pooler_pool_size)
     if args.load_generators >= 0:
         config = replace(config, load_generators=args.load_generators)
     if args.load_paths:
@@ -3002,6 +3176,20 @@ def main() -> int:
                     f"(запрошен {config.pool_mode})",
                     flush=True,
                 )
+            if config.pooler_pool_size:
+                try:
+                    pool_size = variant.ensure_pool_size(config.pooler_pool_size)
+                except (KubectlError, TimeoutError, NotImplementedError) as exc:
+                    print(
+                        f"[{variant.name}] не удалось задать default_pool_size="
+                        f"{config.pooler_pool_size}: {exc}",
+                        file=sys.stderr,
+                    )
+                    pool_size = variant.pooler_pool_size() or "unknown"
+                print(
+                    f"[{variant.name}] pooler default_pool_size: {pool_size}",
+                    flush=True,
+                )
             seen_hosts: set[str] = set()
             for path in config.load_paths:
                 host = (
@@ -3015,6 +3203,53 @@ def main() -> int:
                 load(variant, report, config, path=path)
             if variant.config.copy == "a":
                 copy_isolation(variant, report, config)
+
+    if args.command == "pvc-expand":
+        for variant in variants:
+            print(
+                f"[{variant.key}] pvc-expand: увеличиваю PVC до {args.size}",
+                flush=True,
+            )
+            metrics, invariants, error = PvcExpansionScenario(
+                variant, config, target=args.size
+            ).run()
+            if error:
+                metrics["error"] = error[:500]
+            report.add_scenario(
+                variant.key,
+                "pvc_expand",
+                "pass" if not error and all(invariants.values()) else "fail",
+                metrics=metrics,
+                invariants=invariants,
+                note=(
+                    "PVC нельзя уменьшить обратно: сценарий оставляет диск "
+                    f"увеличенным до {args.size}; в all он не входит"
+                ),
+            )
+
+    if args.command == "data-prep":
+        for variant in variants:
+            print(
+                f"[{variant.key}] data-prep: наполняю e2e.dataset до "
+                f"{args.target_gib:g} ГиБ",
+                flush=True,
+            )
+            metrics, invariants, error = DatasetScenario(
+                variant, config, target_gib=args.target_gib
+            ).run()
+            if error:
+                metrics["error"] = error[:500]
+            report.add_scenario(
+                variant.key,
+                "data_prep",
+                "pass" if not error and all(invariants.values()) else "fail",
+                metrics=metrics,
+                invariants=invariants,
+                note=(
+                    "таблица e2e.dataset детерминированная; объём PVC должен "
+                    "быть с запасом (80–100 ГиБ под 50 ГиБ данных)"
+                ),
+            )
 
     if args.command == "backup":
         if len(variants) > 1:

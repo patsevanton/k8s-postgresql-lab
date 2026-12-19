@@ -377,6 +377,21 @@ class Variant(ABC):
 
         raise NotImplementedError(f"{self.name}: перезапуск пулера не реализован")
 
+    def pooler_pool_size(self) -> str | None:
+        """`default_pool_size` на под пулера, если его можно прочитать из CR."""
+
+        return None
+
+    def pooler_query_wait_timeout(self) -> str:
+        """`query_wait_timeout` пулера или явное указание на дефолт PgBouncer."""
+
+        return "120 (default)"
+
+    def set_pooler_pool_size(self, size: int) -> None:
+        """Меняет размер пула на под пулера в CR (issue #121)."""
+
+        raise NotImplementedError(f"{self.name}: смена default_pool_size не реализована")
+
     def ensure_pool_mode(self, mode: str) -> str:
         """Приводит пулер к режиму и возвращает фактическое значение.
 
@@ -390,6 +405,23 @@ class Variant(ABC):
         self.set_pool_mode(mode)
         self.restart_pooler()
         return self.pooler_mode() or "unknown"
+
+    def set_storage_size(self, size: str) -> None:
+        """Меняет размер PVC с данными PostgreSQL в CR (issue #122)."""
+
+        raise NotImplementedError(f"{self.name}: расширение PVC не реализовано")
+
+    def ensure_pool_size(self, size: int) -> str:
+        """Приводит `default_pool_size` на под пулера к size и возвращает факт."""
+
+        if size <= 0:
+            return self.pooler_pool_size() or ""
+        before = self.pooler_pool_size()
+        if before == str(size):
+            return before
+        self.set_pooler_pool_size(size)
+        self.restart_pooler()
+        return self.pooler_pool_size() or str(size)
 
     def client_config(
         self,
@@ -425,6 +457,8 @@ class Variant(ABC):
         host: str | None = None,
         name: str = "e2e-load",
         sync_commit: str = "",
+        profile: str = "single",
+        protocol: str = "",
     ) -> LoadConfig:
         secret = self.password()
         return LoadConfig(
@@ -434,6 +468,8 @@ class Variant(ABC):
             jobs=jobs or self.config.load_jobs,
             seconds=seconds or int(self.config.load_seconds),
             payload_bytes=payload_bytes or self.config.load_payload_bytes,
+            profile=profile,
+            protocol=protocol,
             generators=self.config.load_generators if generators is None else generators,
             nodes=tuple(nodes),
             node_name=node_name,
