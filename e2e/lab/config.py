@@ -76,6 +76,18 @@ class Config:
     load_jobs: int = 12
     load_seconds: float = 600.0
     load_payload_bytes: int = 4096
+    # Профиль нагрузки: single — один INSERT на транзакцию (базовый замер),
+    # business — явная транзакция BEGIN/COMMIT с чтением, изменением и
+    # записью в журнал (issue #121).
+    load_profile: str = "single"
+    # Протокол pgbench: пусто — prepared для single и extended для business
+    # (в transaction-режиме PgBouncer именованные prepared statements без
+    # max_prepared_statements не работают). Можно задать явно:
+    # simple, extended или prepared.
+    load_protocol: str = ""
+    # Явный размер пула на под пулера для проверки transaction-режима
+    # (issue #121). 0 — не менять значение из манифеста.
+    pooler_pool_size: int = 0
     load_generators: int = 0
     # Пути нагрузки: service — прямой сервис primary, pgbouncer — пулер.
     # У StackGres пулер это sidecar, и оба пути совпадают: второй пропускается.
@@ -104,15 +116,19 @@ class Config:
     soak_duration: float = 1800.0
     soak_kill_interval: float = 90.0
     ready_timeout: float = 600.0
-    # Бэкап и восстановление: базовый бэкап 20-гигабайтного PVC и PITR в
-    # новый кластер укладываются в полчаса, но на холодном образе плагина
-    # дольше. Таймауты раздельные, чтобы ожидание бэкапа не съедало лимит
+    # Бэкап и восстановление: маленькая база укладывается в полчаса, но на
+    # холодном образе плагина и на 50 ГиБ данных (issue #123) дольше —
+    # таймауты увеличиваются через E2E_BACKUP_TIMEOUT и E2E_RESTORE_TIMEOUT.
+    # Таймауты раздельные, чтобы ожидание бэкапа не съедало лимит
     # восстановления.
     backup_timeout: float = 1800.0
     restore_timeout: float = 1800.0
     # Плагин CloudNativePG выбирается флагом: Barman Cloud и WAL-G — два
     # разных CNPG-I плагина, одновременно они на одном кластере не живут.
     cnpg_plugin: str = "barman"
+    # Размер PVC восстановленного клона в backup (issue #123: под 50 ГиБ
+    # данных нужно 80 ГиБ; по умолчанию клон маленький, как в манифестах).
+    restore_size: str = "10Gi"
     report_dir: Path = field(default_factory=lambda: ARTIFACTS_DIR)
     run_id: str = ""
     destructive: bool = False
@@ -149,6 +165,7 @@ class Config:
         if unknown_paths:
             raise ValueError(f"неизвестные пути нагрузки: {', '.join(unknown_paths)}")
         cnpg_plugin = os.environ.get("E2E_CNPG_PLUGIN", cls.cnpg_plugin)
+        restore_size = os.environ.get("E2E_RESTORE_SIZE", cls.restore_size)
         if cnpg_plugin not in {"barman", "walg"}:
             raise ValueError(
                 f"неизвестный плагин CloudNativePG: {cnpg_plugin} "
@@ -159,6 +176,18 @@ class Config:
             raise ValueError(
                 f"неизвестный режим пулера: {pool_mode} "
                 "(ожидался session или transaction)"
+            )
+        load_profile = os.environ.get("E2E_LOAD_PROFILE", cls.load_profile)
+        if load_profile not in {"single", "business"}:
+            raise ValueError(
+                f"неизвестный профиль нагрузки: {load_profile} "
+                "(ожидался single или business)"
+            )
+        load_protocol = os.environ.get("E2E_LOAD_PROTOCOL", cls.load_protocol)
+        if load_protocol not in {"", "simple", "extended", "prepared"}:
+            raise ValueError(
+                f"неизвестный протокол pgbench: {load_protocol} "
+                "(ожидался simple, extended или prepared)"
             )
         return cls(
             base_namespace=os.environ.get("E2E_NAMESPACE", cls.base_namespace),
@@ -173,6 +202,11 @@ class Config:
             load_seconds=_env_float("E2E_LOAD_SECONDS", cls.load_seconds),
             load_payload_bytes=_env_int(
                 "E2E_LOAD_PAYLOAD_BYTES", cls.load_payload_bytes
+            ),
+            load_profile=load_profile,
+            load_protocol=load_protocol,
+            pooler_pool_size=_env_int(
+                "E2E_POOLER_POOL_SIZE", cls.pooler_pool_size
             ),
             load_generators=_env_int("E2E_LOAD_GENERATORS", cls.load_generators),
             load_paths=load_paths,
@@ -197,6 +231,7 @@ class Config:
             backup_timeout=_env_float("E2E_BACKUP_TIMEOUT", cls.backup_timeout),
             restore_timeout=_env_float("E2E_RESTORE_TIMEOUT", cls.restore_timeout),
             cnpg_plugin=cnpg_plugin,
+            restore_size=restore_size,
             report_dir=Path(os.environ.get("E2E_REPORT_DIR", ARTIFACTS_DIR)),
             run_id=os.environ.get("E2E_RUN_ID", ""),
             destructive=_env_bool("E2E_DESTRUCTIVE", False),

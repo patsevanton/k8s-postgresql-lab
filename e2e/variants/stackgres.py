@@ -180,6 +180,71 @@ class StackGres(Variant):
         )
         self._requested_pool_mode = mode
 
+    def set_storage_size(self, size: str) -> None:
+        self.kubectl.run(
+            [
+                "patch",
+                "sgcluster",
+                "stackgres",
+                "--type=merge",
+                "-p",
+                json.dumps(
+                    {"spec": {"pods": {"persistentVolume": {"size": size}}}}
+                ),
+            ],
+            namespace=self.config.namespace,
+        )
+
+    def pooler_pool_size(self) -> str | None:
+        try:
+            config = self.kubectl.get("sgpoolingconfig", "stackgres")
+        except KubectlError:
+            return None
+        spec = config.raw.get("spec") or {}
+        pgbouncer = spec.get("pgBouncer") or {}
+        ini = pgbouncer.get("pgbouncer.ini") or {}
+        section = ini.get("pgbouncer") or {}
+        value = section.get("default_pool_size")
+        return str(value) if value is not None else None
+
+    def pooler_query_wait_timeout(self) -> str:
+        try:
+            config = self.kubectl.get("sgpoolingconfig", "stackgres")
+        except KubectlError:
+            return "120 (default)"
+        spec = config.raw.get("spec") or {}
+        pgbouncer = spec.get("pgBouncer") or {}
+        ini = pgbouncer.get("pgbouncer.ini") or {}
+        section = ini.get("pgbouncer") or {}
+        value = section.get("query_wait_timeout")
+        return str(value) if value is not None else "120 (default)"
+
+    def set_pooler_pool_size(self, size: int) -> None:
+        self.kubectl.run(
+            [
+                "patch",
+                "sgpoolingconfig",
+                "stackgres",
+                "--type=merge",
+                "-p",
+                json.dumps(
+                    {
+                        "spec": {
+                            "pgBouncer": {
+                                "pgbouncer.ini": {
+                                    "pgbouncer": {
+                                        "default_pool_size": str(size)
+                                    }
+                                }
+                            }
+                        }
+                    }
+                ),
+            ],
+            namespace=self.config.namespace,
+        )
+        self._requested_pool_size = size
+
     def restart_pooler(self, *, timeout: float | None = None) -> None:
         # Пулер — sidecar в подах с данными. Менеджер StackGres сам
         # перекатывает поды после правки SGPoolingConfig, а StatefulSet
@@ -187,23 +252,27 @@ class StackGres(Variant):
         # Поэтому ждём, пока в pgbouncer.ini каждого пода появится режим.
         timeout = timeout or 900
         mode = getattr(self, "_requested_pool_mode", None)
-        if mode:
+        pool_size = getattr(self, "_requested_pool_size", None)
+        if mode or pool_size:
             def applied() -> bool:
                 pods = self.data_pods()
                 if not pods:
                     return False
+                pattern = "^pool_mode|^default_pool_size"
                 for pod in pods:
                     try:
                         output = self.kubectl.exec(
                             pod,
-                            ["grep", "-E", "^pool_mode", "/etc/pgbouncer/pgbouncer.ini"],
+                            ["grep", "-E", pattern, "/etc/pgbouncer/pgbouncer.ini"],
                             container="pgbouncer",
                             timeout=20,
                             check=False,
                         )
                     except (KubectlError, TimeoutError):
                         return False
-                    if f"pool_mode = {mode}" not in output:
+                    if mode and f"pool_mode = {mode}" not in output:
+                        return False
+                    if pool_size and f"default_pool_size = {pool_size}" not in output:
                         return False
                 return True
 

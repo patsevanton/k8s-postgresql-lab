@@ -35,7 +35,7 @@ log_prefix=/tmp/pgbench
 rm -f "$log_prefix".*
 echo "START $(date +%s.%N)"
 pgbench -h "$PGHOST" -p "$PGPORT" -U "$PGUSER" -d "$PGDATABASE" \
-  -n -c "$CLIENTS" -j "$JOBS" -T "$DURATION" -M prepared \
+  -n -c "$CLIENTS" -j "$JOBS" -T "$DURATION" -M "$PROTOCOL" \
   --progress=30 \
   -l --log-prefix="$log_prefix" \
   -f /scripts/load.sql
@@ -66,6 +66,13 @@ class LoadConfig:
     jobs: int = 12
     seconds: int = 600
     payload_bytes: int = 4096
+    # single — один INSERT на транзакцию; business — явная транзакция
+    # BEGIN/COMMIT с чтением счёта, изменением баланса и записью в журнал.
+    profile: str = "single"
+    # simple, extended или prepared; пусто — prepared для single и extended
+    # для business, чтобы именованные prepared statements не ломались в
+    # transaction-режиме PgBouncer без max_prepared_statements.
+    protocol: str = ""
     generators: int = 1
     nodes: tuple[str, ...] = ()
     node_name: str | None = None
@@ -156,11 +163,32 @@ def _pg_options(config: LoadConfig) -> str:
     return options
 
 
+def resolved_protocol(config: LoadConfig) -> str:
+    if config.protocol:
+        return config.protocol
+    return "extended" if config.profile == "business" else "prepared"
+
+
 def build_load_manifests(config: LoadConfig) -> list[dict[str, Any]]:
-    load_sql = (
-        "INSERT INTO e2e.load(client, payload) "
-        f"VALUES (:client_id, repeat('x', {config.payload_bytes}));\n"
-    )
+    if config.profile == "business":
+        # Бизнес-транзакция: несколько запросов в одной явной транзакции.
+        # В transaction-режиме пулера все они должны идти через одно
+        # серверное соединение, а между транзакциями соединение уходит в пул.
+        load_sql = (
+            "\\set id random(1, 10000)\n"
+            "BEGIN;\n"
+            "SELECT balance FROM e2e.business_account WHERE id = :id;\n"
+            "UPDATE e2e.business_account "
+            "SET balance = balance + 1, updated_at = now() WHERE id = :id;\n"
+            "INSERT INTO e2e.business_ledger(client, account_id, payload) "
+            f"VALUES (:client_id, :id, repeat('x', {config.payload_bytes}));\n"
+            "COMMIT;\n"
+        )
+    else:
+        load_sql = (
+            "INSERT INTO e2e.load(client, payload) "
+            f"VALUES (:client_id, repeat('x', {config.payload_bytes}));\n"
+        )
     env = [
         {"name": "PGHOST", "value": config.service_host},
         {"name": "PGPORT", "value": str(config.service_port)},
@@ -173,6 +201,7 @@ def build_load_manifests(config: LoadConfig) -> list[dict[str, Any]]:
         {"name": "CLIENTS", "value": str(config.clients)},
         {"name": "JOBS", "value": str(config.jobs)},
         {"name": "DURATION", "value": str(config.seconds)},
+        {"name": "PROTOCOL", "value": resolved_protocol(config)},
     ]
     manifests: list[dict[str, Any]] = [
         {

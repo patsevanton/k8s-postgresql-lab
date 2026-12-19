@@ -63,6 +63,7 @@ copy_with_substitutions() {
     mkdir -p "$(dirname "$target")"
     sed \
         -e 's|\${RESTORE_TARGET_TIME}|2026-01-01T00:00:00+00:00|g' \
+        -e 's|\${RESTORE_SIZE}|10Gi|g' \
         -e 's|\${BACKUP_NAME}|example-backup|g' \
         -e 's|\${S3_ACCESS_KEY}|example-access-key|g' \
         -e 's|\${S3_SECRET_KEY}|example-secret-key|g' \

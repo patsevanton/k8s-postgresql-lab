@@ -3,8 +3,9 @@
 Скрипты прогоняют один и тот же сценарий по всем четырём вариантам из
 корневого README: установка, функциональные проверки, PDB и `drain`, отказ
 primary, подсчёт потерь подтверждённых записей и бэкап в Object Storage с
-восстановлением в новый кластер. Зависимостей кроме `kubectl` и `helm` нет —
-только стандартная библиотека Python 3.11+.
+восстановлением в новый кластер. Зависимостей кроме `kubectl`, `helm` и `yc`
+(последний нужен для подсчёта объектов в S3 в сценарии `backup`) нет — только
+стандартная библиотека Python 3.11+.
 
 Стенд должен быть поднят заранее (`terraform apply` и `kubectl` с доступом к
 кластеру). Имя кластера по умолчанию `postgres-lab-e2e`, namespace копии
@@ -31,9 +32,20 @@ python3 run.py zone-outage --zone ru-central1-a --variants cnpg
 python3 run.py load --variants cnpg  # TPS, p50/p95/p99, лаг
 python3 run.py load --variants cnpg --pool-mode transaction
                                 # то же в transaction-режиме пулера
+python3 run.py load --variants cnpg --pool-mode transaction \
+  --load-profile business --pooler-pool-size 30
+                                # бизнес-транзакции BEGIN/COMMIT и пул 30
 python3 run.py pool-mode --variants cnpg --pool-mode transaction
                                 # что ломает transaction: SET, temp, locks
+python3 run.py pvc-expand --variants cnpg --size 22Gi
+                                # расширение PVC с данными (необратимо)
+python3 run.py pvc-expand --variants cnpg --size 80Gi
+                                # диск под 50 ГиБ данных (issue #123)
+python3 run.py data-prep --variants cnpg --target-gib 50
+                                # детерминированные 50 ГиБ в e2e.dataset
 python3 run.py backup --variants cnpg  # бэкап в S3 и восстановление
+python3 run.py backup --variants cnpg --restore-size 80Gi
+                                # восстановление клона на диск 80 ГиБ
 python3 run.py backup --variants cnpg --cnpg-plugin walg
 python3 run.py all              # install + collect + failover + sync-failover
 ```
@@ -86,6 +98,11 @@ primary, чтобы клиент не делил CPU с PostgreSQL. Профил
 | `E2E_LOAD_JOBS` | `12` | потоков pgbench на один генератор `load` |
 | `E2E_LOAD_SECONDS` | `600` | длительность `load` |
 | `E2E_LOAD_PAYLOAD_BYTES` | `4096` | размер строки в `load` |
+| `E2E_RESTORE_SIZE` | `10Gi` | размер PVC восстановленного клона в `backup` |
+| `E2E_DATA_PREP_RESUME` | пусто | `1` — продолжать прерванный `data-prep` с `max(id) + 1`, если таблица уже есть и строки идут без пропусков |
+| `E2E_LOAD_PROFILE` | `single` | профиль нагрузки: `single` (один INSERT) или `business` (явная транзакция `BEGIN`/`COMMIT` с чтением счёта, изменением баланса и записью в журнал) |
+| `E2E_LOAD_PROTOCOL` | пусто | протокол pgbench: `simple`, `extended` или `prepared`; пусто — `prepared` для `single` и `extended` для `business` |
+| `E2E_POOLER_POOL_SIZE` | `0` | `default_pool_size` на под пулера для `load`; `0` — значение из манифеста |
 | `E2E_LOAD_GENERATORS` | `0` | число подов-генераторов; `0` — по одному на узел без primary |
 | `E2E_LOAD_PATHS` | `service,pgbouncer` | пути нагрузки: сервис primary и пулер |
 | `E2E_POOL_MODE` | `session` | режим пулера для `load` и `pool-mode`: `session` или `transaction` |
@@ -97,6 +114,7 @@ primary, чтобы клиент не делил CPU с PostgreSQL. Профил
 | `E2E_ZONE_OUTAGE_SECONDS` | `180` | сколько зона остаётся выключенной в `zone-outage`, секунды |
 | `E2E_BACKUP_TIMEOUT` | `1800` | ожидание базового бэкапа и WAL-архивации, секунды |
 | `E2E_RESTORE_TIMEOUT` | `1800` | ожидание восстановленного кластера, секунды |
+| `E2E_RECOVERY_TIMEOUT` | `300` | ожидание готовности кластера после отказа и расширения PVC, секунды |
 | `E2E_CNPG_PLUGIN` | `barman` | плагин бэкапов CloudNativePG: `barman` или `walg` |
 | `KUBECONFIG` | из окружения | kubeconfig |
 
@@ -104,8 +122,13 @@ primary, чтобы клиент не делил CPU с PostgreSQL. Профил
 минуты. В манифестах стенда PVC — 20 ГиБ, `shared_buffers` — 1 ГБ,
 `max_connections` — 400; этого хватает на 240 клиентов pgbench (пять
 генераторов по 48) и sustained-нагрузку в течение всего прогона. Если стенд
-уже создан со старым размером PVC, `helm upgrade` оператора его не расширит:
-нужен пересозданный стенд или ручное расширение PVC.
+уже создан с PVC 20 ГиБ, размер меняют в CR оператора или сценарием
+`python3 run.py pvc-expand --variants <вариант> --size 22Gi`: `yc-network-ssd`
+поддерживает `allowVolumeExpansion`, и CSI-драйвер расширяет уже созданный
+зональный диск. Размер меняют в CR варианта (или в его манифесте с последующим
+`kubectl apply`): оператор передаёт новую заявку в PVC, и CSI расширяет
+существующий диск. `helm upgrade` оператора сам PVC не расширяет; PVC нельзя
+уменьшить обратно, а сценарий не входит в `all`.
 
 ## Что проверяется
 
@@ -154,6 +177,10 @@ primary, чтобы клиент не делил CPU с PostgreSQL. Профил
   `inet_server_addr()`, `pg_postmaster_start_time()` и timeline, поэтому в
   отчёт попадают `overlap_seconds` и `acked_on_old_after_promotion` — окно,
   в котором старый primary ещё подтверждал записи после повышения нового.
+  На БД 50 ГиБ (issue #123) подтверждённые строки не потеряны у всех
+  четырёх (`lost_total = 0`): первая запись через сервис прошла за 17,0–35,0 с,
+  кластер стал healthy за 28,3–172,2 с (у Percona дольше всех и 7 записей
+  `in_doubt`), окно двух primary нулевое.
 - `lag-failover` — ставит `NetworkChaos` `delay` между primary и репликами,
   пишет под нагрузкой, снимает `write_lag`/`flush_lag`/`replay_lag`, затем
   удаляет primary. Метрики: `max_lag`, `failover_attempted`,
@@ -190,6 +217,54 @@ primary, чтобы клиент не делил CPU с PostgreSQL. Профил
   `Pending` у подов с зональными PVC, RPO по ledger'у и время до готовности
   кластера после возврата. PVC не удаляются: если под вернулся без ручного
   вмешательства, инвариант `pods_not_pending` проходит.
+- `load` с `--load-profile business` — то же для профиля бизнес-транзакций:
+  pgbench-скрипт выполняет `BEGIN`, `SELECT` баланса, `UPDATE` счёта, `INSERT`
+  в `e2e.business_ledger` и `COMMIT`; в `transaction`-режиме пулера все
+  запросы одной транзакции идут через одно серверное соединение. В отчёт
+  попадают `profile`, `pool_mode`, `pooler_pool_size`,
+  `query_wait_timeout` и пик `max_server_connections`.
+- `pvc-expand` — увеличивает PVC с данными PostgreSQL в CR каждого варианта
+  (по умолчанию с 20 ГиБ до 22 ГиБ), проверяет `allowVolumeExpansion` у
+  `yc-network-ssd`, статусы PVC и `FileSystemResizePending`, `df` внутри пода,
+  перезапуски подов, сохранение primary/кворума и запись через сервис до и
+  после. PVC нельзя уменьшить обратно, поэтому сценарий не входит в `all`.
+  Под 50 ГиБ данных диск расширяют заранее до 80 ГиБ (тот же сценарий с
+  `--size 80Gi` или через CR оператора). На живом стенде расширение с 20 до
+  22 ГиБ прошло без перезапусков подов, смены primary и неудачных проб записи
+  у всех четырёх вариантов: `cnpg` 79,2 с, `zalando` 57,3 с, `percona`
+  59,0 с, `stackgres` 82,5 с; `df` вырос с 19,52 до 21,49 ГиБ, событий
+  `FileSystemResizePending` после завершения не осталось. Расширение с 22 до
+  80 ГиБ (issue #123) прошло у всех четырёх с `df` 78,57 ГиБ и нулём
+  перезапусков и неудачных проб: `cnpg` 113,8 с, `zalando` 57,7 с,
+  `stackgres` 84,3 с; у `percona` 350,2 с и сменился primary
+  (`percona-instance1-t7ql-0` → `percona-instance1-2wkx-0`) при сохранённых
+  данных и записи. После расширения 12 PVC занимают 960 ГиБ, поэтому
+  restore-клоны с двумя дисками по 80 ГиБ запускаются последовательно.
+- `data-prep` — наполняет `e2e.dataset` детерминированными строками до
+  `--target-gib` (по умолчанию 50 ГиБ): `id bigint primary key` и
+  `payload text STORAGE EXTERNAL` из `repeat(md5(id::text), 250)` (8000 байт
+  на строку). Вставка идёт батчами по 32 768 строк на primary, затем
+  `ANALYZE` и `CHECKPOINT`. Чтобы 50 ГиБ на сетевом SSD не наполнялись часами,
+  таблица создаётся с `autovacuum_enabled = false`, а батчи идут с
+  `synchronous_commit = off` и `wal_compression = zstd`. После каждого батча
+  сценарий ждёт, пока все реплики применят WAL с лагом не больше 8 МиБ, а
+  перед `ANALYZE` — ещё раз; иначе реплики не успевают за вставкой, забирают
+  десятки гигабайт WAL на 80-гигабайтном PVC, а у Percona без replication
+  slots WAL старше `wal_keep_size` (128 МиБ) удаляется и реплики ломаются.
+  Финальные `ANALYZE` и `CHECKPOINT` дожидаются консистентного состояния. В
+  отчёт попадают `pg_database_size`, размеры таблицы/TOAST/индексов, число
+  строк, сгенерированный WAL, время вставки и ожидания реплик
+  (`replica_wait_s`, `pre_analyze_replica_wait_s`), `ANALYZE` и checkpoint,
+  хеши выборки строк, перезапуски подов, здоровье репликации, `df` и статусы
+  PVC. По умолчанию таблица пересоздаётся при каждом запуске; с
+  `E2E_DATA_PREP_RESUME=1` прерванная заливка продолжается с `max(id) + 1`,
+  если в таблице нет пропусков id, и довыполняет `ANALYZE`/`CHECKPOINT` и
+  сбор метрик. На 20 ГиБ данные не помещаются, диск нужен 80–100 ГиБ.
+  Живой прогон на 50 ГиБ (issue #123): первая вставка заняла 4 305–4 934 с
+  (72–82 мин) на вариант и упала только на `ANALYZE` по таймауту 900 с —
+  реплики отставали, а `ANALYZE` ждал `SyncRep`; после ожидания реплик
+  перед `ANALYZE` заливка доведена через `E2E_DATA_PREP_RESUME=1` до
+  6 356 992 строк и 50,06–50,09 ГиБ у всех четырёх, без перезапусков подов.
 - `load` — pgbench через сервис primary: суммарный TPS флота генераторов,
   средняя задержка, p50/p95/p99/p99.9 (худший генератор), число
   failed-транзакций, максимальный лаг репликации за прогон, пики подов и
@@ -208,9 +283,44 @@ primary, чтобы клиент не делил CPU с PostgreSQL. Профил
   оператора, меняет данные после точки восстановления и поднимает клон в
   новом кластере. Инварианты: бэкап создан, WAL после изменения
   заархивирован, контрольная строка `id = 1` вернулась, строка `id = 2`
-  после точки восстановления отсутствует. Метрики `backup_s` и `restore_s`
-  — время выполнения, а не RTO: допустимую потерю данных сценарий не
-  измеряет.
+  после точки восстановления отсутствует. В отчёт попадают размер базы,
+  `backup_s`, прирост в S3 (`s3_backup_diff`), время архивации WAL
+  (`wal_archive_s`, `wal_archive_bytes_per_s`), наблюдения за подами и
+  репликацией во время бэкапа и восстановления (`backup_monitor`,
+  `restore_monitor`, `restore_pod_observation`), время от применения CR
+  клона до готовности primary (`restore_apply_s`,
+  `restore_primary_ready_s`) и суммарное `restore_s` до проверки PITR.
+  Затем клон масштабируется до двух инстансов, и сценарий ждёт настоящей
+  готовности реплики: под реплики в `Running`/Ready, primary видит её в
+  `pg_stat_replication` как `streaming` с непустым `replay_lsn` и отставанием
+  не больше 64 МиБ, а сама реплика отвечает `pg_is_in_recovery() = true`.
+  Одного `state = 'streaming'` мало: во время `pg_basebackup`/join в
+  `pg_stat_replication` уже появляется поток с `replay_lsn = NULL`, пока под
+  ещё в `Init`/`Pending` и данные не скопированы. В отчёт попадают
+  `restore_replica_scale_apply_s`, `restore_replica_ready_s` (от начала
+  восстановления), `restore_replica_scale_s` (от патча масштабирования) и
+  `restore_replica_streaming`. После прогона клон и его PVC удаляются.
+  `--restore-size` задаёт размер диска клона (по умолчанию 10Gi; для большой
+  базы — 80Gi). Это не замер RPO: допустимую потерю подтверждённых строк под
+  нагрузкой измеряет отдельный `rpo`. Патчи `spec` на время бэкапа (Zalando
+  `spec.env`, Percona `backups.enabled`, plugin-патч CloudNativePG, StackGres
+  `SGObjectStorage`) в `finally` откатываются, и операторы запускают rolling
+  update подов данных: перед следующим сценарием на этом варианте нужно
+  дождаться `ready`/healthy. У Zalando сценарий дополнительно ждёт, пока
+  rolling update после патча завершится и в подах появится
+  `/run/etc/wal-e.d/env`, иначе бэкап падает с кодом 111 на старом поде.
+  У Percona 3.1.1 в манифесте задан явный образ pgBackRest
+  `docker.io/percona/percona-pgbackrest:2.60.1-2`, `--target` времени
+  восстановления закавычен в shell-строке, а для удаления клона при откате
+  патча на кластере стоит
+  `postgres-operator.crunchydata.com/authorizeBackupRemoval: "true"`.
+  Живой прогон на БД 50 ГиБ (issue #123) на `--restore-size 80Gi`: бэкап
+  1 225–1 550 с, готовность primary клона 1 233–1 467 с, готовность реплики
+  после масштабирования до двух инстансов 1 336–2 257 с (всего 2 574–3 730 с
+  от начала восстановления), перезапусков контейнеров и ошибок мониторинга
+  нет. Размер бэкапа в S3 — 0,905–2,879 ГиБ у CNPG/Zalando и 0,926–1,418 ГиБ
+  у Percona/StackGres (сжатие payload; у Percona и StackGres повторный прогон
+  в тот же префикс даёт инкремент 0,002 ГиБ).
 
 ## Отчёты
 
@@ -229,6 +339,7 @@ lab/rpo.py          разбор лога писателя и подсчёт п�
 lab/workload.py     под-клиент с постоянными соединениями
 lab/load.py         нагрузочный профиль pgbench и разбор его лога
 lab/backup.py       бэкап в S3, восстановление клона и проверка PITR
+lab/pvc.py          расширение PVC с данными PostgreSQL
 lab/report.py       JSON и markdown отчёта
 lab/stand.py        жизненный цикл стенда: terraform, диски, security groups
 variants/base.py    общий интерфейс варианта

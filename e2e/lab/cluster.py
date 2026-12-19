@@ -14,6 +14,10 @@ from dataclasses import dataclass
 from typing import Any, Callable, Iterable, Sequence
 
 
+class WaitAbort(RuntimeError):
+    """Ошибка, которую нельзя глотать в `wait_for`: условие не наступит."""
+
+
 class KubectlError(RuntimeError):
     def __init__(self, args: Sequence[str], returncode: int, stderr: str, stdout: str = ""):
         self.args_list = list(args)
@@ -362,6 +366,8 @@ class Kubectl:
                 last = predicate()
                 if last:
                     return last
+            except WaitAbort:
+                raise
             except Exception as exc:  # noqa: BLE001 - ждём, а не падаем сразу
                 last_error = exc
             time.sleep(interval)
