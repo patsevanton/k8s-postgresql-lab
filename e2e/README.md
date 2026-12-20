@@ -311,8 +311,9 @@ primary, чтобы клиент не делил CPU с PostgreSQL. Профил
   `/run/etc/wal-e.d/env`, иначе бэкап падает с кодом 111 на старом поде.
   У Percona 3.1.1 в манифесте задан явный образ pgBackRest
   `docker.io/percona/percona-pgbackrest:2.60.1-2`, `--target` времени
-  восстановления закавычен в shell-строке, а для удаления клона при откате
-  патча на кластере стоит
+  восстановления закавычен в shell-строке, а чтобы при откате
+  `backups.enabled: false` оператор не ставил реконсиляцию на паузу
+  (`Progressing=False`), на исходном кластере стоит
   `postgres-operator.crunchydata.com/authorizeBackupRemoval: "true"`.
   Живой прогон на БД 50 ГиБ (issue #123) на `--restore-size 80Gi`: бэкап
   1 225–1 550 с, готовность primary клона 1 233–1 467 с, готовность реплики

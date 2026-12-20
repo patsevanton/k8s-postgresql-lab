@@ -12,7 +12,7 @@
 # относится к инфраструктуре каталога.
 #
 #   cp operators/backup/s3-configmap.example.yaml operators/backup/s3-configmap.yaml
-#   kubectl apply -f operators/backup/s3-configmap.yaml
+#   kubectl apply -n postgresql-lab-a -f operators/backup/s3-configmap.yaml
 
 apiVersion: v1
 kind: ConfigMap

@@ -1,7 +1,7 @@
 # PostgreSQL-кластер под управлением Percona Operator for PostgreSQL 3.1.1.
 #
-#   kubectl create namespace postgresql-lab
-#   kubectl apply -f operators/percona/postgres-cluster.yaml
+#   kubectl create namespace postgresql-lab-a
+#   kubectl apply -n postgresql-lab-a -f operators/percona/postgres-cluster.yaml
 #
 # instances[0].replicas: 3 — три пода с PostgreSQL и Patroni, плюс три пода
 # pgBouncer из proxy.pgBouncer. Итого 6 подов, как у остальных вариантов:

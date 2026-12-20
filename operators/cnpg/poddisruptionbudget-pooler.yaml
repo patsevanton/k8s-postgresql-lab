@@ -5,7 +5,7 @@
 # разрешает вытеснить сразу два пода и оставить один, а maxUnavailable: 1
 # держит живыми минимум два и не ослабляется при росте числа реплик.
 #
-#   kubectl apply -f operators/cnpg/poddisruptionbudget-pooler.yaml
+#   kubectl apply -n postgresql-lab-a -f operators/cnpg/poddisruptionbudget-pooler.yaml
 #
 # PDB ограничивает только добровольное вытеснение при drain, к отказу зоны
 # он не относится.

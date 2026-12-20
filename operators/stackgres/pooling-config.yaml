@@ -9,7 +9,7 @@
 # max_connections = 400 оставляет запас на прямые клиентские подключения и
 # нагрузочный профиль.
 #
-#   kubectl apply -f operators/stackgres/pooling-config.yaml
+#   kubectl apply -n postgresql-lab-a -f operators/stackgres/pooling-config.yaml
 
 apiVersion: stackgres.io/v1
 kind: SGPoolingConfig

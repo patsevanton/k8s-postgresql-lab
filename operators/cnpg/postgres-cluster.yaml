@@ -1,10 +1,10 @@
 # PostgreSQL-кластер под управлением CloudNativePG 1.31.0.
 #
-#   kubectl create namespace postgresql-lab
-#   kubectl create secret generic cnpg-lab -n postgresql-lab \
+#   kubectl create namespace postgresql-lab-a
+#   kubectl create secret generic cnpg-lab -n postgresql-lab-a \
 #     --from-literal=username=lab \
 #     --from-literal=password="$(openssl rand -hex 16)"
-#   kubectl apply -f operators/cnpg/postgres-cluster.yaml
+#   kubectl apply -n postgresql-lab-a -f operators/cnpg/postgres-cluster.yaml
 #
 # instances: 3 — primary и две реплики, переключение делает сам оператор через
 # Kubernetes API. Образ 18.7-system-trixie — PostgreSQL 18.7, как и в остальных вариантах.
