@@ -28,7 +28,7 @@ jobs:
           tar -xzf /tmp/kubeconform.tar.gz -C /tmp kubeconform
           sudo install /tmp/kubeconform /usr/local/bin/kubeconform
 
-      - name: проверка operators/, monitoring/ и chaos/
+      - name: проверка operators/ и monitoring/
         run: scripts/validate-manifests.sh
 
   # Второй job не блокирующий: ему нужна сеть до четырёх helm-репозиториев,

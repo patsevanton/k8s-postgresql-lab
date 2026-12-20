@@ -13,7 +13,7 @@ metadata:
 spec:
   postgresVersion: "18"
   postgresql.conf:
-    # 400 соединений: с запасом на 160 клиентов прямого пути и до 180
+    # 400 соединений: с запасом на 240 клиентов прямого пути и до 270
     # серверных соединений PgBouncer sidecar.
     max_connections: "400"
     shared_buffers: "1GB"
