@@ -146,7 +146,7 @@ flowchart TD
 | `percona` | `topologySpreadConstraints`, две записи | `topology.kubernetes.io/zone`, `kubernetes.io/hostname` | `DoNotSchedule` | 1 | `postgres-operator.crunchydata.com/cluster: percona`, `postgres-operator.crunchydata.com/data: postgres` | `operators/percona/postgres-cluster.yaml` |
 | `stackgres` | `topologySpreadConstraints` по зоне; anti-affinity по хосту даёт профиль `production` (значение по умолчанию, в CR не задано) | `topology.kubernetes.io/zone` | `DoNotSchedule` | 1 | `app: StackGresCluster`, `stackgres.io/cluster-name: stackgres` | `operators/stackgres/postgres-cluster.yaml` |
 
-Строгий spread держит по одному поду данных в каждой зоне, но под с зональным PVC после отказа зоны остаётся `Pending`, пока зона не вернётся. Подробнее — в разделе «Отказ пода, узла и зоны».
+Строгий spread (`whenUnsatisfiable: DoNotSchedule`, `maxSkew: 1`) запрещает сажать больше одного пода данных в одну из трёх зон кластера, поэтому три пода ложатся по одному в зоне; при отказе зоны под остаётся `Pending`, потому что его зональный PVC привязан к той же зоне и не монтируется в других. Подробнее — в разделе «Отказ пода, узла и зоны».
 
 **Разложение по зонам — пулер.**
 
@@ -176,8 +176,6 @@ flowchart TD
 | `zalando` | отдельный манифест | `maxUnavailable` | 1 | `application: db-connection-pooler`, `connection-pooler: zalando-pooler` |
 | `percona` | PGO из `proxy.pgBouncer.minAvailable` | `minAvailable` | 2 | `postgres-operator.crunchydata.com/cluster: percona`, `postgres-operator.crunchydata.com/role: pgbouncer` |
 | `stackgres` | отдельных подов нет: PgBouncer — sidecar и вытесняется вместе с подом, поэтому наследует PDB подов с базой | `maxUnavailable` | 1 | `app: StackGresCluster`, `stackgres.io/cluster-name: stackgres`, `stackgres.io/cluster: "true"` |
-
-Строгий spread держит по одному поду данных в каждой зоне, но под с зональным PVC после отказа зоны остаётся `Pending`, пока зона не вернётся; пулеры без PVC пересоздаются в живых зонах. Подробнее — в разделе «Отказ пода, узла и зоны».
 
 Класс хранения задан явно — `yc-network-ssd`: default StorageClass в кластере `yc-network-hdd`, и без явного класса диски всех вариантов оказались бы на HDD. У операторов PVC — на каждый под с данными; пулеру диск не нужен.
 
@@ -362,19 +360,7 @@ terraform -chdir=terraform output grafana_url
 terraform -chdir=terraform output vmselect_url
 ```
 
-Метрики хранит `VMCluster`, а не одиночный `VMSingle`: три `vmstorage` (по 10 Gi `yc-network-ssd`) с `replicationFactor: 2` и строгим spread по зонам, два `vmselect`, два `vminsert`, два `vmagent`, два `vmalert`, два Alertmanager и два `kube-state-metrics`. Values чарта лежат в `terraform/vmks-values.yaml.tftpl` и рендерятся через `templatefile`; параметры шаблона — публичный IP балансировщика и `vm_retention_period`. Обновление CRD оператора VictoriaMetrics включено в values (`victoria-metrics-operator.crds.upgrade.enabled: true`, `forceConflicts: true`): чарт применяет каталог `crds/` только при установке, а хук `pre-install,pre-upgrade` запускает Job и обновляет CRD через `kubectl apply --server-side`, поэтому новый оператор не стартует на устаревших CRD после `helm upgrade` (issue [#113](https://github.com/patsevanton/k8s-postgresql-lab/issues/113)). При отказе зоны остаются живыми реплики в двух других зонах, а уцелевшие `vmstorage` держат обе копии каждой точки — запись и чтение продолжаются. Под `vmstorage` из упавшей зоны не переезжает (диск зональный) и возвращается вместе с зоной; кэш `vmselect` лежит в emptyDir, поэтому сам `vmselect` переезжает. Строгий spread стоит у всех компонентов, включая `vmstorage`, у которого зональный диск всё равно не даёт поду переехать; мягкий только у Alertmanager, чей диск привязан к зоне, а строгая раскладка при двух репликах требует storage class с `WaitForFirstConsumer` или третьей реплики. У `vmselect` подняты `search.maxConcurrentRequests` до 8, `search.maxQueueDuration` до 30 с, `search.maxUniqueTimeseries` до 5 млн, `search.maxWorkersPerQuery` до 8 и `search.maxQueryDuration` до 300 с: с дефолтными значениями vmalert с правилами чарта и Postgres-алертами получает `429` и `422 TooManyTimeseries` и теряет вычисления. У `vminsert` заданы `maxConcurrentInserts: 64` и `insert.maxQueueDuration: 2m`, у `vmalert` — `evaluationInterval: 1m` и `concurrency: 4`. Grafana тоже без PVC: дашборды приходят из values чарта и скачиваются init-контейнером при старте, поэтому после отказа зоны под поднимается на живом узле, но вручную импортированные в UI дашборды теряются.
-
-`kube-state-metrics` работает двумя полными репликами без шардинга: отказ зоны или drain узла не уносит весь набор `kube_*`. Чтобы две реплики не давали два ряда на объект, в `VMServiceScrape` включён `labeldrop` для `instance` (pod IP) и на уровне target снимается `pod` — vmagent добавляет его к каждой серии и у реплик он разный; свои `pod`-лейблы метрик вроде `kube_pod_info` приходят в теле ответа и остаются. После этого наборы лейблов у реплик совпадают и `dedup.minScrapeInterval: 20s` (одинаковый у `vmstorage` и `vmselect`) схлопывает `kube_*`. Проверка на стенде (issue [#100](https://github.com/patsevanton/k8s-postgresql-lab/issues/100)):
-
-```bash
-curl -sG "$(terraform -chdir=terraform output -raw vmselect_url)/select/0/prometheus/api/v1/query" \
-  --data-urlencode 'query=max(count by (node) (kube_node_info))'
-# 1: одна серия на узел (6 узлов -> count(kube_node_info) = 6)
-# avg(count_over_time(kube_node_info[1m])) = 3 при интервале 20s
-# count(count_over_time(kube_node_info[10m]) < 25) = 0
-```
-
-PDB `vmks-kube-state-metrics` создан (`minAvailable: 1`, `ALLOWED DISRUPTIONS: 1`). Поле `podDisruptionBudget.enabled` из values убрано: шаблон PDB чарта `kube-state-metrics` 9.1.1 рендерит этот блок целиком в `spec`, а поля `enabled` в `PodDisruptionBudget` нет. Self-метрики KSM (`kube_state_metrics_*`) отдаются на порту 8081, а чарт скрейпит только `port: http` (8080), поэтому `rate()` по ним в этом стеке посчитать нельзя.
+Конфигурация чарта — топология `VMCluster`, spread/PDB, лимиты, дедупликация `kube-state-metrics`, обновление CRD, дашборды Grafana и отключение скрейпов control plane — задана и описана в `terraform/vmks-values.yaml.tftpl`.
 
 Пароль администратора Grafana создаёт чарт:
 
@@ -383,13 +369,7 @@ kubectl get secret vmks-grafana -n vmks \
   -o jsonpath='{.data.admin-password}' | base64 -d; echo
 ```
 
-Все компоненты мониторинга запускаются с `priorityClassName: vmks-critical` (PriorityClass 1000000, `globalDefault: false`), которую Terraform создаёт до Helm-релиза. При MemoryPressure или нагрузочных прогонах первым вытесняется apps-нагрузка, а не vmstorage/vmselect/vmagent/vmalert/alertmanager, оператор, Grafana, node-exporter и kube-state-metrics. Проверка:
-
-```bash
-kubectl get priorityclass vmks-critical
-kubectl get pods -n vmks \
-  -o custom-columns=NAME:.metadata.name,PRIORITY:.spec.priorityClassName
-```
+Все компоненты мониторинга запускаются с `priorityClassName: vmks-critical` (PriorityClass 1000000), поэтому при `MemoryPressure` или нагрузочных прогонах первыми вытесняются рабочие поды, а не стек мониторинга.
 
 Метрики PostgreSQL снимаются с экспортёров, которые уже есть в подах: у CloudNativePG это встроенный instance manager на 9187, у StackGres — `prometheus-postgres-exporter` на 9187, у Zalando и Percona — sidecar `postgres-exporter`, добавленный в CR. Отдельно включать метрики не нужно; после установки вариантов примените скрейпы:
 
@@ -410,9 +390,9 @@ curl -sG "$(terraform -chdir=terraform output -raw vmselect_url)/select/0/promet
 
 У CloudNativePG встроенный экспортёр отдаёт собственные имена метрик (`cnpg_*`) и `cnpg_collector_up` вместо `pg_up`, поэтому в запросе два имени.
 
-В Grafana в папке `PostgreSQL` два дашборда с datasource `VictoriaMetrics`: `PostgreSQL Database` (grafana.com, id 9628) для Zalando, Percona и StackGres — он построен на метриках postgres_exporter — и `CloudNativePG` (id 20417) для варианта `cnpg`. Штатные дашборды Kubernetes ставит сам чарт.
+Штатные дашборды Kubernetes ставит сам чарт; дашборды для PostgreSQL настроены в `terraform/vmks-values.yaml.tftpl`.
 
-Управляемый кластер не отдаёт метрики etcd, scheduler и controller-manager, поэтому соответствующие скрейпы в values выключены — иначе их target'ы постоянно были бы в состоянии `down`. `vmselect` открыт наружу без аутентификации: в одноразовом стенде это допустимо, для постоянного закройте ingress или добавьте basic auth в Traefik. Исторические метрики не переносятся — на стенде они не нужны, а PVC остаётся до ручного удаления. Мониторинг не входит в таблицы подов и запросов выше: он добавляет балансировщик, ещё два пода Traefik и 24 пода стека в `vmks` — три `vmstorage`, по два `vmselect`, `vminsert`, `vmagent`, `vmalert`, Alertmanager, `kube-state-metrics` и оператора, Grafana и `node-exporter` на каждом из шести узлов.
+`vmselect` открыт наружу без аутентификации: в одноразовом стенде это допустимо, для постоянного закройте ingress или добавьте basic auth в Traefik. Исторические метрики не переносятся — на стенде они не нужны, а PVC остаётся до ручного удаления. Мониторинг не входит в таблицы подов и запросов выше: он добавляет балансировщик, ещё два пода Traefik и 24 пода стека в `vmks` (включая `node-exporter` на каждом из шести узлов).
 
 ## Сценарии сравнения
 
@@ -882,7 +862,7 @@ cd e2e
 python3 run.py data-prep --variants cnpg,zalando,percona,stackgres --target-gib 50
 ```
 
-`e2e.dataset` — таблица `id bigint primary key, payload text STORAGE EXTERNAL` со строками `repeat(md5(i::text), 250)` (8000 байт на строку). Заливка шла батчами по 32 768 строк на primary с `synchronous_commit = off` и `wal_compression = zstd`; после каждого батча сценарий ждал реплики с лагом не больше 8 МиБ. Первая попытка вставки заняла 4 305–4 934 с (72–82 мин на вариант), но упала на `ANALYZE` по таймауту 900 с: реплики отставали (первый проход накопил 15–18 ГиБ WAL), а `ANALYZE` с `synchronous_commit = on` ждал `SyncRep`. После добавления ожидания реплик перед `ANALYZE` заливка продолжена с `E2E_DATA_PREP_RESUME=1` — дописывать 50 ГиБ заново не пришлось. Итог у всех четырёх одинаковый: 6 356 992 строки, `pg_database_size` 50,06–50,09 ГиБ, таблица с TOAST 49,9 ГиБ, индексы 0,13 ГиБ; `ANALYZE` и `CHECKPOINT` на повторе заняли 2–4 с, перезапусков подов нет. На диске 78,57 ГиБ занято 50,3–54,1 ГиБ (у StackGres больше всего — 53,1–54,1 ГиБ).
+`e2e.dataset` — таблица `id bigint primary key, payload text STORAGE EXTERNAL` со строками `repeat(md5(i::text), 250)` (8000 байт на строку). Заливка идёт батчами по 32 768 строк с `synchronous_commit = off` и `wal_compression = zstd`, с ожиданием реплик после каждого батча и перед `ANALYZE` (лаг не более 8 МиБ), чтобы `ANALYZE` не ждал `SyncRep` на отставших репликах. Итог у всех четырёх одинаковый: 6 356 992 строки, `pg_database_size` 50,06–50,09 ГиБ (таблица с TOAST 49,9 ГиБ, индексы 0,13 ГиБ), на диске занято 50,3–54,1 ГиБ (у StackGres больше всего — 53,1–54,1 ГиБ), перезапусков подов нет.
 
 **Бэкап, PITR и готовность клона.** `run.py backup --variants <v> --restore-size 80Gi` снимает базовый бэкап в Object Storage, пишет контрольную строку после точки восстановления, поднимает клон на момент бэкапа (строка после точки отсутствует, контрольная присутствует), затем масштабирует клон с одного инстанса до двух и ждёт настоящей готовности реплики: под Ready, `pg_stat_replication.state = 'streaming'` с непустым `replay_lsn` и отставанием не больше 64 МиБ, `pg_is_in_recovery() = true`.
 
