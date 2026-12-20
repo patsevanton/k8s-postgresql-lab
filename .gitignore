@@ -52,3 +52,4 @@ operators/backup/s3-secret.yaml
 operators/percona/backup-pgbackrest-secret.yaml
 __pycache__/
 *.pyc
+/.openidea/
