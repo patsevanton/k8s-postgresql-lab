@@ -15,14 +15,14 @@
 # `s3Credentials.region` в ObjectStore — тоже ссылка на Secret, а не значение
 # из ConfigMap, поэтому в Secret есть отдельный ключ AWS_REGION.
 #
-#   kubectl apply -f operators/backup/s3-configmap.yaml
-#   kubectl apply -f operators/backup/s3-secret.yaml
-#   kubectl apply -f operators/cnpg/backup-barman.yaml
+#   kubectl apply -n postgresql-lab-a -f operators/backup/s3-configmap.yaml
+#   kubectl apply -n postgresql-lab-a -f operators/backup/s3-secret.yaml
+#   kubectl apply -n postgresql-lab-a -f operators/cnpg/backup-barman.yaml
 #
 # Затем кластер подключается к хранилищу merge-патчем
 # (operators/cnpg/backup-enable-barman.patch.json):
 #
-#   kubectl patch cluster cnpg -n postgresql-lab --type=merge -p \
+#   kubectl patch cluster cnpg -n postgresql-lab-a --type=merge -p \
 #     '{"spec":{"plugins":[{"name":"barman-cloud.cloudnative-pg.io","isWALArchiver":true,"parameters":{"barmanObjectName":"cnpg-s3"}}]}}'
 #
 # Разовый бэкап создаётся CR Backup (после того как плагин подключён):
@@ -32,7 +32,7 @@
 #   kind: Backup
 #   metadata:
 #     name: cnpg-backup
-#     namespace: postgresql-lab
+#     namespace: postgresql-lab-a
 #   spec:
 #     cluster:
 #       name: cnpg

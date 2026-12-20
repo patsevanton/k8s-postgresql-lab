@@ -6,14 +6,15 @@
 # собственный ObjectStore, а писать в хранилище источника нельзя.
 #
 #   export RESTORE_TARGET_TIME="2026-12-06T12:00:00Z"
-#   envsubst < operators/cnpg/backup-restore-barman.yaml | kubectl apply -f -
+#   export RESTORE_SIZE="20Gi"
+#   envsubst < operators/cnpg/backup-restore-barman.yaml | kubectl apply -n postgresql-lab-a -f -
 #
 # `serverName` в externalClusters — имя сервера Barman, то есть имя исходного
 # кластера: плагин складывает бэкап в каталог с этим именем.
 #
 # После проверки кластер удаляется:
 #
-#   kubectl delete cluster cnpg-restore -n postgresql-lab
+#   kubectl delete cluster cnpg-restore -n postgresql-lab-a
 
 apiVersion: postgresql.cnpg.io/v1
 kind: Cluster

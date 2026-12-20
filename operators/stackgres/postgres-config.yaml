@@ -2,7 +2,7 @@
 # вариантами, чтобы нагрузочный профиль шёл в одинаковых условиях:
 # 1 ГБ shared_buffers и 400 соединений на 4 ГиБ памяти.
 #
-#   kubectl apply -f operators/stackgres/postgres-config.yaml
+#   kubectl apply -n postgresql-lab-a -f operators/stackgres/postgres-config.yaml
 
 apiVersion: stackgres.io/v1
 kind: SGPostgresConfig

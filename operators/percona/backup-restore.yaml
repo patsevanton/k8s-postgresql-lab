@@ -12,11 +12,12 @@
 #   export S3_ENDPOINT="$(terraform -chdir=terraform output -raw backup_s3_endpoint)"
 #   export S3_REGION="ru-central1"
 #   export RESTORE_TARGET_TIME="2026-12-06 12:00:00+00"
-#   envsubst < operators/percona/backup-restore.yaml | kubectl apply -f -
+#   export RESTORE_SIZE="20Gi"
+#   envsubst < operators/percona/backup-restore.yaml | kubectl apply -n postgresql-lab-a -f -
 #
 # После проверки кластер удаляется:
 #
-#   kubectl delete perconapgcluster percona-restore -n postgresql-lab
+#   kubectl delete perconapgcluster percona-restore -n postgresql-lab-a
 
 apiVersion: pgv2.percona.com/v2
 kind: PerconaPGCluster

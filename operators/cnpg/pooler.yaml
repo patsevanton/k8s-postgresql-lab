@@ -2,10 +2,10 @@
 # часть Cluster: жизненные циклы независимы, и удаление пулера не трогает
 # кластер.
 #
-#   kubectl create namespace postgresql-lab
-#   kubectl apply -f operators/cnpg/postgres-cluster.yaml
-#   kubectl apply -f operators/cnpg/pooler.yaml
-#   kubectl apply -f operators/cnpg/poddisruptionbudget-pooler.yaml
+#   kubectl create namespace postgresql-lab-a
+#   kubectl apply -n postgresql-lab-a -f operators/cnpg/postgres-cluster.yaml
+#   kubectl apply -n postgresql-lab-a -f operators/cnpg/pooler.yaml
+#   kubectl apply -n postgresql-lab-a -f operators/cnpg/poddisruptionbudget-pooler.yaml
 #
 # Сервис cnpg-pooler:5432 смотрит на primary через rw-сервис
 # кластера. Пользователя cnpg_pooler_pgbouncer, функцию user_search и

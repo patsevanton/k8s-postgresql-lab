@@ -1,9 +1,9 @@
 # PostgreSQL-кластер под управлением StackGres 1.19.8.
 #
-#   kubectl apply -f operators/stackgres/instance-profile.yaml
-#   kubectl apply -f operators/stackgres/postgres-config.yaml
-#   kubectl apply -f operators/stackgres/pooling-config.yaml
-#   kubectl apply -f operators/stackgres/postgres-cluster.yaml
+#   kubectl apply -n postgresql-lab-a -f operators/stackgres/instance-profile.yaml
+#   kubectl apply -n postgresql-lab-a -f operators/stackgres/postgres-config.yaml
+#   kubectl apply -n postgresql-lab-a -f operators/stackgres/pooling-config.yaml
+#   kubectl apply -n postgresql-lab-a -f operators/stackgres/postgres-cluster.yaml
 #
 # instances: 3 — primary и две реплики, переключение делает Patroni внутри
 # оператора через Kubernetes. PostgreSQL 18.7 — тот же минор, что у остальных
@@ -53,7 +53,7 @@ spec:
       storageClass: yc-network-ssd
 
     # Лимиты patroni берутся из SGInstanceProfile. Запросы заданы здесь явно:
-    # профиль production иначе ставит patroni запрос и лимит равными 2 CPU /
+    # профиль production иначе ставит patroni запрос и лимит равными 3 CPU /
     # 4Gi, и вариант запрашивал бы заметно больше остальных. Sidecar-контейнеры
     # тоже получают небольшие запросы, чтобы на шести узлах поместились все
     # четыре варианта. Fluent-bit в поде не запускается: он включается только

@@ -7,8 +7,8 @@
 #
 # Значения ${S3_*} подставляются из ConfigMap `pg-backup-s3`.
 #
-#   kubectl apply -f operators/stackgres/object-storage.yaml
-#   kubectl patch sgcluster stackgres -n postgresql-lab --type=merge \
+#   kubectl apply -n postgresql-lab-a -f operators/stackgres/object-storage.yaml
+#   kubectl patch sgcluster stackgres -n postgresql-lab-a --type=merge \
 #     -p "$(cat operators/stackgres/backup-cluster.patch.json)"
 
 apiVersion: stackgres.io/v1beta1

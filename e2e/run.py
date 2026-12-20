@@ -22,7 +22,7 @@
                                     # что ломает transaction-режим пулера
     python3 run.py load             # pgbench: TPS, перцентили, лаг
     python3 run.py backup           # бэкап в Object Storage и восстановление
-python3 run.py data-prep --variants cnpg --target-gib 50
+    python3 run.py data-prep --variants cnpg --target-gib 50
                                     # детерминированные 50 ГиБ данных (issue #123)
     python3 run.py all              # всё подряд
 

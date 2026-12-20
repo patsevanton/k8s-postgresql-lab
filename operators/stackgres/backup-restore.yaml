@@ -11,11 +11,12 @@
 #
 #   export BACKUP_NAME="stackgres-backup"
 #   export RESTORE_TARGET_TIME="2026-12-06T12:00:00Z"
-#   envsubst < operators/stackgres/backup-restore.yaml | kubectl apply -f -
+#   export RESTORE_SIZE="20Gi"
+#   envsubst < operators/stackgres/backup-restore.yaml | kubectl apply -n postgresql-lab-a -f -
 #
 # После проверки кластер удаляется:
 #
-#   kubectl delete sgcluster stackgres-restore -n postgresql-lab
+#   kubectl delete sgcluster stackgres-restore -n postgresql-lab-a
 
 apiVersion: stackgres.io/v1
 kind: SGCluster

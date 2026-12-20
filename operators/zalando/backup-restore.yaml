@@ -17,11 +17,12 @@
 #   export S3_ACCESS_KEY="$(terraform -chdir=terraform output -raw backup_access_key)"
 #   export S3_SECRET_KEY="$(terraform -chdir=terraform output -raw backup_secret_key)"
 #   export RESTORE_TARGET_TIME="2026-12-06T12:00:00Z"
-#   envsubst < operators/zalando/backup-restore.yaml | kubectl apply -f -
+#   export RESTORE_SIZE="20Gi"
+#   envsubst < operators/zalando/backup-restore.yaml | kubectl apply -n postgresql-lab-a -f -
 #
 # После проверки кластер удаляется:
 #
-#   kubectl delete postgresql zalando-restore -n postgresql-lab
+#   kubectl delete postgresql zalando-restore -n postgresql-lab-a
 
 apiVersion: acid.zalan.do/v1
 kind: postgresql

@@ -5,7 +5,7 @@
 # вариантов, PDB ограничивает только добровольное вытеснение при drain,
 # к отказу зоны он не относится.
 #
-#   kubectl apply -f operators/stackgres/poddisruptionbudget.yaml
+#   kubectl apply -n postgresql-lab-a -f operators/stackgres/poddisruptionbudget.yaml
 
 apiVersion: policy/v1
 kind: PodDisruptionBudget
