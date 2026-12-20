@@ -13,7 +13,10 @@
 3. **Переживает ли кластер отказ узла и отказ зоны** и возвращается ли в норму сам?
 4. **Не становится ли пулер узким местом**, и что меняет режим `transaction`?
 5. **Какой вариант быстрее** на одинаковом профиле и где упирается стенд?
-6. **Какие гарантии стенд не проверяет** — что остаётся за рамками прогона?
+6. **Как операторы ведут себя при плановом `kubectl drain`** и что защищает PDB?
+7. **Сколько занимают бэкап, PITR-восстановление и расширение PVC** на реальном объёме (50 ГиБ)?
+8. **Насколько актуальны версии PostgreSQL и операторов** в стенде?
+9. **Какие гарантии стенд не проверяет** — что остаётся за рамками прогона?
 
 Ответы — в заключении, после разбора стенда и результатов прогона.
 
@@ -30,11 +33,9 @@
 | [`percona`](https://github.com/percona/percona-postgresql-operator) — оператор Percona 3.1.1, PGO-форк + Patroni | 3 | 6 (3 PostgreSQL + 3 pgBouncer) | 18.7.1 |
 | [`stackgres`](https://github.com/ongres/stackgres) — оператор StackGres 1.19.8, Patroni + sidecar-контейнеры | 3 | 3 (PgBouncer и служебные контейнеры в поде с базой) | 18.7 |
 
-У всех четырёх вариантов режим одинаковый — управляемый кластер с автоfailover и pgBouncer; у [StackGres](https://github.com/ongres/stackgres) PgBouncer работает sidecar, отдельных подов пулера нет. Подов с данными у каждого варианта три: primary и две реплики.
+У всех четырёх вариантов три пода с данными (primary и две реплики), автоfailover и pgBouncer. Три варианта с отдельными пулерами занимают по 6 подов (18 вместе), [StackGres](https://github.com/ongres/stackgres) — 3, где PgBouncer работает sidecar (всего 21 под, плюс по одному поду каждого оператора в своих namespace). Расчёт памяти на узлах, раскладка при строгом spread и ограничение нагрузочного профиля — в разделе «Установка вариантов».
 
-Всего подов — поды с данными и отдельные поды пулеров. Поды операторов в подсчёт не входят: [CloudNativePG](https://github.com/cloudnative-pg/cloudnative-pg), [Zalando](https://github.com/zalando/postgres-operator), [Percona](https://github.com/percona/percona-postgresql-operator) и [StackGres](https://github.com/ongres/stackgres) добавляют по одному поду в свои namespace. Три варианта с отдельными пулерами вместе — 18 подов, [StackGres](https://github.com/ongres/stackgres) добавляет три пода без отдельных пулеров: всего 21. Расчёт памяти на узлах, раскладка при строгом spread и ограничение нагрузочного профиля — в разделе «Установка вариантов».
-
-**Пулер.** У [CloudNativePG](https://github.com/cloudnative-pg/cloudnative-pg), [Zalando](https://github.com/zalando/postgres-operator) и [Percona](https://github.com/percona/percona-postgresql-operator) — три отдельных пода [pgBouncer](https://github.com/pgbouncer/pgbouncer), столько же, сколько подов с данными; у [StackGres](https://github.com/ongres/stackgres) PgBouncer — sidecar в каждом из трёх подов с базой, отдельных подов пулера нет.  Строгий зональный spread задан у всех четырёх вариантов: у [CloudNativePG](https://github.com/cloudnative-pg/cloudnative-pg), [Percona](https://github.com/percona/percona-postgresql-operator) и [StackGres](https://github.com/ongres/stackgres) — в CR, у [Zalando](https://github.com/zalando/postgres-operator) — через `topologySpreadConstraints` в CR.
+Строгий зональный spread для подов с данными задан в CR у всех четырёх вариантов: у [CloudNativePG](https://github.com/cloudnative-pg/cloudnative-pg), [Percona](https://github.com/percona/percona-postgresql-operator), [StackGres](https://github.com/ongres/stackgres) и [Zalando](https://github.com/zalando/postgres-operator) (`topologySpreadConstraints`).
 
 Режим `session` выбран для одинаковых условий замера. `transaction` даёт настоящее мультиплексирование, но ломает состояние сессии и подготовленные выражения — это отдельный сценарий, а не базовый.
 
@@ -844,7 +845,7 @@ python3 run.py backup --variants cnpg --restore-size 80Gi
 
 Проверка на объёме, близком к реальной базе: диск с данными расширен с 22 до 80 ГиБ, в таблицу `e2e.dataset` залито около 50 ГиБ, затем измерены бэкап, PITR, готовность primary и реплики клона, поведение подов и RPO при отказе primary под нагрузкой.
 
-**Расширение PVC до 80 ГиБ.** Сценарий `pvc-expand --size 80Gi` прогнан на всех четырёх вариантах после расширения до 22 ГиБ из issue #122; исходные данные на диске сохранились:
+**Расширение PVC до 80 ГиБ.** Сценарий `pvc-expand --size 80Gi` прогнан на всех четырёх вариантах после расширения до 22 ГиБ; исходные данные на диске сохранились:
 
 | Вариант | `patch_s` | Расширение до 80Gi, с | `df` после, ГиБ | Перезапуски подов | Смена primary | Инварианты |
 |---|---|---|---|---|---|---|
@@ -917,22 +918,7 @@ python3 run.py all         # install + collect + failover + sync-failover
 
 ## Chaos Mesh
 
-Ручные сценарии выше зависят от человека. [Chaos Mesh](https://github.com/chaos-mesh/chaos-mesh) делает отказы воспроизводимыми: эксперимент — это CR с selector, duration и статусом. Values, обёртка и пояснения лежат в [`chaos/`](chaos/README.md).
-
-### Установка
-
-```bash
-helm repo add chaos-mesh https://charts.chaos-mesh.org
-helm repo update
-helm install chaos-mesh chaos-mesh/chaos-mesh \
-  --version 2.8.10 -n chaos-mesh --create-namespace \
-  -f chaos/values.yaml
-kubectl get pods -n chaos-mesh
-```
-
-`chaos/values.yaml` ставит Chaos Mesh в namespace-scoped режим: `clusterScoped: false`, `controllerManager.targetNamespace: postgresql-lab-a`. Эксперименты создаются в `postgresql-lab-a`, а `chaos-daemon` настроен на containerd.
-
-### Сценарии
+Ручные сценарии выше зависят от человека. [Chaos Mesh](https://github.com/chaos-mesh/chaos-mesh) делает отказы воспроизводимыми: эксперимент — это CR с selector, duration и статусом. Установка чарта (namespace-scoped режим для `postgresql-lab-a` на containerd), values и детали обёртки лежат в [`chaos/README.md`](chaos/README.md).
 
 | Сценарий | Команда | Что проверяем | Критерий |
 |---|---|---|---|
@@ -947,7 +933,7 @@ kubectl get pods -n chaos-mesh
 
 Скрипт отказывается работать, если текущий context не заканчивается на `-e2e`: эксперименты разрушительные. Селекторы primary различаются у вариантов и уже зашиты в `chaos/run.sh`.
 
-**Ограничения.** `zone-partition` — это `NetworkChaos partition`, а не отказ зоны (см. «Отказ пода, узла и зоны»). [Chaos Mesh](https://github.com/chaos-mesh/chaos-mesh) не умеет отказ зоны как железа: `PodChaos` и `NetworkChaos` проверяют процесс и сеть, но не потерю узла и диска. Для отказа железа нужен `yc compute instance stop` с выключенным `auto_repair`. `primary-partition` изолирует primary от реплик, но не от API server; fencing проверяет `node-fence`: правила ставятся в сетевом namespace узла, а не пода, поэтому под живёт без API server, пока действует эксперимент. На [Cilium](https://github.com/cilium/cilium) `NetworkChaos` надо прогнать отдельно: если `tc` в netns пода не срабатывает, остаётся cloud-level остановка узла. `PodChaos pod-failure` подменяет образ на pause, поэтому в закрытом registry нужен доступный pause-образ. IOChaos в скрипт не включён: путь к `PGDATA` у вариантов разный, а ошибка в `path` может повредить данные.
+**Ограничения.** [Chaos Mesh](https://github.com/chaos-mesh/chaos-mesh) проверяет процесс и сеть, но не отказ железа/диска (для отказа зоны нужен `yc compute instance stop` с выключенным `auto_repair`). На [Cilium](https://github.com/cilium/cilium) `NetworkChaos` нужно проверять отдельно: если `tc` в netns пода не срабатывает, остаётся остановка узла. Для `pod-failure` нужен доступный pause-образ, а `IOChaos` в скрипт не включён, потому что путь к `PGDATA` у вариантов разный и ошибка в `path` может повредить данные.
 
 ## Ограничения стенда
 
@@ -1020,8 +1006,17 @@ yc vpc security-group delete --id "$(yc vpc security-group list --format json \
 **5. Какой вариант быстрее на одинаковом профиле и где упирается стенд?**  
 На прямом пути к primary TPS 7 823,8–9 152,7: быстрее всех Zalando (9 152,7), затем StackGres (8 856,1), CloudNativePG (7 827,0) и Percona (7 823,8). Разница отражает не только движок: у всех четырёх включена строгая синхронная репликация, а настройки WAL и checkpoint операторы задают сами. Узкое место — процессор пода с primary: 88 % лимита у CloudNativePG, 82 % у Percona, 74 % у Zalando и 53 % у StackGres, при этом пулеры берут 177–303 m из 1 000 m, а `client_side_limited` равен `False` — генераторы в свой лимит не упираются.
 
-**6. Какие гарантии стенд не проверяет?**  
-Потерю региона и самого диска: бэкап, PITR и восстановление клона на БД 50 ГиБ проверены на живом стенде (бэкап 20–25 мин, primary готов через 21–24 мин, реплика клона — через 43–62 мин, `lost_total = 0` в RPO под нагрузкой), но переключение на бэкап в другом регионе и восстановление после отказа диска в живом сценарии не выполнялись. Также не проверяются отказ зоны с control plane, RPO при отказе железа зоны (отдельным замером он не проверяется) и длительная деградация на многочасовом профиле. Отказ сети зоны (`zone-partition`) — это проверка потери связи primary с репликами, а не отказ зоны.
+**6. Как операторы ведут себя при плановом `kubectl drain` и что защищает PDB?**  
+У [CloudNativePG](https://github.com/cloudnative-pg/cloudnative-pg) и [Zalando](https://github.com/zalando/postgres-operator) PDB лидера запрещает выселение (`disruptionsAllowed: 0`), поэтому `drain` узла с primary встаёт и требует предварительного switchover; у [Percona](https://github.com/percona/percona-postgresql-operator) (`minAvailable: 1` на три пода) и [StackGres](https://github.com/ongres/stackgres) (`maxUnavailable: 1` отдельным манифестом) eviction разрешён и лидера переключает Patroni. У пулеров бюджет `maxUnavailable: 1` во всех четырёх вариантах: у CloudNativePG и Zalando он добавлен отдельными манифестами, у Percona оператор ставит `minAvailable: 2` из CR, у StackGres PgBouncer работает sidecar под общим PDB. PDB ограничивает только добровольное вытеснение и не участвует в отказе зоны.
+
+**7. Сколько занимают бэкап, PITR-восстановление и расширение PVC на реальном объёме (50 ГиБ)?**  
+Расширение PVC до 80 ГиБ проходит онлайн без потери данных и обрыва записи (`probe_failures = 0`): 57,7–113,8 с у CloudNativePG, Zalando и StackGres и 350,2 с со сменой primary у Percona. На БД ~50,1 ГиБ полный бэкап в Yandex Object Storage занимает 20–25 мин (у Percona и StackGres повторный бэкап в тот же префикс инкрементальный, +0,002 ГиБ), восстановление primary по PITR — 21–24 мин, готовность реплики клона — 43–62 мин суммарно; при отказе primary под нагрузкой на 50 ГиБ `lost_total = 0`. Ограничения: расширение PVC необратимо, 12 дисков по 80 ГиБ упираются в квоту зоны и требуют последовательного клонирования, а откат патчей бэкапа пересоздаёт поды данных.
+
+**8. Насколько актуальны версии PostgreSQL и операторов в стенде?**  
+На момент замеров актуальная ветка PostgreSQL — 19.0, а в стенде для сопоставимости закреплена 18.7. CloudNativePG 1.31.0, Percona 3.1.1 и StackGres 1.19.8 работают на актуальном миноре 18.7 (CloudNativePG и Percona уже поддерживают и 19.0). Отстаёт только Zalando 2.0.3: образ [Spilo](https://github.com/zalando/spilo) (`spilo-18:4.1-p2`) собран с PostgreSQL 18.3, и отдельного тега на 18.7 у вендора нет.
+
+**9. Какие гарантии стенд не проверяет?**  
+Потерю региона и самого диска: бэкап, PITR и восстановление клона на БД 50 ГиБ проверены на живом стенде, но переключение на бэкап в другом регионе и восстановление после отказа диска в живом сценарии не выполнялись. Также не проверяются отказ зоны с control plane, RPO при отказе железа зоны (отдельным замером он не проверяется) и длительная деградация на многочасовом профиле. Отказ сети зоны (`zone-partition`) — это проверка потери связи primary с репликами, а не отказ зоны.
 
 ### Сводка по операторам в Kubernetes
 
