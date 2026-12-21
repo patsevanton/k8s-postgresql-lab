@@ -993,17 +993,7 @@ terraform destroy
 
 Пулер CloudNativePG — отдельный CR, и удаление кластера его не убирает, поэтому в блоке он идёт первым. [CloudNativePG](https://github.com/cloudnative-pg/cloudnative-pg) удаляет PVC по ownerReference, [Zalando](https://github.com/zalando/postgres-operator) — через `enable_persistent_volume_claim_deletion`, [StackGres](https://github.com/ongres/stackgres) — через политику удаления PVC при удалении StatefulSet (`whenDeleted: Delete`) и ownerReference на `SGCluster`. У [Percona](https://github.com/percona/percona-postgresql-operator) StatefulSet создаётся с `whenDeleted: Retain`, а PVC — без ownerReference, поэтому после удаления CR три диска `percona-instance1-*-pgdata` остаются: их удаляют вручную (команда в блоке выше) или вместе с namespace. Порядок в блоке важен: сначала CR, потом операторы — иначе финализаторы CR некому снять. PDB Zalando (`postgres-zalando-pdb`, `postgres-zalando-critical-op-pdb`) и CNPG/StackGres исчезают вместе с CR не мгновенно, а через несколько секунд после удаления подов; зависшими они не остаются.
 
-Yandex Cloud вместе с сетью создаёт неуправляемую группу безопасности по умолчанию (`default-sg-<network_id>`, флаг `default_for_network: true`) с открытым в обе стороны доступом. В state её нет, поэтому `terraform destroy` её не удалит, а сеть с висящей на ней группой не удалится. Перед `terraform destroy` удалите её вручную — в коде это отмечено TODO в `terraform/network.tf`:
-
-```bash
-NETWORK_ID="$(terraform -chdir=terraform output -raw vpc_network_id)"
-yc vpc security-group delete --id "$(yc vpc security-group list \
-  --folder-id "$YC_FOLDER_ID" --format json \
-  | jq -r --arg net "$NETWORK_ID" \
-    '.[] | select(.network_id == $net and (.name | startswith("default-sg-"))) | .id')"
-```
-
-`YC_FOLDER_ID` задаётся при подготовке окружения выше; `--folder-id` нужен, чтобы не задеть группы безопасности других сетей каталога.
+Yandex Cloud вместе с сетью создаёт группу безопасности по умолчанию (`default-sg-<network_id>`, флаг `default_for_network: true`) вне Terraform. Удалить её вручную нельзя: API отвечает `Can't delete default security group ... manually`. При `terraform destroy` она удаляется вместе с сетью автоматически, отдельная команда не нужна. После destroy проверьте, что не осталось дисков `k8s-csi-*` без экземпляров (`yc compute disk list --folder-id "$YC_FOLDER_ID"`): освободившийся диск занимает квоту, его удаляют `yc compute disk delete --id <disk-id>`.
 
 ## Заключение: ответы на вопросы
 
