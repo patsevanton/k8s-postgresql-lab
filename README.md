@@ -996,9 +996,14 @@ terraform destroy
 Yandex Cloud вместе с сетью создаёт неуправляемую группу безопасности по умолчанию (`default-sg-<network_id>`, флаг `default_for_network: true`) с открытым в обе стороны доступом. В state её нет, поэтому `terraform destroy` её не удалит, а сеть с висящей на ней группой не удалится. Перед `terraform destroy` удалите её вручную — в коде это отмечено TODO в `terraform/network.tf`:
 
 ```bash
-yc vpc security-group delete --id "$(yc vpc security-group list --format json \
-  | jq -r '.[] | select(.name | startswith("default-sg-")) | .id')"
+NETWORK_ID="$(terraform -chdir=terraform output -raw vpc_network_id)"
+yc vpc security-group delete --id "$(yc vpc security-group list \
+  --folder-id "$YC_FOLDER_ID" --format json \
+  | jq -r --arg net "$NETWORK_ID" \
+    '.[] | select(.network_id == $net and (.name | startswith("default-sg-"))) | .id')"
 ```
+
+`YC_FOLDER_ID` задаётся при подготовке окружения выше; `--folder-id` нужен, чтобы не задеть группы безопасности других сетей каталога.
 
 ## Заключение: ответы на вопросы
 
