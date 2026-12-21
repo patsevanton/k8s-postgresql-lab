@@ -682,22 +682,29 @@ for mode in session transaction; do
 done
 ```
 
+**Режим `session`:**
+
 | Вариант | Путь | TPS | p50, мс | p95, мс | p99, мс | p99.9, мс | Failed | Макс. соединений | Пул на под | `query_wait_timeout` |
 |---|---|---|---|---|---|---|---|---|---|---|
-| `cnpg` | `session` сервис | 3 507,8 | 65,7 | 133,1 | 223,3 | 3 284,3 | 0 | 262 | 90 | 120 (default) |
-| `cnpg` | `session` пулер | 2 796,9 | 73,8 | 128,7 | 254,5 | 3 819,9 | 0 | 254 | 90 | 120 (default) |
-| `zalando` | `session` сервис | 2 490,9 | 96,4 | 177,3 | 260,8 | 1 444,0 | 0 | 243 | 90 | 120 (default) |
-| `zalando` | `session` пулер | 2 279,7 | 93,3 | 177,1 | 719,2 | 5 932,9 | 0 | 254 | 90 | 120 (default) |
-| `percona` | `session` сервис | 2 289,6 | 96,7 | 180,6 | 278,2 | 1 328,0 | 0 | 242 | 90 | 120 (default) |
-| `percona` | `session` пулер | 2 311,9 | 91,5 | 167,8 | 260,1 | 5 912,1 | 0 | 255 | 90 | 120 (default) |
-| `stackgres` | `session` сервис (sidecar) | 2 538,4 | 87,5 | 156,0 | 234,2 | 4 421,8 | 0 | 257 | 270 | 120 (default) |
-| `cnpg` | `transaction` сервис | 2 879,5 | 73,7 | 140,5 | 206,0 | 1 298,4 | 0 | 241 | 90 | 120 (default) |
-| `cnpg` | `transaction` пулер | 2 838,0 | 76,7 | 133,1 | 200,2 | 1 952,8 | 0 | 254 | 90 | 120 (default) |
-| `zalando` | `transaction` сервис | 2 242,3 | 101,3 | 177,8 | 243,8 | 1 324,6 | 0 | 243 | 90 | 120 (default) |
-| `zalando` | `transaction` пулер | 2 180,4 | 99,2 | 193,6 | 275,3 | 1 365,5 | 0 | 255 | 90 | 120 (default) |
-| `percona` | `transaction` сервис | 2 413,0 | 98,1 | 176,3 | 245,8 | 361,0 | 0 | 242 | 90 | 120 (default) |
-| `percona` | `transaction` пулер | 2 297,5 | 96,9 | 178,4 | 244,7 | 1 290,6 | 0 | 255 | 90 | 120 (default) |
-| `stackgres` | `transaction` сервис (sidecar) | 2 379,5 | 94,3 | 166,3 | 244,8 | 1 469,2 | 0 | 256 | 270 | 120 (default) |
+| `cnpg` | сервис | 3 507,8 | 65,7 | 133,1 | 223,3 | 3 284,3 | 0 | 262 | 90 | 120 (default) |
+| `cnpg` | пулер | 2 796,9 | 73,8 | 128,7 | 254,5 | 3 819,9 | 0 | 254 | 90 | 120 (default) |
+| `zalando` | сервис | 2 490,9 | 96,4 | 177,3 | 260,8 | 1 444,0 | 0 | 243 | 90 | 120 (default) |
+| `zalando` | пулер | 2 279,7 | 93,3 | 177,1 | 719,2 | 5 932,9 | 0 | 254 | 90 | 120 (default) |
+| `percona` | сервис | 2 289,6 | 96,7 | 180,6 | 278,2 | 1 328,0 | 0 | 242 | 90 | 120 (default) |
+| `percona` | пулер | 2 311,9 | 91,5 | 167,8 | 260,1 | 5 912,1 | 0 | 255 | 90 | 120 (default) |
+| `stackgres` | сервис (sidecar) | 2 538,4 | 87,5 | 156,0 | 234,2 | 4 421,8 | 0 | 257 | 270 | 120 (default) |
+
+**Режим `transaction`:**
+
+| Вариант | Путь | TPS | p50, мс | p95, мс | p99, мс | p99.9, мс | Failed | Макс. соединений | Пул на под | `query_wait_timeout` |
+|---|---|---|---|---|---|---|---|---|---|---|
+| `cnpg` | сервис | 2 879,5 | 73,7 | 140,5 | 206,0 | 1 298,4 | 0 | 241 | 90 | 120 (default) |
+| `cnpg` | пулер | 2 838,0 | 76,7 | 133,1 | 200,2 | 1 952,8 | 0 | 254 | 90 | 120 (default) |
+| `zalando` | сервис | 2 242,3 | 101,3 | 177,8 | 243,8 | 1 324,6 | 0 | 243 | 90 | 120 (default) |
+| `zalando` | пулер | 2 180,4 | 99,2 | 193,6 | 275,3 | 1 365,5 | 0 | 255 | 90 | 120 (default) |
+| `percona` | сервис | 2 413,0 | 98,1 | 176,3 | 245,8 | 361,0 | 0 | 242 | 90 | 120 (default) |
+| `percona` | пулер | 2 297,5 | 96,9 | 178,4 | 244,7 | 1 290,6 | 0 | 255 | 90 | 120 (default) |
+| `stackgres` | сервис (sidecar) | 2 379,5 | 94,3 | 166,3 | 244,8 | 1 469,2 | 0 | 256 | 270 | 120 (default) |
 
 У StackGres отдельного пути через пулер нет: PgBouncer — sidecar в том же поде, поэтому клиентский сервис уже идёт через него; в таблице для StackGres указан только сервис. Перцентили — худший генератор из пяти, соединения — пик `pg_stat_activity` на primary.
 
@@ -950,50 +957,11 @@ python3 run.py all         # install + collect + failover + sync-failover
 
 ## Какие проекты не тестируются и почему
 
-Просмотрены чарты и операторы PostgreSQL из ArtifactHub и GitHub, которые ставятся на обычный Kubernetes. Отбор механический: проект без коммитов за последние 12 месяцев в охват не входит. Из оставшихся берутся решения, которые устанавливаются в обычный кластер через `helm install` или `kubectl apply`, не требуют коммерческого доступа и не повторяют профиль, который в стенде уже измеряется.
-
-[Bitnami](https://github.com/bitnami/containers) и чарты на его образах исключены из-за образов: в основном репозитории они публикуются только как `latest`, неизменяемые версии вынесены в `bitnamilegacy`, но это те же образы — закрепить тег или digest нечем. [Crunchy PGO](https://github.com/CrunchyData/postgres-operator) и [KubeDB](https://kubedb.com/docs/latest/setup/) — коммерческие: PGO ставится через kustomize и тянет образы из Crunchy Data Developer Portal с отдельными условиями, KubeDB требует подписку. Juju-чармы и платформенные каталоги (OpenShift OperatorHub, VMware VKS) — не чарты и не операторы для обычного кластера: `helm install` и `kubectl apply` вне своей платформы для них не работают. [cetic/helm-postgresql](https://github.com/cetic/helm-postgresql) в архиве: последний коммит 2024-02-12, чарт не догоняет ни версии PostgreSQL, ни версии Kubernetes. [CloudPirates `postgres`](https://github.com/CloudPirates-io/helm-charts/tree/main/charts/postgres) не форк Bitnami и работает на официальном образе `docker.io/postgres`, но повторяет [`bitnami/postgresql`](https://github.com/bitnami/charts/tree/main/bitnami/postgresql): мастер и standby без повышения. Аналога [`bitnami/postgresql-ha`](https://github.com/bitnami/charts/tree/main/bitnami/postgresql-ha) с repmgr и Pgpool-II в наборе нет, поэтому failover CloudPirates не покрывает.
-
-В репозитории пока собраны четыре варианта; остальные добавляются по мере подготовки манифестов, по одному-два за прогон.
+Какие проекты не вошли в стенд и почему — в [`docs/untested-projects.md`](docs/untested-projects.md).
 
 ## Удаление
 
-```bash
-# Сначала пулер CNPG и CR: операторы уберут поды, а PVC удалятся вместе
-# с CR (кроме Percona — её PVC остаются, удалите их вручную ниже)
-kubectl delete -n postgresql-lab-a -f operators/cnpg/poddisruptionbudget-pooler.yaml
-kubectl delete -n postgresql-lab-a -f operators/cnpg/pooler.yaml
-kubectl delete -n postgresql-lab-a -f operators/cnpg/postgres-cluster.yaml
-kubectl delete -n postgresql-lab-a -f operators/zalando/poddisruptionbudget-pooler.yaml
-kubectl delete -n postgresql-lab-a -f operators/zalando/postgres-cluster.yaml
-kubectl delete -n postgresql-lab-a -f operators/percona/postgres-cluster.yaml
-kubectl delete -n postgresql-lab-a -f operators/stackgres/poddisruptionbudget.yaml
-kubectl delete -n postgresql-lab-a -f operators/stackgres/postgres-cluster.yaml
-kubectl delete -n postgresql-lab-a -f operators/stackgres/pooling-config.yaml
-kubectl delete -n postgresql-lab-a -f operators/stackgres/postgres-config.yaml
-kubectl delete -n postgresql-lab-a -f operators/stackgres/instance-profile.yaml
-kubectl delete -n postgresql-lab-a pvc \
-  -l postgres-operator.crunchydata.com/cluster=percona
-# Если настраивались бэкапы
-kubectl delete -n postgresql-lab-a --ignore-not-found -f operators/backup/s3-configmap.yaml
-kubectl delete -n postgresql-lab-a --ignore-not-found -f operators/backup/s3-secret.yaml
-
-# Затем релизы Helm и сами операторы
-helm uninstall cnpg -n cnpg-system 2>/dev/null
-helm uninstall postgres-operator -n postgres-operator 2>/dev/null
-helm uninstall pg-operator -n percona 2>/dev/null
-helm uninstall stackgres-operator -n stackgres 2>/dev/null
-
-# Namespace, сети и узлы
-kubectl delete --ignore-not-found namespace postgresql-lab-a postgresql-lab-b
-
-cd terraform
-terraform destroy
-```
-
-Пулер CloudNativePG — отдельный CR, и удаление кластера его не убирает, поэтому в блоке он идёт первым. [CloudNativePG](https://github.com/cloudnative-pg/cloudnative-pg) удаляет PVC по ownerReference, [Zalando](https://github.com/zalando/postgres-operator) — через `enable_persistent_volume_claim_deletion`, [StackGres](https://github.com/ongres/stackgres) — через политику удаления PVC при удалении StatefulSet (`whenDeleted: Delete`) и ownerReference на `SGCluster`. У [Percona](https://github.com/percona/percona-postgresql-operator) StatefulSet создаётся с `whenDeleted: Retain`, а PVC — без ownerReference, поэтому после удаления CR три диска `percona-instance1-*-pgdata` остаются: их удаляют вручную (команда в блоке выше) или вместе с namespace. Порядок в блоке важен: сначала CR, потом операторы — иначе финализаторы CR некому снять. PDB Zalando (`postgres-zalando-pdb`, `postgres-zalando-critical-op-pdb`) и CNPG/StackGres исчезают вместе с CR не мгновенно, а через несколько секунд после удаления подов; зависшими они не остаются.
-
-Yandex Cloud вместе с сетью создаёт группу безопасности по умолчанию (`default-sg-<network_id>`, флаг `default_for_network: true`) вне Terraform. Удалить её вручную нельзя: API отвечает `Can't delete default security group ... manually`. При `terraform destroy` она удаляется вместе с сетью автоматически, отдельная команда не нужна. После destroy проверьте, что не осталось дисков `k8s-csi-*` без экземпляров (`yc compute disk list --folder-id "$YC_FOLDER_ID"`): освободившийся диск занимает квоту, его удаляют `yc compute disk delete --id <disk-id>`.
+Порядок удаления вариантов, операторов, namespace и стенда, а также очистка оставшихся ресурсов — в [`docs/deletion.md`](docs/deletion.md).
 
 ## Заключение: ответы на вопросы
 
