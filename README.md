@@ -985,7 +985,7 @@ helm uninstall pg-operator -n percona 2>/dev/null
 helm uninstall stackgres-operator -n stackgres 2>/dev/null
 
 # Namespace, сети и узлы
-kubectl delete namespace postgresql-lab-a postgresql-lab-b
+kubectl delete --ignore-not-found namespace postgresql-lab-a postgresql-lab-b
 
 cd terraform
 terraform destroy
