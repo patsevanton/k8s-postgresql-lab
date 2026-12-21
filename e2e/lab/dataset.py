@@ -107,10 +107,9 @@ class DatasetScenario:
                 # набора данных отключаем autovacuum таблицы и WAL-синхронизацию
                 # вставки. Но реплей WAL на реплике медленнее записи на primary
                 # (случайные записи страниц), и без паузы реплика уходит на
-                # десятки гигабайт: у Percona без replication slot WAL старше
-                # wal_keep_size (128 МиБ) удаляется, и реплика ломается. Поэтому
-                # после каждого батча ждём, пока реплики догонят WAL, чтобы лаг
-                # не превышал wal_keep_size.
+                # десятки гигабайт: там, где у оператора нет replication slots,
+                # WAL старше wal_keep_size удаляется и реплика ломается. Поэтому
+                # после каждого батча ждём, пока реплики догонят WAL.
                 sql = (
                     "SET synchronous_commit = off; "
                     "SET wal_compression = 'zstd'; "
@@ -292,8 +291,9 @@ class DatasetScenario:
         """Ждёт, пока все реплики применят WAL почти без отставания.
 
         Lag измеряется в байтах WAL от текущего LSN primary до `replay_lsn`
-        реплик. Порог мал намеренно: у Percona патroni без replication slot,
-        `wal_keep_size` — 128 МиБ, и батч успевает сгенерировать ~100 МиБ WAL.
+        реплик. Порог мал намеренно: `wal_keep_size` — 128 МиБ, и батч
+        успевает сгенерировать около 100 МиБ WAL; реплики с replication slots
+        удержат WAL, но большой лаг всё равно растягивает подготовку.
         """
 
         expected = int(getattr(self.variant, "expected_replicas", 2))

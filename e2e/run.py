@@ -5,6 +5,7 @@
 
     python3 run.py install          # поставить все варианты
     python3 run.py collect          # функциональные проверки, PDB и версии
+    python3 run.py coexistence      # две копии каждого варианта в namespace a и b
     python3 run.py drain            # реально вытеснить поды с каждого узла
     python3 run.py failover         # удалить primary у автоfailover-вариантов
     python3 run.py sync-failover    # удалить sync-реплику и проверить переезд
@@ -21,10 +22,12 @@
     python3 run.py pool-mode --variants cnpg
                                     # что ломает transaction-режим пулера
     python3 run.py load             # pgbench: TPS, перцентили, лаг
+    python3 run.py pvc-expand --variants cnpg --size 22Gi
+                                    # расширение PVC с данными
     python3 run.py backup           # бэкап в Object Storage и восстановление
     python3 run.py data-prep --variants cnpg --target-gib 50
                                     # детерминированные 50 ГиБ данных (issue #123)
-    python3 run.py all              # всё подряд
+    python3 run.py all              # install + collect + failover + sync-failover
 
 KUBECONFIG берётся из окружения, namespace — postgresql-lab-a (копия a).
 """
@@ -717,10 +720,10 @@ def sync_failover(variant, report: RunReport, config: Config) -> None:
     """Удаляет под sync-реплики и проверяет переезд синхронности.
 
     Требование к режиму: одна реплика `sync`, вторая `async`. После удаления
-    sync-пода вторая должна стать `sync`, а кластер — снова сойтись к одной
-    sync-реплике. Кто её держит после возврата пода, зависит от оператора:
-    Patroni оставляет sync на выжившей реплике, CloudNativePG возвращает её
-    первой по приоритету (по имени) готовой реплике. При строгом режиме
+    sync-пода параллельно замеряется окно записи, а затем проверяется, что
+    запись возобновилась, sync снова ровно одна и она в другой зоне, чем
+    primary. Личность держателя sync после возврата пода не проверяется:
+    смена sync на выжившую реплику — наблюдаемый факт. При строгом режиме
     запись в это время стоит, поэтому отдельно меряется время до первой
     успешной записи через сервис primary.
     """
@@ -768,10 +771,10 @@ def sync_failover(variant, report: RunReport, config: Config) -> None:
     variant.kubectl.delete_pod(victim, wait=False)
 
     # Наблюдаем за сменой sync-реплики в фоне, пока меряем окно записи.
-    # Patroni отдаёт sync обратно вернувшемуся поду через несколько секунд,
-    # поэтому проверка `moved()` в основном потоке после записи может этот
-    # момент пропустить. Смена sync — наблюдаемый факт, а не требование:
-    # контракт держится на том, что запись возобновилась и sync-реплика одна.
+    # Окно смены sync может быть коротким, поэтому проверка `moved()` в
+    # основном потоке после записи может его пропустить. Смена sync —
+    # наблюдаемый факт, а не требование: контракт держится на том, что запись
+    # возобновилась, sync-реплика одна и она в другой зоне, чем primary.
     observed: list[str] = []
     stop_watch = threading.Event()
 
@@ -811,9 +814,8 @@ def sync_failover(variant, report: RunReport, config: Config) -> None:
         invariants["victim_ready"] = False
 
     # Кластер должен снова сойтись к одной sync-реплике. Кто именно её
-    # держит — зависит от оператора: Patroni оставляет sync на выжившей
-    # реплике, CloudNativePG возвращает её первой по приоритету (по имени)
-    # готовой реплике, поэтому вернувшаяся может снова стать sync.
+    # держит после возврата пода, сценарий не проверяет: важно, что sync
+    # снова ровно одна и она в другой зоне, чем primary.
     def sync_restored() -> dict[str, str] | None:
         states = variant.replication_states_by_pod()
         sync_pods = [
@@ -1530,7 +1532,10 @@ def sync_commit(variant, report: RunReport, config: Config) -> None:
     подтвердить COMMIT и упирается в `statement_timeout`, а сессия с
     `synchronous_commit = local` коммитит сразу. Строка `local` есть на
     primary, но не подтверждена ни одной репликой и потеряется при его
-    отказе; настройка восстанавливается в `finally`.
+    отказе; настройка снимается в `finally` через `ALTER SYSTEM RESET`, а не
+    возвратом исходного значения: `ALTER SYSTEM SET` оставляет строку в
+    `postgresql.auto.conf`, и она перекрывает `postgresql.conf`, которым
+    управляет Patroni, после чего Patroni не может переключить sync-реплику.
 
     Подмена идёт через `ALTER SYSTEM`, но CloudNativePG запускает PostgreSQL
     с `allow_alter_system = off` и отвечает `ALTER SYSTEM is not allowed in
@@ -1572,6 +1577,7 @@ def sync_commit(variant, report: RunReport, config: Config) -> None:
     bogus = "e2e_sync_commit_absent"
     block_ms = int(config.sync_commit_block_seconds * 1000)
     metrics["bogus_standby"] = bogus
+    altered = False
     changed = False
     try:
         try:
@@ -1579,13 +1585,13 @@ def sync_commit(variant, report: RunReport, config: Config) -> None:
                 f"ALTER SYSTEM SET synchronous_standby_names = '{bogus}'",
                 database="postgres",
             )
+            altered = True
             variant.psql("SELECT pg_reload_conf()", database="postgres")
             changed = _wait_setting(
                 variant, "synchronous_standby_names", bogus, timeout=15
             )
         except (KubectlError, TimeoutError) as exc:
             metrics["alter_system_error"] = str(exc)[:300]
-            changed = False
         metrics["sync_check_scope"] = "cluster" if changed else "session"
 
         if changed:
@@ -1695,23 +1701,51 @@ def sync_commit(variant, report: RunReport, config: Config) -> None:
                 "сессии, без остановки записи."
             )
     finally:
-        # Восстановление обязательно, если конфигурация всё-таки менялась.
-        if changed:
+        # Восстановление обязательно, если ALTER SYSTEM успел сработать.
+        # RESET убирает строку из postgresql.auto.conf: SET оставил бы там
+        # исходное значение, и оно перекрыло бы postgresql.conf Patroni.
+        if altered:
             restored = False
+            restored_value = ""
+            deadline = time.monotonic() + 30
             try:
                 variant.psql(
-                    "ALTER SYSTEM SET synchronous_standby_names = "
-                    f"$e2e${original}$e2e$",
+                    "ALTER SYSTEM RESET synchronous_standby_names",
                     database="postgres",
                 )
                 variant.psql("SELECT pg_reload_conf()", database="postgres")
-                restored = _wait_setting(
-                    variant, "synchronous_standby_names", original, timeout=30
-                )
+                while time.monotonic() < deadline:
+                    try:
+                        raw = variant.psql(
+                            "SELECT current_setting('synchronous_standby_names') "
+                            "|| '|' || count(*) FILTER (WHERE sync_state = 'sync') "
+                            "FROM pg_stat_replication",
+                            database="postgres",
+                        ).strip()
+                    except (KubectlError, TimeoutError):
+                        time.sleep(0.5)
+                        continue
+                    setting, _, sync_count = raw.rpartition("|")
+                    if (
+                        setting
+                        and setting != bogus
+                        and sync_count.isdigit()
+                        and int(sync_count) >= 1
+                    ):
+                        restored = True
+                        restored_value = setting
+                        break
+                    time.sleep(0.5)
             except (KubectlError, TimeoutError) as exc:
                 metrics["restore_error"] = str(exc)[:300]
             invariants["settings_restored"] = restored
-            metrics["synchronous_standby_names_restored"] = original
+            if restored:
+                metrics["synchronous_standby_names_restored"] = restored_value
+                # Patroni мог выбрать другую sync-реплику, пока действовала
+                # подмена: важно, что управление вернулось к нему, а не
+                # конкретное имя.
+                if restored_value != original:
+                    metrics["synchronous_standby_names_changed"] = restored_value
 
     # Без подмены обычная запись должна проходить: стенд не сломан.
     try:
@@ -2809,6 +2843,11 @@ def soak(variant, report: RunReport, config: Config, duration: float, interval: 
     overlap = writer_identity_report(summary.events)
     restarts_after = _container_restarts(variant)
     final_pending = pending_pods(variant.kubectl, name)
+    final_healthy = variant.is_healthy()
+    try:
+        final_health = variant.health().to_dict()
+    except (KubectlError, TimeoutError) as exc:
+        final_health = {"error": str(exc)[:300]}
     try:
         wal = variant.psql(
             "SELECT pg_size_pretty(sum(size)) FROM pg_ls_waldir()",
@@ -2816,6 +2855,11 @@ def soak(variant, report: RunReport, config: Config, duration: float, interval: 
         ).strip()
     except (KubectlError, TimeoutError):
         wal = "unavailable"
+    failed_recoveries = [
+        item
+        for item in anomalies
+        if item.get("kind") == "not_healthy"
+    ]
 
     invariants.update(
         {
@@ -2823,6 +2867,8 @@ def soak(variant, report: RunReport, config: Config, duration: float, interval: 
             "present_read": bool(present),
             "single_primary": not variant.split_brain(),
             "no_pending": not final_pending,
+            "final_healthy": final_healthy,
+            "all_kills_recovered": kills > 0 and not failed_recoveries,
         }
     )
     metrics.update(
@@ -2833,6 +2879,9 @@ def soak(variant, report: RunReport, config: Config, duration: float, interval: 
             "recovery": _distribution(recoveries),
             "pending_pods": sorted(pending_seen),
             "final_pending": final_pending,
+            "final_healthy": final_healthy,
+            "final_health": final_health,
+            "failed_recoveries": len(failed_recoveries),
             "container_restarts": restarts_after - restarts_before,
             "wal_size": wal,
             "present_error": present_error,

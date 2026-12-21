@@ -17,7 +17,7 @@
 #   export S3_ACCESS_KEY="$(terraform -chdir=terraform output -raw backup_access_key)"
 #   export S3_SECRET_KEY="$(terraform -chdir=terraform output -raw backup_secret_key)"
 #   export RESTORE_TARGET_TIME="2026-12-06T12:00:00Z"
-#   export RESTORE_SIZE="20Gi"
+#   export RESTORE_SIZE="20Gi"  # хватает на базовые тесты; для БД 50 ГиБ — 80Gi
 #   envsubst < operators/zalando/backup-restore.yaml | kubectl apply -n postgresql-lab-a -f -
 #
 # После проверки кластер удаляется:
