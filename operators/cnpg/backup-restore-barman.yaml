@@ -6,7 +6,7 @@
 # собственный ObjectStore, а писать в хранилище источника нельзя.
 #
 #   export RESTORE_TARGET_TIME="2026-12-06T12:00:00Z"
-#   export RESTORE_SIZE="20Gi"
+#   export RESTORE_SIZE="20Gi"  # хватает на базовые тесты; для БД 50 ГиБ — 80Gi
 #   envsubst < operators/cnpg/backup-restore-barman.yaml | kubectl apply -n postgresql-lab-a -f -
 #
 # `serverName` в externalClusters — имя сервера Barman, то есть имя исходного

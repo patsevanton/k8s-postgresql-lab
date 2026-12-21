@@ -697,23 +697,25 @@ class Variant(ABC):
             description=f"{self.name}: новый primary вместо {old}",
         )
 
+    def is_healthy(self) -> bool:
+        try:
+            health = self.health()
+        except (KubectlError, TimeoutError):
+            return False
+        return (
+            health.primary
+            and health.streaming >= self.expected_replicas
+            and health.synchronous >= self.expected_synchronous
+            and not self.split_brain()
+        )
+
     def wait_healthy(self, *, timeout: float | None = None) -> None:
         timeout = timeout or self.config.recovery_timeout
-
-        def healthy() -> bool:
-            try:
-                health = self.health()
-            except (KubectlError, TimeoutError):
-                return False
-            return (
-                health.primary
-                and health.streaming >= self.expected_replicas
-                and health.synchronous >= self.expected_synchronous
-                and not self.split_brain()
-            )
-
         self.kubectl.wait_for(
-            healthy, timeout=timeout, interval=2, description=f"{self.name}: healthy"
+            self.is_healthy,
+            timeout=timeout,
+            interval=2,
+            description=f"{self.name}: healthy",
         )
 
     def pod_selector(self, **labels: str) -> list[Resource]:

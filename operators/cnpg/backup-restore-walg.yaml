@@ -6,7 +6,7 @@
 # же префикс и испортил бы историю.
 #
 #   export RESTORE_TARGET_TIME="2026-12-06T12:00:00Z"
-#   export RESTORE_SIZE="20Gi"
+#   export RESTORE_SIZE="20Gi"  # хватает на базовые тесты; для БД 50 ГиБ — 80Gi
 #   envsubst < operators/cnpg/backup-restore-walg.yaml | kubectl apply -n postgresql-lab-a -f -
 #
 # После проверки кластер удаляется:
