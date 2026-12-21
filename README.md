@@ -376,12 +376,11 @@ kubectl get secret vmks-grafana -n vmks \
 
 ```bash
 kubectl apply -f monitoring/scrapes.yaml
-kubectl apply -f monitoring/alerts.yaml
 ```
 
 Каждый `VMPodScrape` лежит в namespace `vmks` рядом с VMAgent и через `namespaceSelector` смотрит в `postgresql-lab-a` и `postgresql-lab-b` — обе копии стенда. Для Patroni в варианте Percona в каждой копии создан свой headless-сервис `percona-patroni`: PGO не объявляет порт 8008 в `containerPorts`, поэтому pod-скрейп этого порта отбрасывается, а сервис отдаёт эндпоинты подов на 8008.
 
-`monitoring/alerts.yaml` добавляет `VMRule` с алертами на состояние репликации: `PostgresExporterDown` и `CloudNativePGExporterDown` (экспортёр не отвечает минуту), `PostgresNoSyncReplica` (при strict sync запись стоит), `PostgresReplicaLagHigh` (replay lag выше 10 с дольше 5 минут), `PostgresReplicationStreamDown` (лаг выше 60 с дольше 2 минут) и `PostgresNoStreamingReplica` (у primary нет streaming-реплик). Пороги выбраны так, чтобы не ловить один пропуск скрейпа (интервал 30 с) и короткий всплеск при checkpoint или вакууме. `patroni_sync_standby` и `cnpg_pg_replication_streaming_replicas` выставляются на всех подах и у реплик равны нулю, поэтому сравнение `< 1` по подам горит всегда; оба правила сравнивают максимум по кластеру — это и есть «sync-роль есть» и «есть streaming-реплики». Для Patroni-вариантов алерт на отсутствие sync-реплики использует `patroni_sync_standby` (1 — под держит sync-роль, 0 — нет): сравнивается максимум по кластеру, иначе нули у не-sync реплик дают ложное срабатывание. Эта метрика появляется, только если REST API Patroni (порт 8008, у StackGres — 8009) попал в скрейп, иначе правило молчит. Проверка, что экспортёры во всех четырёх вариантах отвечают (по строке на под с базой):
+Проверка, что экспортёры во всех четырёх вариантах отвечают (по строке на под с базой):
 
 ```bash
 curl -sG "$(terraform -chdir=terraform output -raw vmselect_url)/select/0/prometheus/api/v1/query" \

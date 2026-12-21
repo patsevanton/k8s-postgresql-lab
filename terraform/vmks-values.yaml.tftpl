@@ -241,9 +241,9 @@ vmcluster:
       extraArgs:
         dedup.minScrapeInterval: 20s
         # Дефолт maxConcurrentRequests=2 и maxQueueDuration=10s: vmalert
-        # с правилами чарта и Postgres-алертами получал 429 и терял
-        # вычисления. 8 параллельных запросов на реплику и очередь 30s
-        # снимают пик, не отдавая vmselect весь процессор узла.
+        # с правилами чарта получал 429 и терял вычисления. 8 параллельных
+        # запросов на реплику и очередь 30s снимают пик, не отдавая
+        # vmselect весь процессор узла.
         search.maxConcurrentRequests: "8"
         search.maxQueueDuration: 30s
         # Потолок числа серий в одном запросе: при росте VMRule vmalert
