@@ -132,7 +132,7 @@ flowchart TD
 
 Результаты отдельного прогона в этом режиме — в разделе [«Режим пулера: session и transaction»](#режим-пулера-session-и-transaction).
 
-Для сравнения выбран PostgreSQL 18.7 — последний минор ветки 18 (релиз 2026-11-12). Upstream 19.0 доступен с 2026-11-19; в стенде он не запущен, чтобы сравнивать одинаковый минор: [CloudNativePG](https://github.com/cloudnative-pg/cloudnative-pg) 1.31 по умолчанию ставит 19.0, но здесь образ закреплён на 18.7, [Spilo](https://github.com/zalando/spilo) собран с 18.3, [Percona](https://github.com/percona/percona-postgresql-operator) 3.1.1 уже умеет 19.0.1 (образ 19.0.1-2), но здесь запущен 18.7 (образ 18.7.1-3), а [StackGres](https://github.com/ongres/stackgres) 1.19.6+ поставляет 18.7. Сравнение версий в стенде и актуального upstream вынесено в раздел «Актуальность версий».
+Для сравнения выбран PostgreSQL 18.7 — последний минор ветки 18 (релиз 2026-11-12): в стенде образ [CloudNativePG](https://github.com/cloudnative-pg/cloudnative-pg) 1.31 закреплён на 18.7, [Spilo](https://github.com/zalando/spilo) собран с 18.3, у [Percona](https://github.com/percona/percona-postgresql-operator) 3.1.1 запущен 18.7 (образ 18.7.1-3), а [StackGres](https://github.com/ongres/stackgres) 1.19.6+ поставляет 18.7. Сравнение версий в стенде и актуального upstream вынесено в раздел «Актуальность версий».
 
 ### Состав подов
 
@@ -378,7 +378,7 @@ kubectl get secret vmks-grafana -n vmks \
 kubectl apply -f monitoring/scrapes.yaml
 ```
 
-Каждый `VMPodScrape` лежит в namespace `vmks` рядом с VMAgent и через `namespaceSelector` смотрит в `postgresql-lab-a` и `postgresql-lab-b` — обе копии стенда. Для Patroni в варианте Percona в каждой копии создан свой headless-сервис `percona-patroni`: PGO не объявляет порт 8008 в `containerPorts`, поэтому pod-скрейп этого порта отбрасывается, а сервис отдаёт эндпоинты подов на 8008.
+Каждый `VMPodScrape` лежит в namespace `vmks` рядом с VMAgent и через `namespaceSelector` смотрит в `postgresql-lab-a` и `postgresql-lab-b` — обе копии стенда. Скрейпы созданы вручную, без автоматических `PodMonitor`: у CNPG `.spec.monitoring.enablePodMonitor` устарел и будет удалён ([#8075](https://github.com/cloudnative-pg/cloudnative-pg/issues/8075)), у Zalando и Percona генерации `PodMonitor` нет, а StackGres `prometheusAutobind` привязан к Prometheus CR. Поэтому автоматической конвертации `PodMonitor` в `VMPodScrape` ждать не от чего. Для Patroni в варианте Percona в каждой копии создан свой headless-сервис `percona-patroni`: PGO не объявляет порт 8008 в `containerPorts`, поэтому pod-скрейп этого порта отбрасывается, а сервис отдаёт эндпоинты подов на 8008.
 
 Проверка, что экспортёры во всех четырёх вариантах отвечают (по строке на под с базой):
 
@@ -721,20 +721,32 @@ for ps in 20 30 40; do
 done
 ```
 
-| Вариант | `default_pool_size` на под | TPS через пулер | p50, мс | p95, мс | p99, мс | Макс. серверных соединений | Failed |
-|---|---|---|---|---|---|---|---|
-| `cnpg` | 20 | 1 839,0 | 133,4 | 182,2 | 205,8 | 74 | 0 |
-| `cnpg` | 30 | 2 448,4 | 96,0 | 140,5 | 251,4 | 102 | 0 |
-| `cnpg` | 40 | 2 803,4 | 87,0 | 126,3 | 155,5 | 133 | 0 |
-| `zalando` | 20 | 1 672,7 | 155,9 | 201,5 | 215,3 | 75 | 0 |
-| `zalando` | 30 | 2 232,0 | 116,2 | 147,8 | 170,8 | 106 | 0 |
-| `zalando` | 40 | 2 202,7 | 107,2 | 153,7 | 205,5 | 136 | 0 |
-| `percona` | 20 | 1 833,4 | 128,2 | 207,0 | 220,4 | 73 | 0 |
-| `percona` | 30 | 2 354,8 | 107,5 | 159,7 | 176,8 | 106 | 0 |
-| `percona` | 40 | 2 512,8 | 95,7 | 155,6 | 187,7 | 136 | 0 |
-| `stackgres` (sidecar) | 20 | 907,2 | 264,7 | 300,8 | 323,5 | 35 | 0 |
-| `stackgres` (sidecar) | 30 | 1 254,3 | 188,9 | 228,5 | 335,9 | 45 | 0 |
-| `stackgres` (sidecar) | 40 | 1 578,0 | 153,0 | 182,0 | 211,9 | 57 | 0 |
+`default_pool_size` = 20:
+
+| Вариант | TPS через пулер | p50, мс | p95, мс | p99, мс | Макс. серверных соединений | Failed |
+|---|---|---|---|---|---|---|
+| `cnpg` | 1 839,0 | 133,4 | 182,2 | 205,8 | 74 | 0 |
+| `zalando` | 1 672,7 | 155,9 | 201,5 | 215,3 | 75 | 0 |
+| `percona` | 1 833,4 | 128,2 | 207,0 | 220,4 | 73 | 0 |
+| `stackgres` (sidecar) | 907,2 | 264,7 | 300,8 | 323,5 | 35 | 0 |
+
+`default_pool_size` = 30:
+
+| Вариант | TPS через пулер | p50, мс | p95, мс | p99, мс | Макс. серверных соединений | Failed |
+|---|---|---|---|---|---|---|
+| `cnpg` | 2 448,4 | 96,0 | 140,5 | 251,4 | 102 | 0 |
+| `zalando` | 2 232,0 | 116,2 | 147,8 | 170,8 | 106 | 0 |
+| `percona` | 2 354,8 | 107,5 | 159,7 | 176,8 | 106 | 0 |
+| `stackgres` (sidecar) | 1 254,3 | 188,9 | 228,5 | 335,9 | 45 | 0 |
+
+`default_pool_size` = 40:
+
+| Вариант | TPS через пулер | p50, мс | p95, мс | p99, мс | Макс. серверных соединений | Failed |
+|---|---|---|---|---|---|---|
+| `cnpg` | 2 803,4 | 87,0 | 126,3 | 155,5 | 133 | 0 |
+| `zalando` | 2 202,7 | 107,2 | 153,7 | 205,5 | 136 | 0 |
+| `percona` | 2 512,8 | 95,7 | 155,6 | 187,7 | 136 | 0 |
+| `stackgres` (sidecar) | 1 578,0 | 153,0 | 182,0 | 211,9 | 57 | 0 |
 
 Прямой сервис (без пулера) при этом не зависит от `default_pool_size`: у CloudNativePG, Zalando и Percona TPS сервиса 2 427–3 085 и максимальные соединения 241–243 во всех трёх прогонах. У StackGres сервис идёт через sidecar, поэтому его TPS растёт с пулом вместе с соединениями primary. При пуле 20 TPS через пулер падает на 24–42 % относительно 40 (у StackGres — 42 %), растут p50/p95; при 30 CloudNativePG и Percona уже близки к 40, а при 40 запас максимальный. Ни один прогон не упёрся в `query_wait_timeout` и не дал failed-транзакций, то есть пул 20 не ломает нагрузку, но создаёт очередь; для 240 бизнес-клиентов разумный минимум — 30–40 серверных соединений на под пулера.
 
@@ -780,13 +792,13 @@ python3 run.py pvc-expand --variants cnpg,zalando,percona,stackgres --size 22Gi
 
 | Компонент | В стенде | Актуально | Что в релизе |
 |---|---|---|---|
-| PostgreSQL | 18.7 | 19.0 | 18.7 — релиз 2026-11-12, 19.0 — 2026-11-19; мажор 19 есть у [Percona](https://github.com/percona/percona-postgresql-operator), но стенд использует 18.7 для сравнения одинаковых миноров |
-| [CloudNativePG](https://github.com/cloudnative-pg/cloudnative-pg) | 1.31.0 | 1.31.0 | релиз 2026-12-10; у новых кластеров без `imageName` по умолчанию PostgreSQL 19.0, здесь образ `18.7-system-trixie` закреплён; `CONNECT` отозван у `PUBLIC`, `lab` владеет базой |
+| PostgreSQL | 18.7 (у Zalando — 18.3) | 18.7 | 18.7 — релиз 2026-11-12 |
+| [CloudNativePG](https://github.com/cloudnative-pg/cloudnative-pg) | 1.31.0 | 1.31.0 | релиз 2026-12-10; в стенде образ `18.7-system-trixie` закреплён; `CONNECT` отозван у `PUBLIC`, `lab` владеет базой |
 | [Zalando Postgres Operator](https://github.com/zalando/postgres-operator) | 2.0.3, [Spilo](https://github.com/zalando/spilo) 18:4.1-p2 | 2.0.3 | релиз 2026-10-02; Spilo собран с PostgreSQL 18.3; отдельного тега на 18.7 нет |
-| [Percona Operator for PostgreSQL](https://github.com/percona/percona-postgresql-operator) | 3.1.1, образ 18.7.1-3, pgBouncer 1.26.1-5 | 3.1.1 | релиз 2026-12-01; поддержка PostgreSQL 19 (образ 19.0.1-2) и исправление pause/resume pgBouncer 1.26 |
+| [Percona Operator for PostgreSQL](https://github.com/percona/percona-postgresql-operator) | 3.1.1, образ 18.7.1-3, pgBouncer 1.26.1-5 | 3.1.1 | релиз 2026-12-01; исправление pause/resume pgBouncer 1.26 |
 | [StackGres](https://github.com/ongres/stackgres) | 1.19.8, образ `patroni` 4.1.5-pg18.7-build-6.60 | 1.19.8 | релиз 2026-12-17; PostgreSQL 18.7 доступен с 1.19.6 |
 
-Расхождение по вине вендора одно: у [Zalando](https://github.com/zalando/postgres-operator) точный минор задаёт сборка [Spilo](https://github.com/zalando/spilo), а не тег оператора. `spilo-18:4.1-p2` — это 18.3, хотя версия PostgreSQL в CR указывается мажором `18`; отдельного тега на 18.7 нет. [Percona](https://github.com/percona/percona-postgresql-operator) 3.1.1 работает на upstream 18.7, у [StackGres](https://github.com/ongres/stackgres) 1.19.8 тоже 18.7.
+У всех вариантов, кроме Zalando, PostgreSQL 18.7; у Zalando 18.3. Расхождение по вине вендора одно: у [Zalando](https://github.com/zalando/postgres-operator) точный минор задаёт сборка [Spilo](https://github.com/zalando/spilo), а не тег оператора. `spilo-18:4.1-p2` — это 18.3, хотя версия PostgreSQL в CR указывается мажором `18`; отдельного тега на 18.7 нет. У вендора открыты запросы на новые образы: [#1244](https://github.com/zalando/spilo/issues/1244) (CVE-2026-116304, исправлен в 18.7) и [#1215](https://github.com/zalando/spilo/issues/1215) (CVE-2026-15742). [Percona](https://github.com/percona/percona-postgresql-operator) 3.1.1 работает на upstream 18.7, у [StackGres](https://github.com/ongres/stackgres) 1.19.8 тоже 18.7.
 
 ## Бэкапы и восстановление
 
@@ -986,7 +998,7 @@ python3 run.py all         # install + collect + failover + sync-failover
 Расширение PVC до 80 ГиБ проходит онлайн без потери данных и обрыва записи (`probe_failures = 0`): 57,7–113,8 с у CloudNativePG, Zalando и StackGres и 350,2 с со сменой primary у Percona. На БД ~50,1 ГиБ полный бэкап в Yandex Object Storage занимает 20–26 мин (у Percona и StackGres повторный бэкап в тот же префикс инкрементальный, +0,002 ГиБ), восстановление primary по PITR — 21–24 мин, готовность реплики клона — 43–62 мин суммарно (22–38 мин после масштабирования); при отказе primary под нагрузкой на 50 ГиБ `lost_total = 0`. Ограничения: расширение PVC необратимо, 12 дисков по 80 ГиБ упираются в квоту зоны и требуют последовательного клонирования, а откат патчей бэкапа пересоздаёт поды данных.
 
 **8. Насколько актуальны версии PostgreSQL и операторов в стенде?**  
-На момент замеров актуальная ветка PostgreSQL — 19.0, а в стенде для сопоставимости закреплена 18.7. CloudNativePG 1.31.0, Percona 3.1.1 и StackGres 1.19.8 работают на актуальном миноре 18.7 (CloudNativePG и Percona уже поддерживают и 19.0). Отстаёт только Zalando 2.0.3: образ [Spilo](https://github.com/zalando/spilo) (`spilo-18:4.1-p2`) собран с PostgreSQL 18.3, и отдельного тега на 18.7 у вендора нет.
+В стенде закреплён PostgreSQL 18.7. CloudNativePG 1.31.0, Percona 3.1.1 и StackGres 1.19.8 работают на 18.7. Отстаёт только Zalando 2.0.3: образ [Spilo](https://github.com/zalando/spilo) (`spilo-18:4.1-p2`) собран с PostgreSQL 18.3, и отдельного тега на 18.7 у вендора нет.
 
 **9. Какие гарантии стенд не проверяет?**  
 Потерю региона и самого диска: бэкап, PITR и восстановление клона на БД 50 ГиБ проверены на живом стенде, но переключение на бэкап в другом регионе и восстановление после отказа диска в живом сценарии не выполнялись. Также не проверяются отказ зоны с control plane и длительная деградация на многочасовом профиле. RPO при отказе железа зоны измеряется в составе `zone-outage` при остановке ВМ зоны. Отказ сети зоны (`zone-partition`) — это проверка потери связи primary с репликами, а не отказ зоны.
@@ -1013,7 +1025,9 @@ python3 run.py all         # install + collect + failover + sync-failover
 
 - [#3273](https://github.com/zalando/postgres-operator/issues/3273) — `connectionPooler.numberOfInstances` создаёт Deployment pgBouncer, но поды пулера не получают `spec.topologySpreadConstraints`: все три реплики могут оказаться на одном узле или в одной зоне. Открыт.
 - [#3274](https://github.com/zalando/postgres-operator/issues/3274) — оператор не создаёт PDB для пулера; предложено поле `connectionPooler.podDisruptionBudget`. В стенде PDB добавлен отдельным манифестом. Открыт.
+- [#3294](https://github.com/zalando/postgres-operator/issues/3294) — оператор не создаёт `PodMonitor` для экспортёра метрик из sidecar; предложено поле `spec.podMonitor`. В стенде скрейп описан вручную в `monitoring/scrapes.yaml`. Открыт.
 
 **Percona Operator for PostgreSQL**
 
 - [#1850](https://github.com/percona/percona-postgresql-operator/issues/1850) — после смены лидера pgBouncer ждёт `server_login_retry` секунд, клиент получает `FATAL: SSL required`. В стенде обход — настройка `server_login_retry: "1"`; в 3.1.1 исправления нет. Мейнтейнеры выбрали `RECONNECT` по колбэку Patroni вместо меньшего ретрая, до реализации настройка остаётся в CR. Открыт.
+- [#1948](https://github.com/percona/percona-postgresql-operator/issues/1948) — оператор не создаёт `PodMonitor` для `postgres_exporter` (экспортёр добавляется sidecar'ом вручную); предложено поле `monitoring.podMonitor`. В стенде скрейп описан вручную в `monitoring/scrapes.yaml`. Открыт.

@@ -7,6 +7,12 @@
 # по одному VMPodScrape на
 # вариант.
 #
+# Объекты создаём вручную: у CNPG .spec.monitoring.enablePodMonitor устарел
+# и будет удалён (https://github.com/cloudnative-pg/cloudnative-pg/issues/8075),
+# у Zalando и Percona генерации PodMonitor нет, а StackGres prometheusAutobind
+# привязан к Prometheus CR. Автоматической конвертации PodMonitor в VMPodScrape
+# из коробки ждать не от чего.
+#
 # Экспортёр у каждого варианта разный:
 #   * cnpg     — встроенный instance manager на 9187, порт metrics;
 #   * zalando  — sidecar postgres-exporter, порт exporter;
