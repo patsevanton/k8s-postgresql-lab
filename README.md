@@ -26,12 +26,14 @@
 
 Четыре варианта — четыре оператора. [CloudNativePG](https://github.com/cloudnative-pg/cloudnative-pg), [Zalando](https://github.com/zalando/postgres-operator), [Percona](https://github.com/percona/percona-postgresql-operator) и [StackGres](https://github.com/ongres/stackgres) управляют кластером через CR (Custom Resource) и переключают лидера сами. Пулер есть у всех четырёх, и у каждого он родной: отдельный CR `Pooler` у CloudNativePG, секция `connectionPooler` в CR кластера у Zalando, `proxy.pgBouncer` у Percona и sidecar `pgbouncer` в поде с базой у StackGres.
 
-| Вариант | Поды с данными | Всего подов | PostgreSQL в стенде |
-|---|---|---|---|
-| [`cnpg`](https://github.com/cloudnative-pg/cloudnative-pg) — оператор CloudNativePG 1.31.0 | 3 | 6 (3 PostgreSQL + 3 pgBouncer) | 18.7 |
-| [`zalando`](https://github.com/zalando/postgres-operator) — оператор Zalando 2.0.3, Spilo + Patroni | 3 | 6 (3 PostgreSQL + 3 pgBouncer) | 18.3 (Spilo 18:4.1-p2) |
-| [`percona`](https://github.com/percona/percona-postgresql-operator) — оператор Percona 3.1.1, PGO-форк + Patroni | 3 | 6 (3 PostgreSQL + 3 pgBouncer) | 18.7.1 |
-| [`stackgres`](https://github.com/ongres/stackgres) — оператор StackGres 1.19.8, Patroni + sidecar-контейнеры | 3 | 3 (PgBouncer и служебные контейнеры в поде с базой) | 18.7 |
+| Вариант | Поды с данными | Всего подов |
+|---|---|---|
+| [`cnpg`](https://github.com/cloudnative-pg/cloudnative-pg) — оператор CloudNativePG 1.31.0 | 3 | 6 (3 PostgreSQL + 3 pgBouncer) |
+| [`zalando`](https://github.com/zalando/postgres-operator) — оператор Zalando 2.0.3, Spilo + Patroni | 3 | 6 (3 PostgreSQL + 3 pgBouncer) |
+| [`percona`](https://github.com/percona/percona-postgresql-operator) — оператор Percona 3.1.1, PGO-форк + Patroni | 3 | 6 (3 PostgreSQL + 3 pgBouncer) |
+| [`stackgres`](https://github.com/ongres/stackgres) — оператор StackGres 1.19.8, Patroni + sidecar-контейнеры | 3 | 3 (PgBouncer и служебные контейнеры в поде с базой) |
+
+Версии PostgreSQL в стенде: у `cnpg` — 18.7, у `zalando` — 18.3 (Spilo 18:4.1-p2; у вендора открыт [запрос на обновление образа](https://github.com/zalando/spilo/issues/1244)), у `percona` — 18.7.1, у `stackgres` — 18.7.
 
 У всех четырёх вариантов три пода с данными (primary и две реплики), автоfailover и pgBouncer. Три варианта с отдельными пулерами занимают по 6 подов (18 вместе), [StackGres](https://github.com/ongres/stackgres) — 3, где PgBouncer работает sidecar (всего 21 под, плюс по одному поду каждого оператора в своих namespace).
 
