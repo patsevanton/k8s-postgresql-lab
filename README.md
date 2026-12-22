@@ -33,13 +33,13 @@
 | [`percona`](https://github.com/percona/percona-postgresql-operator) — оператор Percona 3.1.1, PGO-форк + Patroni | 3 | 6 (3 PostgreSQL + 3 pgBouncer) | 18.7.1 |
 | [`stackgres`](https://github.com/ongres/stackgres) — оператор StackGres 1.19.8, Patroni + sidecar-контейнеры | 3 | 3 (PgBouncer и служебные контейнеры в поде с базой) | 18.7 |
 
-У всех четырёх вариантов три пода с данными (primary и две реплики), автоfailover и pgBouncer. Три варианта с отдельными пулерами занимают по 6 подов (18 вместе), [StackGres](https://github.com/ongres/stackgres) — 3, где PgBouncer работает sidecar (всего 21 под, плюс по одному поду каждого оператора в своих namespace). Расчёт памяти на узлах, раскладка при строгом spread и ограничение нагрузочного профиля — в разделе «Установка вариантов».
+У всех четырёх вариантов три пода с данными (primary и две реплики), автоfailover и pgBouncer. Три варианта с отдельными пулерами занимают по 6 подов (18 вместе), [StackGres](https://github.com/ongres/stackgres) — 3, где PgBouncer работает sidecar (всего 21 под, плюс по одному поду каждого оператора в своих namespace).
 
 Строгий зональный spread для подов с данными задан в CR у всех четырёх вариантов: у [CloudNativePG](https://github.com/cloudnative-pg/cloudnative-pg), [Percona](https://github.com/percona/percona-postgresql-operator), [StackGres](https://github.com/ongres/stackgres) и [Zalando](https://github.com/zalando/postgres-operator) (`topologySpreadConstraints`).
 
-Режим `session` выбран для одинаковых условий замера. `transaction` даёт настоящее мультиплексирование, но ломает состояние сессии и подготовленные выражения — это отдельный сценарий, а не базовый.
+Режим `session` выбран для одинаковых условий замера. `transaction` даёт настоящее мультиплексирование, но ломает состояние сессии и подготовленные выражения — это отдельный сценарий.
 
-Размер пула под 240 клиентов нагрузочного профиля (пять генераторов по 48) в режиме `session`, где каждый клиент держит серверное соединение. `default_pool_size` считает соединения от PgBouncer к PostgreSQL на один пул: у `cnpg`, `zalando` и `percona` пулер — отдельный Deployment из трёх подов и на каждый пул приходится 90 соединений, у `stackgres` PgBouncer один — sidecar в primary-поде, и его пул покрывает всех клиентов целиком (270). У Zalando значение задаётся через `maxDBConnections: 540`, у StackGres клиентский лимит — `max_client_conn: 400`. У CloudNativePG и Percona `max_client_conn: "400"` задан в CR пулера на каждый под: дефолт PgBouncer 100 на под при 240 клиентах может отклонить соединения, если сервис разложит их по подам неравномерно. Во всех вариантах суммарно 270 серверных соединений, различается только число пулов, в которых они разложены.
+В режиме `session` 240 клиентов нагрузочного профиля требуют не меньше 240 серверных соединений; во всех вариантах в PgBouncer пул задан про запас — 270.
 
 Схема для `cnpg`, `zalando` и `percona`:
 
@@ -117,18 +117,9 @@ flowchart TD
 
 Итог: `1 пул × 270 = 270` серверных соединений.
 
-Зачем Envoy: PgBouncer в поде StackGres слушает Unix-сокет, а не TCP-порт на pod IP, поэтому Service `stackgres:5432` попадает в сетевой вход пода — Envoy, который принимает соединение и передаёт его локальному PgBouncer по сокету. У реплик такие же sidecar-контейнеры есть, но сервис primary в их путь не ведёт; подробнее — в [архитектуре StackGres](https://stackgres.io/doc/latest/intro/architecture/).
+Зачем Envoy: PgBouncer в поде StackGres слушает Unix-сокет, а не TCP-порт на pod IP, поэтому Service `stackgres:5432` попадает в сетевой вход пода — Envoy, который принимает соединение и передаёт его локальному PgBouncer по сокету. Подробнее — в [архитектуре StackGres](https://stackgres.io/doc/latest/intro/architecture/).
 
-Пула меньше 90 серверных соединений на под PgBouncer (и меньше 270 у единственного PgBouncer в StackGres) на профиль из 240 клиентов не хватает: клиенты получают `query_wait_timeout` и обрывы. Эти соединения идут в primary PostgreSQL, у реплик базы своих пулов нет. У Percona путь через пулер поднимается, потому что в `proxy.pgBouncer.config.global` добавлен `ignore_startup_parameters: extra_float_digits,options` — без него клиент получает `unsupported startup parameter in options: statement_timeout`. `max_connections = 400` оставляет запас на прямые клиентские подключения и этот профиль.
-
-Где задаётся режим и что нужно поменять для `transaction`:
-
-| Вариант | Где задаётся `pool_mode` | Дефолт оператора | Для `transaction` |
-|---|---|---|---|
-| `cnpg` | `Pooler.spec.pgbouncer.poolMode` — `operators/cnpg/pooler.yaml` | `session` | `poolMode: transaction` |
-| `zalando` | `postgresql.connectionPooler.mode` в CR — `operators/zalando/postgres-cluster.yaml` | `transaction` | убрать явный `mode: session` |
-| `percona` | отдельного поля нет, `pgbouncer.ini` собирает PGO — `proxy.pgBouncer` | `session` | `proxy.pgBouncer.config.global.pool_mode`; проверить, что оператор не перетирает значение |
-| `stackgres` | `SGPoolingConfig.pgBouncer.pgbouncer.ini.pgbouncer.pool_mode` — `operators/stackgres/pooling-config.yaml` | `session` | `pool_mode: transaction` |
+Пула меньше 90 серверных соединений на под PgBouncer (и меньше 270 у единственного PgBouncer в StackGres) на профиль из 240 клиентов не хватает: клиенты получают `query_wait_timeout` и обрывы.
 
 Результаты отдельного прогона в этом режиме — в разделе [«Режим пулера: session и transaction»](#режим-пулера-session-и-transaction).
 
@@ -138,25 +129,25 @@ flowchart TD
 
 Поды с данными и поды пулера — разные уровни: у CloudNativePG, Zalando и Percona пулер это отдельные поды, у StackGres — sidecar в поде с базой. Поэтому spread и PDB ниже разведены по двум таблицам: одна описывает поды PostgreSQL, вторая — пулер.
 
-**Разложение по зонам — поды PostgreSQL.**
+**Разложение по зонам — поды PostgreSQL.** Во всех вариантах `whenUnsatisfiable: DoNotSchedule` и `maxSkew: 1`.
 
-| Вариант | Механизм | `topologyKey` | `whenUnsatisfiable` | `maxSkew` | Селектор | Манифест |
-|---|---|---|---|---|---|---|
-| `cnpg` | `topologySpreadConstraints`, две записи | `topology.kubernetes.io/zone`, `kubernetes.io/hostname` | `DoNotSchedule` | 1 | `cnpg.io/cluster: cnpg` | `operators/cnpg/postgres-cluster.yaml` |
-| `zalando` | `topologySpreadConstraints`, две записи | `topology.kubernetes.io/zone`, `kubernetes.io/hostname` | `DoNotSchedule` | 1 | `application: spilo`, `cluster-name: zalando` | `operators/zalando/postgres-cluster.yaml` |
-| `percona` | `topologySpreadConstraints`, две записи | `topology.kubernetes.io/zone`, `kubernetes.io/hostname` | `DoNotSchedule` | 1 | `postgres-operator.crunchydata.com/cluster: percona`, `postgres-operator.crunchydata.com/data: postgres` | `operators/percona/postgres-cluster.yaml` |
-| `stackgres` | `topologySpreadConstraints` по зоне; anti-affinity по хосту даёт профиль `production` (значение по умолчанию, в CR не задано) | `topology.kubernetes.io/zone` | `DoNotSchedule` | 1 | `app: StackGresCluster`, `stackgres.io/cluster-name: stackgres` | `operators/stackgres/postgres-cluster.yaml` |
+| Вариант | Механизм | `topologyKey` |
+|---|---|---|
+| `cnpg` | `topologySpreadConstraints`, две записи | `topology.kubernetes.io/zone`, `kubernetes.io/hostname` |
+| `zalando` | `topologySpreadConstraints`, две записи | `topology.kubernetes.io/zone`, `kubernetes.io/hostname` |
+| `percona` | `topologySpreadConstraints`, две записи | `topology.kubernetes.io/zone`, `kubernetes.io/hostname` |
+| `stackgres` | `topologySpreadConstraints` по зоне; anti-affinity по хосту даёт профиль `production` (значение по умолчанию, в CR не задано) | `topology.kubernetes.io/zone` |
 
 Строгий spread (`whenUnsatisfiable: DoNotSchedule`, `maxSkew: 1`) запрещает сажать больше одного пода данных в одну из трёх зон кластера, поэтому три пода ложатся по одному в зоне; при отказе зоны под остаётся `Pending`, потому что его зональный PVC привязан к той же зоне и не монтируется в других. Подробнее — в разделе «Отказ пода, узла и зоны».
 
 **Разложение по зонам — пулер.**
 
-| Вариант | Механизм | `topologyKey` | `whenUnsatisfiable` | `maxSkew` | Селектор | Манифест |
-|---|---|---|---|---|---|---|
-| `cnpg` | `topologySpreadConstraints` | `topology.kubernetes.io/zone` | `DoNotSchedule` | 1 | `cnpg.io/poolerName: cnpg-pooler` | `operators/cnpg/pooler.yaml` |
-| `zalando` | ограничения по зоне нет: оператор не прокидывает `spec.topologySpreadConstraints` в Deployment пулера ([#3273](https://github.com/zalando/postgres-operator/issues/3273)), все три реплики могут оказаться в одной зоне | — | — | — | — | CR `operators/zalando/postgres-cluster.yaml`; upstream #3273 |
-| `percona` | строгая `podAntiAffinity` только по зоне, без хоста; PGO дополнительно добавляет мягкий spread по зоне и хосту (`ScheduleAnyway`) | зона | — (anti-affinity) | — | `postgres-operator.crunchydata.com/cluster: percona`, `postgres-operator.crunchydata.com/role: pgbouncer` | `operators/percona/postgres-cluster.yaml` |
-| `stackgres` | отдельных подов нет: PgBouncer — sidecar в поде с базой и наследует его планирование | `topology.kubernetes.io/zone` | `DoNotSchedule` | 1 | `app: StackGresCluster`, `stackgres.io/cluster-name: stackgres` | `operators/stackgres/postgres-cluster.yaml` |
+| Вариант | Механизм | `topologyKey` | `whenUnsatisfiable` | `maxSkew` |
+|---|---|---|---|---|
+| `cnpg` | `topologySpreadConstraints` | `topology.kubernetes.io/zone` | `DoNotSchedule` | 1 |
+| `zalando` | ограничения по зоне нет: оператор не прокидывает `spec.topologySpreadConstraints` в Deployment пулера ([#3273](https://github.com/zalando/postgres-operator/issues/3273)), все три реплики могут оказаться в одной зоне | — | — | — |
+| `percona` | строгая `podAntiAffinity` только по зоне, без хоста; PGO дополнительно добавляет мягкий spread по зоне и хосту (`ScheduleAnyway`) | зона | — (anti-affinity) | — |
+| `stackgres` | отдельных подов нет: PgBouncer — sidecar в поде с базой и наследует его планирование | `topology.kubernetes.io/zone` | `DoNotSchedule` | 1 |
 
 У пулера нет PVC, поэтому после отказа зоны под пересоздаётся в живой зоне и не остаётся `Pending`; исключение — Zalando, где spread в Deployment пулера не применяется. Подробнее — в разделе «Отказ пода, узла и зоны».
 
@@ -171,12 +162,12 @@ flowchart TD
 
 **PDB — пулер.** Бюджет ограничивает только добровольное вытеснение при `drain`; к отказу зоны он не относится.
 
-| Вариант | Кто создаёт | Поле | Значение | Селектор |
-|---|---|---|---|---|
-| `cnpg` | отдельный манифест | `maxUnavailable` | 1 | `cnpg.io/poolerName: cnpg-pooler` |
-| `zalando` | отдельный манифест | `maxUnavailable` | 1 | `application: db-connection-pooler`, `connection-pooler: zalando-pooler` |
-| `percona` | PGO из `proxy.pgBouncer.minAvailable` | `minAvailable` | 2 | `postgres-operator.crunchydata.com/cluster: percona`, `postgres-operator.crunchydata.com/role: pgbouncer` |
-| `stackgres` | отдельных подов нет: PgBouncer — sidecar и вытесняется вместе с подом, поэтому наследует PDB подов с базой | `maxUnavailable` | 1 | `app: StackGresCluster`, `stackgres.io/cluster-name: stackgres`, `stackgres.io/cluster: "true"` |
+| Вариант | Кто создаёт | Поле | Значение |
+|---|---|---|---|
+| `cnpg` | отдельный манифест | `maxUnavailable` | 1 |
+| `zalando` | отдельный манифест | `maxUnavailable` | 1 |
+| `percona` | PGO из `proxy.pgBouncer.minAvailable` | `minAvailable` | 2 |
+| `stackgres` | отдельных подов нет: PgBouncer — sidecar и вытесняется вместе с подом, поэтому наследует PDB подов с базой | `maxUnavailable` | 1 |
 
 Класс хранения задан явно — `yc-network-ssd`: default StorageClass в кластере `yc-network-hdd`, и без явного класса диски всех вариантов оказались бы на HDD. У операторов PVC — на каждый под с данными; пулеру диск не нужен.
 
