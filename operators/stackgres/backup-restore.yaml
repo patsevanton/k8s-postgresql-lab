@@ -43,6 +43,9 @@ spec:
     persistentVolume:
       size: ${RESTORE_SIZE}
       storageClass: yc-network-ssd
+    # Запросы sidecar-контейнеров и init-контейнера заданы явно, как в
+    # postgres-cluster.yaml: иначе профиль просит за setup-filesystem 3 CPU,
+    # и реплика клона не помещается на 4-ядерные узлы стенда.
     resources:
       containers:
         patroni:
@@ -50,8 +53,12 @@ spec:
             cpu: 100m
             memory: 1Gi
           limits:
-            cpu: "2"
+            cpu: "3"
             memory: 4Gi
+        envoy:
+          requests:
+            cpu: 10m
+            memory: 32Mi
         pgbouncer:
           requests:
             cpu: 100m
@@ -59,6 +66,23 @@ spec:
           limits:
             cpu: "1"
             memory: 512Mi
+        postgres-util:
+          requests:
+            cpu: 10m
+            memory: 32Mi
+        prometheus-postgres-exporter:
+          requests:
+            cpu: 10m
+            memory: 32Mi
+        cluster-controller:
+          requests:
+            cpu: 20m
+            memory: 128Mi
+      initContainers:
+        setup-filesystem:
+          requests:
+            cpu: 10m
+            memory: 32Mi
 
   initialData:
     restore:

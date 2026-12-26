@@ -1151,9 +1151,46 @@ def _zone_outage(variant, report: RunReport, config: Config, zone: str) -> None:
         for instance in instances:
             print(f"[{name}] zone-outage: stop instance {instance}", flush=True)
             stand.node_stop(instance, wait=False)
-        for instance in instances:
-            print(f"[{name}] zone-outage: wait instance {instance} STOPPED", flush=True)
-            stand.wait_node_status(instance, "STOPPED", timeout=config.recovery_timeout * 3)
+        # Instance group может поднять остановленную ВМ раньше, чем мы увидим
+        # STOPPED, поэтому ждём с повторной остановкой, а не одним
+        # wait_node_status: иначе гонка с платформой валит весь сценарий.
+        deadline = time.monotonic() + config.recovery_timeout * 3
+        pending = set(instances)
+        print(f"[{name}] zone-outage: wait instances STOPPED", flush=True)
+        while pending:
+            for instance in list(pending):
+                try:
+                    status = stand.node_status(instance)
+                except StandError:
+                    continue
+                if status == "STOPPED":
+                    pending.discard(instance)
+                    continue
+                if status in {"RUNNING", "STARTING"}:
+                    platform_restarts += 1
+                    print(
+                        f"[{name}] zone-outage: платформа подняла {instance} "
+                        f"({status}) до STOPPED, останавливаю снова",
+                        flush=True,
+                    )
+                    try:
+                        stand.node_stop(instance, wait=False)
+                    except StandError as exc:
+                        try:
+                            status_after = stand.node_status(instance)
+                        except StandError:
+                            status_after = ""
+                        if status_after not in {"STOPPING", "STOPPED", "STARTING"}:
+                            metrics.setdefault("hold_errors", []).append(
+                                str(exc)[:200]
+                            )
+            if pending:
+                if time.monotonic() >= deadline:
+                    raise StandError(
+                        "инстансы зоны не перешли в STOPPED за "
+                        f"{config.recovery_timeout * 3:.0f}с: {sorted(pending)}"
+                    )
+                time.sleep(2)
         stopped_at = time.monotonic()
         metrics["t_nodes_stopped_s"] = round(stopped_at - started, 2)
         print(
