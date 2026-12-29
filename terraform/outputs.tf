@@ -1,3 +1,8 @@
+output "folder_id" {
+  description = "Каталог, в котором создан стенд."
+  value       = local.folder_id
+}
+
 output "cluster_id" {
   description = "Идентификатор кластера Managed Service for Kubernetes."
   value       = yandex_kubernetes_cluster.this.id

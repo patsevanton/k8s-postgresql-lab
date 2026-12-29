@@ -32,6 +32,34 @@ def assert_owned(cluster_name: str, suffix: str = "-e2e") -> None:
         )
 
 
+def assert_e2e_context(
+    kubeconfig: str | None = None, suffix: str = "-e2e"
+) -> str:
+    """Текущий context kubectl должен быть одноразовым стендом.
+
+    Как require_e2e_context в chaos/run.sh: суффикс -e2e в имени context —
+    обещание, что стенд можно ломать. Без него сценарий не стартует.
+    """
+
+    command = ["kubectl"]
+    if kubeconfig:
+        command.extend(["--kubeconfig", kubeconfig])
+    command.extend(["config", "current-context"])
+    completed = _run(command, check=False)
+    context = completed.stdout.strip()
+    if completed.returncode != 0 or not context:
+        raise StandError(
+            "kubectl не видит текущий context: "
+            f"{completed.stderr.strip() or completed.stdout.strip() or 'пусто'}"
+        )
+    if not context.endswith(suffix):
+        raise StandError(
+            f"context {context!r} не заканчивается на {suffix!r}: "
+            "сценарии разрешены только на одноразовом стенде"
+        )
+    return context
+
+
 def is_orphan_disk(disk: dict[str, Any]) -> bool:
     """Диск, оставшийся после destroy: нет ВМ и имя из CSI-провижинера."""
 
@@ -102,6 +130,7 @@ class Stand:
         _run(command, timeout=3600)
 
     def destroy(self) -> None:
+        assert_owned(self.cluster_name)
         _run(
             [
                 "terraform",
@@ -112,6 +141,19 @@ class Stand:
             ],
             timeout=3600,
         )
+
+    def _terraform_output(self, name: str) -> str:
+        completed = _run(
+            [
+                "terraform",
+                f"-chdir={self.terraform_dir}",
+                "output",
+                "-raw",
+                name,
+            ],
+            check=False,
+        )
+        return completed.stdout.strip() if completed.returncode == 0 else ""
 
     def get_credentials(self) -> None:
         cluster_id = _run(
@@ -282,13 +324,40 @@ class Stand:
             time.sleep(5)
         raise StandError(f"инстанс {instance_id} не перешёл в {status} за {timeout:.0f}с")
 
-    def disks(self) -> list[dict[str, Any]]:
-        raw = _run([*self._yc, "compute", "disk", "list", "--format", "json"]).stdout
+    def disks(self, *, folder_id: str | None = None) -> list[dict[str, Any]]:
+        folder = folder_id or self._terraform_output("folder_id")
+        if not folder:
+            raise StandError(
+                "не удалось определить folder_id стенда: нужен terraform state "
+                "или параметр folder_id"
+            )
+        raw = _run(
+            [
+                *self._yc,
+                "compute",
+                "disk",
+                "list",
+                "--folder-id",
+                folder,
+                "--format",
+                "json",
+            ]
+        ).stdout
         return json.loads(raw)
 
-    def cleanup_disks(self, *, dry_run: bool = False) -> list[str]:
+    def cleanup_disks(
+        self, *, dry_run: bool = True, folder_id: str | None = None
+    ) -> list[str]:
+        """Убирает осиротевшие CSI-диски только в каталоге стенда.
+
+        dry_run по умолчанию: удаление чужих дисков в общем каталоге
+        необратимо, поэтому сначала показываем список и удаляем только
+        явным dry_run=False.
+        """
+
+        assert_owned(self.cluster_name)
         removed: list[str] = []
-        for disk in self.disks():
+        for disk in self.disks(folder_id=folder_id):
             if not is_orphan_disk(disk):
                 continue
             disk_id = disk.get("id") or ""
@@ -299,16 +368,50 @@ class Stand:
                 _run([*self._yc, "compute", "disk", "delete", "--id", disk_id], timeout=600)
         return removed
 
-    def cleanup_security_groups(self, *, dry_run: bool = False) -> list[str]:
-        """Убирает default-sg-*: Terraform их не создаёт и не удаляет.
+    def cleanup_security_groups(
+        self,
+        *,
+        dry_run: bool = True,
+        folder_id: str | None = None,
+        network_id: str | None = None,
+    ) -> list[str]:
+        """Убирает default-sg-* только в сети стенда.
 
-        Без этого сеть не удаляется, а следующая попытка destroy висит на
-        зависимостях. Фильтр по имени, как в README.
+        Terraform такую группу не создаёт и не удаляет, без этого сеть не
+        удаляется и destroy висит на зависимостях. Фильтр по сети из
+        terraform state не даёт задеть default-sg-* других кластеров в
+        каталоге.
         """
 
-        raw = _run([*self._yc, "vpc", "security-group", "list", "--format", "json"]).stdout
+        assert_owned(self.cluster_name)
+        folder = folder_id or self._terraform_output("folder_id")
+        network = network_id or self._terraform_output("vpc_network_id")
+        if not folder:
+            raise StandError(
+                "не удалось определить folder_id стенда: нужен terraform state "
+                "или параметр folder_id"
+            )
+        if not network:
+            raise StandError(
+                "не удалось определить vpc_network_id стенда: нужен terraform "
+                "state или параметр network_id"
+            )
+        raw = _run(
+            [
+                *self._yc,
+                "vpc",
+                "security-group",
+                "list",
+                "--folder-id",
+                folder,
+                "--format",
+                "json",
+            ]
+        ).stdout
         removed: list[str] = []
         for group in json.loads(raw):
+            if group.get("network_id") != network:
+                continue
             name = group.get("name") or ""
             if not name.startswith("default-sg-"):
                 continue

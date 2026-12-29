@@ -29,6 +29,7 @@ python3 run.py soak --variants cnpg --duration 30m --kill-interval 90s
                                 # серия отказов primary под записью
 python3 run.py zone-outage --zone ru-central1-a --variants cnpg
                                 # остановить узлы зоны и вернуть в строй
+python3 run.py recover          # вернуть зону после прерванного zone-outage
 python3 run.py load --variants cnpg  # TPS, p50/p95/p99, лаг
 python3 run.py load --variants cnpg --pool-mode transaction
                                 # то же в transaction-режиме пулера
@@ -50,6 +51,14 @@ python3 run.py backup --variants cnpg --cnpg-plugin walg
 python3 run.py all              # install + collect + failover + sync-failover
 ```
 
+Перед любым действием `run.py` проверяет, что `kubectl config
+current-context` заканчивается на `-e2e` и что стенд принадлежит `E2E_CLUSTER_NAME`;
+без этого команда не запускается. Исключение — `recover`: он тоже требует
+наш стенд и `-e2e`.
+
+Необратимые сценарии `backup`, `pvc-expand` и `data-prep` отказываются
+работать более чем с одним вариантом или копией без явного `--allow-multi`.
+
 Копия стенда выбирается флагом `--copy a` (по умолчанию) или `--copy b`;
 `--copy a,b` прогоняет команду по обеим копиям. Namespace копии —
 `<E2E_NAMESPACE>-<copy>`, то есть `postgresql-lab-a` и `postgresql-lab-b`.
@@ -67,6 +76,12 @@ python3 run.py all              # install + collect + failover + sync-failover
 хранилище. `load` и `backup` лучше запускать по одному варианту: четыре
 варианта на одном стенде делят процессор, и сравнение TPS получается
 нечестным.
+
+`soak` дольше 10 минут отказывается стартовать без настроенного WAL-архива:
+у CloudNativePG нужен WAL-архивирующий плагин, у остальных — `archive_mode = on`
+и рабочий `archive_command`/`archive_library` (пустышка `/bin/true` не считается).
+Без архива после серии убийств primary `pg_rewind` может застрять, как описано в
+`docs/failover.md`.
 
 Для `backup` сначала создайте ConfigMap и Secret `pg-backup-s3` из примеров
 `operators/backup/` (бакет и ключи — из `terraform output`). Без них
@@ -112,6 +127,7 @@ primary, чтобы клиент не делил CPU с PostgreSQL. Профил
 | `E2E_SOAK_KILL_INTERVAL` | `90` | интервал удаления primary в `soak`, секунды |
 | `E2E_DRAIN_TIMEOUT` | `120` | таймаут одного `kubectl drain`, секунды |
 | `E2E_ZONE_OUTAGE_SECONDS` | `180` | сколько зона остаётся выключенной в `zone-outage`, секунды |
+| `E2E_ZONE_OUTAGE_STATE` | `/tmp/k8s-postgresql-lab-zone-outage.state` | файл состояния `zone-outage` для `recover` после прерванного прогона |
 | `E2E_BACKUP_TIMEOUT` | `1800` | ожидание базового бэкапа и WAL-архивации, секунды |
 | `E2E_RESTORE_TIMEOUT` | `1800` | ожидание восстановленного кластера, секунды |
 | `E2E_RECOVERY_TIMEOUT` | `300` | ожидание готовности кластера после отказа и расширения PVC, секунды |
@@ -218,7 +234,11 @@ primary, чтобы клиент не делил CPU с PostgreSQL. Профил
   sync-реплика были в разных зонах; если sync оказался в отказывающей зоне,
   primary переизберёт его среди живых кандидатов, запись встанет на время
   выборов, а RPO останется нулевым — это видно в метрике
-  `sync_in_failing_zone`. Мастер в отказывающей зоне сценарий не покрывает.
+  `sync_in_failing_zone`. Мастер в отказывающей зоне сценарий не покрывает;
+  если зону мастера определить не удалось, сценарий тоже отказывает
+  (fail-closed). До остановки ВМ пишется файл состояния (`E2E_ZONE_OUTAGE_STATE`),
+  по нему `run.py recover` возвращает узлы и `auto_repair` после прерванного
+  прогона.
   Managed Kubernetes сам поднимает остановленные ВМ узловой группы, поэтому
   сценарий проверяет статус и останавливает их повторно, пока не истечёт
   окно (`platform_restarts`). Это делается и на ожидании `STOPPED`: если

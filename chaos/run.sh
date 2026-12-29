@@ -1237,7 +1237,9 @@ cmd_nlb_disable() {
 
     local control
     control="$(master_zone)"
-    if [[ -n "$control" && "$zone" == "$control" ]]; then
+    [[ -n "$control" ]] ||
+        die "nlb-disable: не удалось определить зону мастера (нужен yc или CHAOS_MASTER_ZONE): отказ fail-closed"
+    if [[ "$zone" == "$control" ]]; then
         die "мастер в зоне $zone: отключение зоны на балансировщике не покрывает отказ control plane, выберите другую зону"
     fi
 

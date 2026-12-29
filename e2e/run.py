@@ -17,6 +17,7 @@
                                     # серия отказов primary
     python3 run.py zone-outage --zone ru-central1-a --variants cnpg
                                     # остановка узлов зоны и возврат в строй
+    python3 run.py recover          # вернуть зону после прерванного zone-outage
     python3 run.py load --variants cnpg --pool-mode transaction
                                     # TPS и соединения в transaction-режиме
     python3 run.py pool-mode --variants cnpg
@@ -36,6 +37,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import sys
 import threading
 import time
@@ -60,7 +62,12 @@ from lab.pg import (  # noqa: E402
 from lab.pvc import DEFAULT_TARGET, PvcExpansionScenario  # noqa: E402
 from lab.report import RunReport, utc_now  # noqa: E402
 from lab.rpo import writer_identity_report  # noqa: E402
-from lab.stand import Stand, StandError, assert_owned  # noqa: E402
+from lab.stand import (  # noqa: E402
+    Stand,
+    StandError,
+    assert_e2e_context,
+    assert_owned,
+)
 from lab.workload import ClientWorkload  # noqa: E402
 from variants.cnpg import CloudNativePG  # noqa: E402
 from variants.percona import Percona  # noqa: E402
@@ -73,6 +80,10 @@ CLASSES = {
     "percona": Percona,
     "stackgres": StackGres,
 }
+
+# Дольше этого soak без WAL-архива запрещён: после серии убийств primary
+# pg_rewind может застрять без нужного WAL (docs/failover.md).
+SOAK_WAL_ARCHIVE_MIN_DURATION_S = 600.0
 
 
 def kube(config: Config) -> Kubectl:
@@ -92,6 +103,88 @@ def ensure_namespace(kubectl: Kubectl) -> None:
     )
     if completed.returncode == 0:
         kubectl.run(["apply", "-f", "-"], input_text=completed.stdout)
+
+
+def preflight_stand(config: Config) -> None:
+    """Проверки до первого действия: стенд наш и context одноразовый."""
+
+    assert_owned(config.cluster_name)
+    assert_e2e_context(config.kubeconfig)
+
+
+def zone_outage_state(config: Config) -> dict[str, Any] | None:
+    path = config.zone_outage_state_file
+    if not path.exists():
+        return None
+    try:
+        return json.loads(path.read_text())
+    except (OSError, json.JSONDecodeError) as exc:
+        raise StandError(f"не удалось прочитать {path}: {exc}") from exc
+
+
+def write_zone_outage_state(config: Config, state: dict[str, Any]) -> None:
+    path = config.zone_outage_state_file
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_name(f"{path.name}.tmp")
+    tmp.write_text(json.dumps(state, ensure_ascii=False, indent=2))
+    tmp.replace(path)
+
+
+def clear_zone_outage_state(config: Config) -> None:
+    try:
+        config.zone_outage_state_file.unlink()
+    except FileNotFoundError:
+        pass
+
+
+def recover_zone_outage(config: Config) -> int:
+    """Возвращает узлы и auto_repair после прерванного zone-outage."""
+
+    try:
+        state = zone_outage_state(config)
+    except StandError as exc:
+        print(f"[recover] {exc}", file=sys.stderr)
+        return 1
+    if state is None:
+        print("[recover] состояния zone-outage нет: возвращать нечего", flush=True)
+        return 0
+    if state.get("cluster_name") != config.cluster_name:
+        print(
+            f"[recover] state относится к кластеру {state.get('cluster_name')!r}, "
+            f"а не {config.cluster_name!r}: проверьте файл "
+            f"{config.zone_outage_state_file}",
+            file=sys.stderr,
+        )
+        return 1
+    instances = [str(item) for item in state.get("instances") or []]
+    yc_profile = config.yc_profile or state.get("yc_profile")
+    stand = Stand(cluster_name=config.cluster_name, yc_profile=yc_profile)
+    errors: list[str] = []
+    for instance in instances:
+        try:
+            print(f"[recover] start instance {instance}", flush=True)
+            stand.node_start(instance)
+        except StandError as exc:
+            errors.append(f"start {instance}: {exc}")
+    try:
+        stand.set_auto_repair(True)
+        print("[recover] auto_repair возвращён", flush=True)
+    except StandError as exc:
+        errors.append(f"auto_repair: {exc}")
+    if errors:
+        print(
+            "[recover] не всё вернулось, state оставлен для повтора: "
+            + "; ".join(errors),
+            file=sys.stderr,
+        )
+        return 1
+    clear_zone_outage_state(config)
+    print(
+        f"[recover] зона {state.get('zone')}: узлы запущены, auto_repair включён, "
+        "state удалён",
+        flush=True,
+    )
+    return 0
 
 
 def service_probe(
@@ -959,9 +1052,24 @@ def _zone_outage(variant, report: RunReport, config: Config, zone: str) -> None:
 
     try:
         assert_owned(config.cluster_name)
+        leftover = zone_outage_state(config)
     except StandError as exc:
         report.add_scenario(
             variant.key, "zone_outage", "invalid", metrics={"error": str(exc)[:300]}
+        )
+        return
+    if leftover is not None:
+        report.add_scenario(
+            variant.key,
+            "zone_outage",
+            "invalid",
+            metrics={
+                **metrics,
+                "state_file": str(config.zone_outage_state_file),
+                "leftover_zone": leftover.get("zone"),
+                "leftover_instances": leftover.get("instances"),
+            },
+            note="есть состояние прерванного zone-outage: сначала выполните python3 run.py recover",
         )
         return
 
@@ -994,7 +1102,19 @@ def _zone_outage(variant, report: RunReport, config: Config, zone: str) -> None:
     except (StandError, KubectlError) as exc:
         master_zone = ""
         metrics["master_zone_error"] = str(exc)[:300]
-    if master_zone and master_zone == zone:
+    if not master_zone:
+        report.add_scenario(
+            variant.key,
+            "zone_outage",
+            "invalid",
+            metrics={
+                **metrics,
+                "error": "не удалось определить зону мастера",
+            },
+            note="fail-closed: без зоны мастера нельзя убедиться, что отказ не уносит API server",
+        )
+        return
+    if master_zone == zone:
         report.add_scenario(
             variant.key,
             "zone_outage",
@@ -1058,6 +1178,32 @@ def _zone_outage(variant, report: RunReport, config: Config, zone: str) -> None:
             metrics={**metrics, "auto_repair_error": str(exc)[:300]},
             note="не удалось выключить auto_repair: остановка узлов проверяла бы "
             "пересоздание, а не отказ зоны",
+        )
+        return
+
+    state = {
+        "cluster_name": config.cluster_name,
+        "yc_profile": config.yc_profile,
+        "namespace": config.namespace,
+        "zone": zone,
+        "instances": instances,
+        "auto_repair_disabled": True,
+        "started_at": utc_now(),
+    }
+    try:
+        write_zone_outage_state(config, state)
+    except OSError as exc:
+        try:
+            stand.set_auto_repair(True)
+        except StandError:
+            pass
+        report.add_scenario(
+            variant.key,
+            "zone_outage",
+            "invalid",
+            metrics={**metrics, "state_error": str(exc)[:300]},
+            note="не удалось записать state zone-outage: без него прерванный "
+            "прогон не восстановить автоматически",
         )
         return
 
@@ -1253,6 +1399,12 @@ def _zone_outage(variant, report: RunReport, config: Config, zone: str) -> None:
             metrics.setdefault("auto_repair_restore_error", []).append(
                 str(exc)[:200]
             )
+        if not metrics.get("start_errors") and not metrics.get(
+            "auto_repair_restore_error"
+        ):
+            clear_zone_outage_state(config)
+        else:
+            metrics["recover_required"] = str(config.zone_outage_state_file)
 
     returned = time.monotonic()
     nodes_returned = True
@@ -2775,6 +2927,50 @@ def lag_failover(variant, report: RunReport, config: Config, delay: str) -> None
     )
 
 
+def wal_archive_status(variant) -> tuple[bool, dict[str, Any]]:
+    """Настроен ли у варианта реальный WAL-архив, а не пустышка."""
+
+    details: dict[str, Any] = {}
+    try:
+        for key in ("archive_mode", "archive_command", "archive_library"):
+            try:
+                details[key] = variant.psql(
+                    f"SHOW {key}", database="postgres"
+                ).strip()
+            except (KubectlError, TimeoutError) as exc:
+                details[f"{key}_error"] = str(exc)[:200]
+        if variant.key == "cnpg":
+            try:
+                spec = variant.kubectl.get("cluster", "cnpg").raw.get("spec") or {}
+            except KubectlError as exc:
+                details["cluster_error"] = str(exc)[:300]
+                spec = {}
+            plugins = spec.get("plugins") or []
+            plugin_ok = any(
+                isinstance(item, dict) and bool(item.get("isWALArchiver"))
+                for item in plugins
+            )
+            legacy_ok = bool((spec.get("backup") or {}).get("barmanObjectStore"))
+            details["wal_archiver_plugin"] = bool(plugin_ok or legacy_ok)
+            configured = (
+                details.get("archive_mode") == "on"
+                and bool(plugin_ok or legacy_ok)
+            )
+        else:
+            command = details.get("archive_command") or ""
+            library = details.get("archive_library") or ""
+            command_ok = command not in {"", "/bin/true", "true", ":"}
+            configured = (
+                details.get("archive_mode") == "on"
+                and (command_ok or bool(library))
+            )
+    except Exception as exc:  # noqa: BLE001 - fail-closed важнее типа ошибки
+        details["error"] = f"{type(exc).__name__}: {exc}"[:300]
+        configured = False
+    details["configured"] = configured
+    return configured, details
+
+
 def soak(variant, report: RunReport, config: Config, duration: float, interval: float) -> None:
     """Повторяющееся удаление primary с непрерывной записью (issue #68).
 
@@ -2967,6 +3163,7 @@ def main() -> int:
             "sync-commit",
             "rpo",
             "zone-outage",
+            "recover",
             "lag-failover",
             "soak",
             "pool-mode",
@@ -3010,6 +3207,11 @@ def main() -> int:
         help="интервал удаления primary в soak, например 90s (issue #68)",
     )
     parser.add_argument("--no-install", action="store_true")
+    parser.add_argument(
+        "--allow-multi",
+        action="store_true",
+        help="разрешить необратимому сценарию работу по нескольким вариантам или копиям",
+    )
     parser.add_argument(
         "--load-clients",
         type=int,
@@ -3139,6 +3341,26 @@ def main() -> int:
     unknown_copies = sorted(set(copy_names) - {"a", "b"})
     if unknown_copies:
         parser.error(f"неизвестные копии стенда: {', '.join(unknown_copies)}")
+
+    try:
+        preflight_stand(config)
+    except StandError as exc:
+        parser.error(str(exc))
+
+    if args.command == "recover":
+        return recover_zone_outage(config)
+
+    selected_variants = tuple(selected or config.variants)
+    if (
+        args.command in {"backup", "pvc-expand", "data-prep"}
+        and len(selected_variants) * len(copy_names) > 1
+        and not args.allow_multi
+    ):
+        parser.error(
+            f"{args.command}: сценарий необратим, запускайте один вариант и одну "
+            "копию (--variants <вариант> --copy a) или подтвердите --allow-multi"
+        )
+
     # coexistence ставит и проверяет обе копии; остальные команды работают
     # с копией из --copy, по умолчанию — a.
     if args.command == "coexistence":
@@ -3155,8 +3377,6 @@ def main() -> int:
         }
     )
     kubectls = {name: kube(cfg) for name, cfg in configs.items()}
-    for kubectl in kubectls.values():
-        ensure_namespace(kubectl)
     variants_by_copy = {
         name: build_variants(cfg, selected) for name, cfg in configs.items()
     }
@@ -3165,6 +3385,39 @@ def main() -> int:
         for group in variants_by_copy.values()
         for variant in group.values()
     ]
+
+    if (
+        args.command == "soak"
+        and config.soak_duration > SOAK_WAL_ARCHIVE_MIN_DURATION_S
+    ):
+        missing: list[str] = []
+        seen_variants: set[str] = set()
+        for variant in variants:
+            if variant.key in seen_variants:
+                continue
+            seen_variants.add(variant.key)
+            configured, details = wal_archive_status(variant)
+            if configured:
+                continue
+            reason = details.get("error") or ""
+            if not reason:
+                reason = details.get("archive_mode_error") or (
+                    f"archive_mode={details.get('archive_mode')}, "
+                    f"archive_command={details.get('archive_command')!r}"
+                )
+            if variant.key == "cnpg":
+                reason += (
+                    f", wal_archiver_plugin={details.get('wal_archiver_plugin')}"
+                )
+            missing.append(f"{variant.key} ({reason})")
+        if missing:
+            parser.error(
+                "soak дольше 10 минут требует настроенного WAL-архива: "
+                + "; ".join(missing)
+            )
+
+    for kubectl in kubectls.values():
+        ensure_namespace(kubectl)
 
     if args.command in {"install", "all", "coexistence"} and not args.no_install:
         # Оператор — один релиз на вариант, кластер — на каждую копию.
@@ -3338,12 +3591,6 @@ def main() -> int:
             )
 
     if args.command == "backup":
-        if len(variants) > 1:
-            print(
-                "предупреждение: сценарий backup лучше гонять по одному "
-                "варианту (--variants): каждый прогон создаёт клон в хранилище",
-                file=sys.stderr,
-            )
         for variant in variants:
             backup(variant, report, config)
 

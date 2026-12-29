@@ -107,6 +107,11 @@ class Config:
     # Сколько зона остаётся выключенной в zone-outage: короткая остановка
     # проверяет только failover, а не застревание подов на зональных PVC.
     zone_outage_seconds: float = 180.0
+    # Файл состояния zone-outage: переживает падение скрипта, по нему
+    # команда recover возвращает узлы и auto_repair.
+    zone_outage_state_file: Path = Path(
+        "/tmp/k8s-postgresql-lab-zone-outage.state"
+    )
     # lag-failover (issue #64): задержка между primary и репликами и сколько
     # её держать до отказа. 300 мс на постоянной записи уже копит мегабайты
     # WAL и переводит Patroni в «нет безопасного кандидата».
@@ -220,6 +225,11 @@ class Config:
             drain_timeout=_env_float("E2E_DRAIN_TIMEOUT", cls.drain_timeout),
             zone_outage_seconds=_env_float(
                 "E2E_ZONE_OUTAGE_SECONDS", cls.zone_outage_seconds
+            ),
+            zone_outage_state_file=Path(
+                os.environ.get(
+                    "E2E_ZONE_OUTAGE_STATE", str(cls.zone_outage_state_file)
+                )
             ),
             lag_delay=os.environ.get("E2E_LAG_DELAY", cls.lag_delay),
             lag_seconds=_env_float("E2E_LAG_SECONDS", cls.lag_seconds),
