@@ -1,0 +1,89 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1000 760" width="1000" height="760" font-family="'Segoe UI', Roboto, Helvetica, Arial, sans-serif">
+  <defs>
+    <marker id="arrow-slate" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M0,0 L10,5 L0,10 z" fill="#64748b"/>
+    </marker>
+    <marker id="arrow-blue" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M0,0 L10,5 L0,10 z" fill="#2563eb"/>
+    </marker>
+  </defs>
+
+  <rect width="1000" height="760" fill="#f8fafc"/>
+
+  <text x="24" y="44" font-size="29" font-weight="700" fill="#0f172a">Стенд: сеть, зоны и точки входа</text>
+  <text x="24" y="72" font-size="15" fill="#475569">Terraform поднимает VPC, NAT-шлюз и Managed Kubernetes в Yandex Cloud. У узлов нет публичных IP.</text>
+
+  <!-- VPC -->
+  <rect x="24" y="96" width="952" height="640" rx="11" fill="#ffffff" stroke="#dbe3ee"/>
+  <text x="44" y="128" font-size="17" font-weight="700" fill="#0f172a">VPC</text>
+
+  <!-- Control plane -->
+  <rect x="44" y="146" width="912" height="108" rx="9" fill="#eef2ff" stroke="#c7d2fe"/>
+  <text x="62" y="176" font-size="15.5" font-weight="700" fill="#3730a3">Managed Kubernetes · control plane</text>
+  <rect x="62" y="190" width="270" height="48" rx="7" fill="#ffffff" stroke="#818cf8"/>
+  <text x="197" y="219" font-size="12.5" fill="#3730a3" text-anchor="middle">API server · публичный IP мастера</text>
+  <rect x="352" y="190" width="270" height="48" rx="7" fill="#ffffff" stroke="#818cf8"/>
+  <text x="487" y="219" font-size="12.5" fill="#3730a3" text-anchor="middle">CRD Prometheus Operator · Traefik</text>
+  <rect x="642" y="190" width="296" height="48" rx="7" fill="#ffffff" stroke="#818cf8"/>
+  <text x="790" y="219" font-size="12.5" fill="#3730a3" text-anchor="middle">zonal PVC: yc-network-ssd</text>
+
+  <!-- NAT -->
+  <rect x="44" y="278" width="200" height="92" rx="9" fill="#fff7ed" stroke="#fdba74"/>
+  <text x="144" y="306" font-size="14" font-weight="700" fill="#9a3412" text-anchor="middle">NAT-шлюз</text>
+  <text x="144" y="328" font-size="12" fill="#7c2d12" text-anchor="middle">исходящий трафик узлов</text>
+  <text x="144" y="348" font-size="12" fill="#7c2d12" text-anchor="middle">0.0.0.0/0</text>
+
+  <!-- monitoring -->
+  <rect x="270" y="278" width="270" height="92" rx="9" fill="#f0fdf4" stroke="#86efac"/>
+  <text x="405" y="306" font-size="14" font-weight="700" fill="#166534" text-anchor="middle">VMKS: VictoriaMetrics + Grafana</text>
+  <text x="405" y="328" font-size="12" fill="#166534" text-anchor="middle">Grafana и vmselect через Traefik</text>
+  <text x="405" y="348" font-size="12" fill="#166534" text-anchor="middle">Prometheus-скрейпы экспортёров</text>
+
+  <!-- object storage -->
+  <rect x="566" y="278" width="270" height="92" rx="9" fill="#eff6ff" stroke="#93c5fd"/>
+  <text x="701" y="306" font-size="14" font-weight="700" fill="#1e3a8a" text-anchor="middle">Yandex Object Storage</text>
+  <text x="701" y="328" font-size="12" fill="#1e3a8a" text-anchor="middle">бакет бэкапов · S3</text>
+  <text x="701" y="348" font-size="12" fill="#1e3a8a" text-anchor="middle">pgBackRest / WAL-G / Barman</text>
+
+  <!-- worker zones -->
+  <rect x="44" y="398" width="280" height="310" rx="9" fill="#f8fafc" stroke="#dbe3ee"/>
+  <text x="184" y="428" font-size="15" font-weight="700" fill="#0f172a" text-anchor="middle">зона A</text>
+  <text x="184" y="448" font-size="11.5" fill="#64748b" text-anchor="middle">узлы Kubernetes</text>
+  <rect x="64" y="466" width="240" height="86" rx="7" fill="#ffffff" stroke="#94a3b8"/>
+  <text x="184" y="496" font-size="12.5" font-weight="700" fill="#0f172a" text-anchor="middle">узел · без публичного IP</text>
+  <text x="184" y="518" font-size="11.5" fill="#475569" text-anchor="middle">поды вариантов 1/1/1</text>
+  <text x="184" y="536" font-size="11.5" fill="#64748b" text-anchor="middle">зональный PVC</text>
+  <rect x="64" y="566" width="240" height="86" rx="7" fill="#ffffff" stroke="#94a3b8"/>
+  <text x="184" y="596" font-size="12.5" font-weight="700" fill="#0f172a" text-anchor="middle">узел · без публичного IP</text>
+  <text x="184" y="618" font-size="11.5" fill="#475569" text-anchor="middle">второй узел той же зоны</text>
+  <text x="184" y="636" font-size="11.5" fill="#64748b" text-anchor="middle">приём подов при отказе узла</text>
+  <text x="184" y="684" font-size="11.5" fill="#64748b" text-anchor="middle">PVC привязан к зоне</text>
+
+  <rect x="360" y="398" width="280" height="310" rx="9" fill="#f8fafc" stroke="#dbe3ee"/>
+  <text x="500" y="428" font-size="15" font-weight="700" fill="#0f172a" text-anchor="middle">зона D</text>
+  <text x="500" y="448" font-size="11.5" fill="#64748b" text-anchor="middle">узлы Kubernetes</text>
+  <rect x="380" y="466" width="240" height="86" rx="7" fill="#ffffff" stroke="#94a3b8"/>
+  <text x="500" y="496" font-size="12.5" font-weight="700" fill="#0f172a" text-anchor="middle">узел · без публичного IP</text>
+  <text x="500" y="518" font-size="11.5" fill="#475569" text-anchor="middle">поды вариантов 1/1/1</text>
+  <text x="500" y="536" font-size="11.5" fill="#64748b" text-anchor="middle">зональный PVC</text>
+  <rect x="380" y="566" width="240" height="86" rx="7" fill="#ffffff" stroke="#94a3b8"/>
+  <text x="500" y="596" font-size="12.5" font-weight="700" fill="#0f172a" text-anchor="middle">узел · без публичного IP</text>
+  <text x="500" y="618" font-size="11.5" fill="#475569" text-anchor="middle">второй узел той же зоны</text>
+  <text x="500" y="636" font-size="11.5" fill="#64748b" text-anchor="middle">приём подов при отказе узла</text>
+  <text x="500" y="684" font-size="11.5" fill="#64748b" text-anchor="middle">PVC привязан к зоне</text>
+
+  <rect x="676" y="398" width="280" height="310" rx="9" fill="#f8fafc" stroke="#dbe3ee"/>
+  <text x="816" y="428" font-size="15" font-weight="700" fill="#0f172a" text-anchor="middle">зона F</text>
+  <text x="816" y="448" font-size="11.5" fill="#64748b" text-anchor="middle">узлы Kubernetes</text>
+  <rect x="696" y="466" width="240" height="86" rx="7" fill="#ffffff" stroke="#94a3b8"/>
+  <text x="816" y="496" font-size="12.5" font-weight="700" fill="#0f172a" text-anchor="middle">узел · без публичного IP</text>
+  <text x="816" y="518" font-size="11.5" fill="#475569" text-anchor="middle">поды вариантов 1/1/1</text>
+  <text x="816" y="536" font-size="11.5" fill="#64748b" text-anchor="middle">зональный PVC</text>
+  <rect x="696" y="566" width="240" height="86" rx="7" fill="#ffffff" stroke="#94a3b8"/>
+  <text x="816" y="596" font-size="12.5" font-weight="700" fill="#0f172a" text-anchor="middle">узел · без публичного IP</text>
+  <text x="816" y="618" font-size="11.5" fill="#475569" text-anchor="middle">второй узел той же зоны</text>
+  <text x="816" y="636" font-size="11.5" fill="#64748b" text-anchor="middle">приём подов при отказе узла</text>
+  <text x="816" y="684" font-size="11.5" fill="#64748b" text-anchor="middle">PVC привязан к зоне</text>
+
+  <text x="24" y="754" font-size="12" fill="#64748b">Точные зоны, число узлов и их размер заданы в AGENTS.md и terraform/; команды поднятия — в docs/stand.md.</text>
+</svg>
