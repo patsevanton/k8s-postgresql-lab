@@ -1,0 +1,93 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 972 620" width="972" height="620" font-family="'Segoe UI', Roboto, Helvetica, Arial, sans-serif">
+  <defs>
+    <marker id="arrow-green" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M0,0 L10,5 L0,10 z" fill="#16a34a"/>
+    </marker>
+    <marker id="arrow-slate" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M0,0 L10,5 L0,10 z" fill="#64748b"/>
+    </marker>
+  </defs>
+
+  <rect width="972" height="620" fill="#f8fafc"/>
+
+  <text x="24" y="44" font-size="29" font-weight="700" fill="#0f172a">Отказ primary: новая запись и RPO</text>
+  <text x="24" y="72" font-size="15" fill="#475569">run.py failover / pool-mode / rpo: под primary удаляется, писатель ждёт первую подтверждённую запись.</text>
+
+  <!-- sequence -->
+  <rect x="24" y="96" width="924" height="128" rx="11" fill="#ffffff" stroke="#dbe3ee"/>
+  <rect x="48" y="120" width="190" height="80" rx="8" fill="#fef2f2" stroke="#fca5a5"/>
+  <text x="143" y="150" font-size="13.5" font-weight="700" fill="#991b1b" text-anchor="middle">1. pod primary удалён</text>
+  <text x="143" y="172" font-size="11.5" fill="#b91c1c" text-anchor="middle">StatefulSet пересоздаёт под</text>
+  <text x="143" y="188" font-size="11.5" fill="#b91c1c" text-anchor="middle">или реплика повышается</text>
+
+  <line x1="240" y1="160" x2="286" y2="160" stroke="#64748b" stroke-width="2" marker-end="url(#arrow-slate)"/>
+
+  <rect x="292" y="120" width="190" height="80" rx="8" fill="#eff6ff" stroke="#93c5fd"/>
+  <text x="387" y="150" font-size="13.5" font-weight="700" fill="#1e3a8a" text-anchor="middle">2. выборы primary</text>
+  <text x="387" y="172" font-size="11.5" fill="#1e3a8a" text-anchor="middle">оператор или Patroni</text>
+  <text x="387" y="188" font-size="11.5" fill="#1e3a8a" text-anchor="middle">sync-роль переносится</text>
+
+  <line x1="484" y1="160" x2="530" y2="160" stroke="#64748b" stroke-width="2" marker-end="url(#arrow-slate)"/>
+
+  <rect x="536" y="120" width="190" height="80" rx="8" fill="#fff7ed" stroke="#fdba74"/>
+  <text x="631" y="150" font-size="13.5" font-weight="700" fill="#9a3412" text-anchor="middle">3. первая запись</text>
+  <text x="631" y="172" font-size="11.5" fill="#7c2d12" text-anchor="middle">через пулер и сервис</text>
+  <text x="631" y="188" font-size="11.5" fill="#7c2d12" text-anchor="middle">клиент переподключается</text>
+
+  <line x1="728" y1="160" x2="774" y2="160" stroke="#16a34a" stroke-width="2" marker-end="url(#arrow-green)"/>
+
+  <rect x="780" y="120" width="144" height="80" rx="8" fill="#f0fdf4" stroke="#86efac"/>
+  <text x="852" y="150" font-size="13.5" font-weight="700" fill="#166534" text-anchor="middle">4. RPO 0</text>
+  <text x="852" y="172" font-size="11.5" fill="#166534" text-anchor="middle">потерь</text>
+  <text x="852" y="188" font-size="11.5" fill="#166534" text-anchor="middle">подтверждённых 0</text>
+
+  <!-- table -->
+  <rect x="24" y="244" width="924" height="322" rx="11" fill="#ffffff" stroke="#dbe3ee"/>
+  <text x="48" y="278" font-size="16" font-weight="700" fill="#0f172a">Первая запись после удаления primary</text>
+  <text x="48" y="300" font-size="12" fill="#64748b">Через transaction-пулер (pool-mode) и через сервис под нагрузкой на БД 50 ГиБ (rpo); встречного окна двух primary нет.</text>
+
+  <text x="48" y="336" font-size="12" font-weight="700" fill="#64748b">ВАРИАНТ</text>
+  <text x="220" y="336" font-size="12" font-weight="700" fill="#64748b">ЧЕРЕЗ ПУЛЕР, С</text>
+  <text x="520" y="336" font-size="12" font-weight="700" fill="#64748b">ЧЕРЕЗ СЕРВИС, С (50 ГиБ)</text>
+
+  <!-- cnpg -->
+  <text x="48" y="370" font-size="13.5" font-weight="700" fill="#0f172a">cnpg</text>
+  <rect x="220" y="354" width="140" height="20" rx="4" fill="#e2e8f0"/>
+  <rect x="220" y="354" width="140" height="20" rx="4" fill="#3b82f6"/>
+  <text x="368" y="369" font-size="12" fill="#1e3a8a">40,7 · healthy 88,5</text>
+  <rect x="520" y="354" width="140" height="20" rx="4" fill="#e2e8f0"/>
+  <rect x="520" y="354" width="140" height="20" rx="4" fill="#3b82f6"/>
+  <text x="668" y="369" font-size="12" fill="#1e3a8a">35,0</text>
+
+  <!-- zalando -->
+  <text x="48" y="410" font-size="13.5" font-weight="700" fill="#0f172a">zalando</text>
+  <rect x="220" y="394" width="140" height="20" rx="4" fill="#e2e8f0"/>
+  <rect x="220" y="394" width="29" height="20" rx="4" fill="#16a34a"/>
+  <text x="258" y="409" font-size="12" fill="#166534">8,5 · healthy 14,6</text>
+  <rect x="520" y="394" width="140" height="20" rx="4" fill="#e2e8f0"/>
+  <rect x="520" y="394" width="68" height="20" rx="4" fill="#16a34a"/>
+  <text x="668" y="409" font-size="12" fill="#166534">17,0</text>
+
+  <!-- percona -->
+  <text x="48" y="450" font-size="13.5" font-weight="700" fill="#0f172a">percona</text>
+  <rect x="220" y="434" width="140" height="20" rx="4" fill="#e2e8f0"/>
+  <rect x="220" y="434" width="16" height="20" rx="4" fill="#16a34a"/>
+  <text x="245" y="449" font-size="12" fill="#166534">4,7 · healthy 19,0</text>
+  <rect x="520" y="434" width="140" height="20" rx="4" fill="#e2e8f0"/>
+  <rect x="520" y="434" width="100" height="20" rx="4" fill="#16a34a"/>
+  <text x="668" y="449" font-size="12" fill="#166534">25,0</text>
+
+  <!-- stackgres -->
+  <text x="48" y="490" font-size="13.5" font-weight="700" fill="#0f172a">stackgres</text>
+  <rect x="220" y="474" width="140" height="20" rx="4" fill="#e2e8f0"/>
+  <rect x="220" y="474" width="112" height="20" rx="4" fill="#3b82f6"/>
+  <text x="340" y="489" font-size="12" fill="#1e3a8a">32,5 · healthy 38,9</text>
+  <rect x="520" y="474" width="140" height="20" rx="4" fill="#e2e8f0"/>
+  <rect x="520" y="474" width="77" height="20" rx="4" fill="#16a34a"/>
+  <text x="668" y="489" font-size="12" fill="#166534">19,3</text>
+
+  <text x="48" y="530" font-size="12.5" fill="#475569">Sync-реплика удалена: первая запись 4,6–19,9 с, снова одна sync-реплика через 14,0–28,0 с.</text>
+  <text x="48" y="552" font-size="12.5" fill="#475569">Потери подтверждённых строк: lost_total = 0; acked_on_old_after_promotion = 0; окно двух primary = 0 с.</text>
+
+  <text x="24" y="598" font-size="12" fill="#64748b">Подробные таблицы — в docs/failover.md и docs/benchmarks.md.</text>
+</svg>

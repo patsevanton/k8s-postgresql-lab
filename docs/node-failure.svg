@@ -1,0 +1,65 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 972 560" width="972" height="560" font-family="'Segoe UI', Roboto, Helvetica, Arial, sans-serif">
+  <defs>
+    <marker id="arrow-green" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M0,0 L10,5 L0,10 z" fill="#16a34a"/>
+    </marker>
+    <marker id="arrow-red" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M0,0 L10,5 L0,10 z" fill="#dc2626"/>
+    </marker>
+  </defs>
+
+  <rect width="972" height="560" fill="#f8fafc"/>
+
+  <text x="24" y="44" font-size="29" font-weight="700" fill="#0f172a">Отказ узла: под переезжает в свою же зону</text>
+  <text x="24" y="72" font-size="15" fill="#475569">yc compute instance stop: узел уходит в NotReady, зона остаётся живой, второй узел в ней принимает поды.</text>
+
+  <!-- zone panel -->
+  <rect x="24" y="96" width="580" height="420" rx="11" fill="#ffffff" stroke="#dbe3ee"/>
+  <text x="314" y="128" font-size="17" font-weight="700" fill="#0f172a" text-anchor="middle">зона с двумя узлами</text>
+
+  <!-- failed node -->
+  <rect x="48" y="150" width="250" height="180" rx="9" fill="#fef2f2" stroke="#fca5a5"/>
+  <text x="173" y="180" font-size="14.5" font-weight="700" fill="#991b1b" text-anchor="middle">узел остановлен</text>
+  <text x="173" y="204" font-size="12" fill="#b91c1c" text-anchor="middle">kubelet не отвечает</text>
+  <rect x="68" y="222" width="210" height="86" rx="7" fill="#ffffff" stroke="#dc2626" stroke-dasharray="5 4"/>
+  <text x="173" y="252" font-size="12.5" font-weight="700" fill="#991b1b" text-anchor="middle">поды данных и пулеров</text>
+  <text x="173" y="272" font-size="12" fill="#b91c1c" text-anchor="middle">вытесняются с узла</text>
+  <text x="173" y="290" font-size="12" fill="#b91c1c" text-anchor="middle">с учётом PDB</text>
+
+  <!-- healthy node -->
+  <rect x="330" y="150" width="250" height="180" rx="9" fill="#f0fdf4" stroke="#86efac"/>
+  <text x="455" y="180" font-size="14.5" font-weight="700" fill="#166534" text-anchor="middle">второй узел той же зоны</text>
+  <text x="455" y="204" font-size="12" fill="#166534" text-anchor="middle">жив · принимает поды</text>
+  <rect x="350" y="222" width="210" height="86" rx="7" fill="#ffffff" stroke="#16a34a" stroke-width="1.5"/>
+  <text x="455" y="252" font-size="12.5" font-weight="700" fill="#166534" text-anchor="middle">поды переезжают сюда</text>
+  <text x="455" y="272" font-size="12" fill="#166534" text-anchor="middle">зональный PVC монтируется</text>
+  <text x="455" y="290" font-size="12" fill="#166534" text-anchor="middle">в той же зоне</text>
+
+  <line x1="304" y1="240" x2="324" y2="240" stroke="#16a34a" stroke-width="2" marker-end="url(#arrow-green)"/>
+
+  <!-- bottom notes inside zone -->
+  <text x="48" y="366" font-size="12.5" font-weight="700" fill="#0f172a">Primary в остановленной зоне?</text>
+  <text x="48" y="390" font-size="12" fill="#475569">Если под primary попал на узел, оператор или Patroni повышает реплику.</text>
+  <text x="48" y="412" font-size="12" fill="#475569">Запись возобновляется после переключения sync-роли и готовности нового primary.</text>
+  <text x="48" y="434" font-size="12" fill="#475569">Зональный PVC не меняет зону, поэтому переезд возможен только в пределах живой зоны.</text>
+  <text x="48" y="464" font-size="12" fill="#64748b">Отказ узла не равен отказу зоны: control plane и API server живы.</text>
+  <text x="48" y="486" font-size="12" fill="#64748b">auto_repair по умолчанию может пересоздать остановленную ВМ автоматически.</text>
+
+  <!-- other zones -->
+  <rect x="628" y="96" width="320" height="420" rx="11" fill="#ffffff" stroke="#dbe3ee"/>
+  <text x="788" y="128" font-size="17" font-weight="700" fill="#0f172a" text-anchor="middle">другие зоны</text>
+  <rect x="652" y="150" width="272" height="108" rx="9" fill="#f0fdf4" stroke="#86efac"/>
+  <text x="788" y="182" font-size="14" font-weight="700" fill="#166534" text-anchor="middle">здоровы</text>
+  <text x="788" y="206" font-size="12" fill="#166534" text-anchor="middle">поды вариантов остаются на месте</text>
+  <text x="788" y="226" font-size="12" fill="#166534" text-anchor="middle">репликация и кворум продолжаются</text>
+  <rect x="652" y="284" width="272" height="108" rx="9" fill="#f8fafc" stroke="#cbd5e1"/>
+  <text x="788" y="316" font-size="14" font-weight="700" fill="#0f172a" text-anchor="middle">что проверяется</text>
+  <text x="788" y="340" font-size="12" fill="#475569" text-anchor="middle">поды вернулись в Ready</text>
+  <text x="788" y="360" font-size="12" fill="#475569" text-anchor="middle">кворум Patroni / оператора сохранён</text>
+  <text x="788" y="380" font-size="12" fill="#475569" text-anchor="middle">новый primary и одна sync-реплика</text>
+  <rect x="652" y="418" width="272" height="68" rx="9" fill="#eff6ff" stroke="#93c5fd"/>
+  <text x="788" y="446" font-size="12.5" font-weight="700" fill="#1e3a8a" text-anchor="middle">RPO 0</text>
+  <text x="788" y="466" font-size="12" fill="#1e3a8a" text-anchor="middle">подтверждённые строки не теряются</text>
+
+  <text x="24" y="544" font-size="12" fill="#64748b">Подробности и команды — в docs/failover.md.</text>
+</svg>

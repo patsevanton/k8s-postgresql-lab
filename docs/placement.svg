@@ -1,0 +1,105 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1100 900" width="1100" height="900" font-family="'Segoe UI', Roboto, Helvetica, Arial, sans-serif">
+  <rect width="1100" height="900" fill="#f8fafc"/>
+
+  <text x="24" y="44" font-size="29" font-weight="700" fill="#0f172a">Размещение подов по зонам</text>
+  <text x="24" y="72" font-size="15" fill="#475569">Строгий зональный spread: по одному поду данных в каждой зоне. Поды пулеров — отдельные поды, кроме StackGres (sidecar).</text>
+
+  <text x="40" y="112" font-size="13" font-weight="700" fill="#64748b">ВАРИАНТ</text>
+  <text x="340" y="112" font-size="13" font-weight="700" fill="#64748b" text-anchor="middle">ЗОНА A</text>
+  <text x="630" y="112" font-size="13" font-weight="700" fill="#64748b" text-anchor="middle">ЗОНА D</text>
+  <text x="920" y="112" font-size="13" font-weight="700" fill="#64748b" text-anchor="middle">ЗОНА F</text>
+
+  <!-- cnpg -->
+  <g>
+    <rect x="24" y="126" width="1052" height="170" rx="11" fill="#ffffff" stroke="#dbe3ee"/>
+    <text x="42" y="158" font-size="17" font-weight="700" fill="#0f172a">cnpg</text>
+    <text x="42" y="180" font-size="12.5" fill="#64748b">CloudNativePG 1.31.0</text>
+    <text x="42" y="200" font-size="12.5" fill="#64748b">3 PostgreSQL + 3 pgBouncer</text>
+    <rect x="245" y="146" width="190" height="130" rx="8" fill="#f0fdf4" stroke="#86efac"/>
+    <text x="340" y="176" font-size="13.5" font-weight="700" fill="#166534" text-anchor="middle">cnpg-0 · primary</text>
+    <text x="340" y="200" font-size="12.5" fill="#475569" text-anchor="middle">PostgreSQL</text>
+    <rect x="265" y="216" width="150" height="40" rx="6" fill="#dbeafe" stroke="#93c5fd"/>
+    <text x="340" y="241" font-size="12" fill="#1e3a8a" text-anchor="middle">pgBouncer · пул 90</text>
+    <rect x="535" y="146" width="190" height="130" rx="8" fill="#ffffff" stroke="#cbd5e1"/>
+    <text x="630" y="176" font-size="13.5" font-weight="700" fill="#0f172a" text-anchor="middle">cnpg-1 · replica sync</text>
+    <text x="630" y="200" font-size="12.5" fill="#475569" text-anchor="middle">PostgreSQL</text>
+    <rect x="555" y="216" width="150" height="40" rx="6" fill="#dbeafe" stroke="#93c5fd"/>
+    <text x="630" y="241" font-size="12" fill="#1e3a8a" text-anchor="middle">pgBouncer · пул 90</text>
+    <rect x="825" y="146" width="190" height="130" rx="8" fill="#f8fafc" stroke="#cbd5e1"/>
+    <text x="920" y="176" font-size="13.5" font-weight="700" fill="#0f172a" text-anchor="middle">cnpg-2 · replica async</text>
+    <text x="920" y="200" font-size="12.5" fill="#475569" text-anchor="middle">PostgreSQL</text>
+    <rect x="845" y="216" width="150" height="40" rx="6" fill="#dbeafe" stroke="#93c5fd"/>
+    <text x="920" y="241" font-size="12" fill="#1e3a8a" text-anchor="middle">pgBouncer · пул 90</text>
+  </g>
+
+  <!-- zalando -->
+  <g>
+    <rect x="24" y="310" width="1052" height="170" rx="11" fill="#ffffff" stroke="#dbe3ee"/>
+    <text x="42" y="342" font-size="17" font-weight="700" fill="#0f172a">zalando</text>
+    <text x="42" y="364" font-size="12.5" fill="#64748b">Zalando 2.0.3 · Spilo + Patroni</text>
+    <text x="42" y="384" font-size="12.5" fill="#64748b">3 PostgreSQL + 3 pgBouncer</text>
+    <text x="42" y="406" font-size="11.5" fill="#b91c1c">пулер без зонального spread</text>
+    <rect x="245" y="330" width="190" height="130" rx="8" fill="#f0fdf4" stroke="#86efac"/>
+    <text x="340" y="360" font-size="13.5" font-weight="700" fill="#166534" text-anchor="middle">zalando-0 · primary</text>
+    <text x="340" y="384" font-size="12.5" fill="#475569" text-anchor="middle">PostgreSQL</text>
+    <rect x="265" y="400" width="150" height="40" rx="6" fill="#dbeafe" stroke="#93c5fd"/>
+    <text x="340" y="425" font-size="12" fill="#1e3a8a" text-anchor="middle">pgBouncer</text>
+    <rect x="535" y="330" width="190" height="130" rx="8" fill="#ffffff" stroke="#cbd5e1"/>
+    <text x="630" y="360" font-size="13.5" font-weight="700" fill="#0f172a" text-anchor="middle">zalando-1 · replica sync</text>
+    <text x="630" y="384" font-size="12.5" fill="#475569" text-anchor="middle">PostgreSQL</text>
+    <rect x="555" y="400" width="150" height="40" rx="6" fill="#dbeafe" stroke="#93c5fd"/>
+    <text x="630" y="425" font-size="12" fill="#1e3a8a" text-anchor="middle">pgBouncer</text>
+    <rect x="825" y="330" width="190" height="130" rx="8" fill="#f8fafc" stroke="#cbd5e1"/>
+    <text x="920" y="360" font-size="13.5" font-weight="700" fill="#0f172a" text-anchor="middle">zalando-2 · replica async</text>
+    <text x="920" y="384" font-size="12.5" fill="#475569" text-anchor="middle">PostgreSQL</text>
+    <rect x="845" y="400" width="150" height="40" rx="6" fill="#dbeafe" stroke="#93c5fd"/>
+    <text x="920" y="425" font-size="12" fill="#1e3a8a" text-anchor="middle">pgBouncer</text>
+  </g>
+
+  <!-- percona -->
+  <g>
+    <rect x="24" y="494" width="1052" height="170" rx="11" fill="#ffffff" stroke="#dbe3ee"/>
+    <text x="42" y="526" font-size="17" font-weight="700" fill="#0f172a">percona</text>
+    <text x="42" y="548" font-size="12.5" fill="#64748b">Percona 3.1.1 · PGO + Patroni</text>
+    <text x="42" y="568" font-size="12.5" fill="#64748b">3 PostgreSQL + 3 pgBouncer</text>
+    <text x="42" y="590" font-size="11.5" fill="#475569">пулер: anti-affinity по зоне</text>
+    <rect x="245" y="514" width="190" height="130" rx="8" fill="#f0fdf4" stroke="#86efac"/>
+    <text x="340" y="544" font-size="13" font-weight="700" fill="#166534" text-anchor="middle">percona-instance1-… · primary</text>
+    <text x="340" y="568" font-size="12.5" fill="#475569" text-anchor="middle">PostgreSQL</text>
+    <rect x="265" y="584" width="150" height="40" rx="6" fill="#dbeafe" stroke="#93c5fd"/>
+    <text x="340" y="609" font-size="12" fill="#1e3a8a" text-anchor="middle">pgBouncer</text>
+    <rect x="535" y="514" width="190" height="130" rx="8" fill="#ffffff" stroke="#cbd5e1"/>
+    <text x="630" y="544" font-size="13" font-weight="700" fill="#0f172a" text-anchor="middle">реплика · sync</text>
+    <text x="630" y="568" font-size="12.5" fill="#475569" text-anchor="middle">PostgreSQL</text>
+    <rect x="555" y="584" width="150" height="40" rx="6" fill="#dbeafe" stroke="#93c5fd"/>
+    <text x="630" y="609" font-size="12" fill="#1e3a8a" text-anchor="middle">pgBouncer</text>
+    <rect x="825" y="514" width="190" height="130" rx="8" fill="#f8fafc" stroke="#cbd5e1"/>
+    <text x="920" y="544" font-size="13" font-weight="700" fill="#0f172a" text-anchor="middle">реплика · async</text>
+    <text x="920" y="568" font-size="12.5" fill="#475569" text-anchor="middle">PostgreSQL</text>
+    <rect x="845" y="584" width="150" height="40" rx="6" fill="#dbeafe" stroke="#93c5fd"/>
+    <text x="920" y="609" font-size="12" fill="#1e3a8a" text-anchor="middle">pgBouncer</text>
+  </g>
+
+  <!-- stackgres -->
+  <g>
+    <rect x="24" y="678" width="1052" height="170" rx="11" fill="#ffffff" stroke="#dbe3ee"/>
+    <text x="42" y="710" font-size="17" font-weight="700" fill="#0f172a">stackgres</text>
+    <text x="42" y="732" font-size="12.5" fill="#64748b">StackGres 1.19.8 · Patroni</text>
+    <text x="42" y="752" font-size="12.5" fill="#64748b">3 пода с PgBouncer sidecar</text>
+    <rect x="245" y="698" width="190" height="130" rx="8" fill="#f0fdf4" stroke="#86efac"/>
+    <text x="340" y="728" font-size="13.5" font-weight="700" fill="#166534" text-anchor="middle">stackgres-0 · primary</text>
+    <text x="340" y="752" font-size="12.5" fill="#475569" text-anchor="middle">PostgreSQL</text>
+    <rect x="265" y="768" width="150" height="40" rx="6" fill="#dbeafe" stroke="#93c5fd"/>
+    <text x="340" y="793" font-size="11.5" fill="#1e3a8a" text-anchor="middle">Envoy → PgBouncer sidecar</text>
+    <rect x="535" y="698" width="190" height="130" rx="8" fill="#ffffff" stroke="#cbd5e1"/>
+    <text x="630" y="728" font-size="13.5" font-weight="700" fill="#0f172a" text-anchor="middle">stackgres-1 · replica sync</text>
+    <text x="630" y="752" font-size="12.5" fill="#475569" text-anchor="middle">PostgreSQL</text>
+    <text x="630" y="793" font-size="11.5" fill="#64748b" text-anchor="middle">PgBouncer sidecar</text>
+    <rect x="825" y="698" width="190" height="130" rx="8" fill="#f8fafc" stroke="#cbd5e1"/>
+    <text x="920" y="728" font-size="13.5" font-weight="700" fill="#0f172a" text-anchor="middle">stackgres-2 · replica async</text>
+    <text x="920" y="752" font-size="12.5" fill="#475569" text-anchor="middle">PostgreSQL</text>
+    <text x="920" y="793" font-size="11.5" fill="#64748b" text-anchor="middle">PgBouncer sidecar</text>
+  </g>
+
+  <text x="24" y="878" font-size="12.5" fill="#64748b">Поды операторов и мониторинга не показаны. Первичный и реплики могут поменяться ролями после failover — схема показывает штатную раскладку.</text>
+</svg>
