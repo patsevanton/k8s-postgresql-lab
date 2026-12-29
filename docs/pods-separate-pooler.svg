@@ -1,0 +1,83 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1020 570" width="1020" height="570" font-family="'Segoe UI', Roboto, Helvetica, Arial, sans-serif">
+  <defs>
+    <marker id="arrow-blue" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M0,0 L10,5 L0,10 z" fill="#2563eb"/>
+    </marker>
+    <marker id="arrow-slate" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M0,0 L10,5 L0,10 z" fill="#64748b"/>
+    </marker>
+  </defs>
+
+  <rect width="1020" height="570" fill="#f8fafc"/>
+
+  <text x="24" y="44" font-size="29" font-weight="700" fill="#0f172a">Расположение подов: cnpg, zalando, percona</text>
+  <text x="24" y="72" font-size="15" fill="#475569">Три пода с данными и три отдельных пода pgBouncer — всего 6 подов.</text>
+
+  <rect x="804" y="24" width="192" height="52" rx="10" fill="#eff6ff" stroke="#bfdbfe"/>
+  <text x="900" y="47" font-size="17" font-weight="700" fill="#1e40af" text-anchor="middle">6 подов</text>
+  <text x="900" y="65" font-size="11" fill="#1d4ed8" text-anchor="middle">3 данных + 3 pgBouncer</text>
+
+  <!-- pgbouncer pods -->
+  <text x="44" y="112" font-size="12.5" font-weight="700" fill="#64748b">ОТДЕЛЬНЫЕ ПОДЫ ПУЛЕРА · 3</text>
+
+  <g>
+    <rect x="44" y="126" width="284" height="104" rx="10" fill="#ffffff" stroke="#dbe3ee"/>
+    <text x="62" y="149" font-size="13.5" font-weight="700" fill="#0f172a">Под пулера · 1</text>
+    <rect x="64" y="162" width="244" height="50" rx="8" fill="#dbeafe" stroke="#93c5fd"/>
+    <text x="186" y="182" font-size="13.5" font-weight="700" fill="#1e3a8a" text-anchor="middle">pgbouncer</text>
+    <text x="186" y="199" font-size="11.5" fill="#1e3a8a" text-anchor="middle">контейнер пулера</text>
+  </g>
+  <g>
+    <rect x="368" y="126" width="284" height="104" rx="10" fill="#ffffff" stroke="#dbe3ee"/>
+    <text x="386" y="149" font-size="13.5" font-weight="700" fill="#0f172a">Под пулера · 2</text>
+    <rect x="388" y="162" width="244" height="50" rx="8" fill="#dbeafe" stroke="#93c5fd"/>
+    <text x="510" y="182" font-size="13.5" font-weight="700" fill="#1e3a8a" text-anchor="middle">pgbouncer</text>
+    <text x="510" y="199" font-size="11.5" fill="#1e3a8a" text-anchor="middle">контейнер пулера</text>
+  </g>
+  <g>
+    <rect x="692" y="126" width="284" height="104" rx="10" fill="#ffffff" stroke="#dbe3ee"/>
+    <text x="710" y="149" font-size="13.5" font-weight="700" fill="#0f172a">Под пулера · 3</text>
+    <rect x="712" y="162" width="244" height="50" rx="8" fill="#dbeafe" stroke="#93c5fd"/>
+    <text x="834" y="182" font-size="13.5" font-weight="700" fill="#1e3a8a" text-anchor="middle">pgbouncer</text>
+    <text x="834" y="199" font-size="11.5" fill="#1e3a8a" text-anchor="middle">контейнер пулера</text>
+  </g>
+
+  <!-- bus from pooler pods to data pods -->
+  <line x1="186" y1="230" x2="186" y2="256" stroke="#2563eb" stroke-width="1.8"/>
+  <line x1="510" y1="230" x2="510" y2="256" stroke="#2563eb" stroke-width="1.8"/>
+  <line x1="834" y1="230" x2="834" y2="256" stroke="#2563eb" stroke-width="1.8"/>
+  <line x1="186" y1="256" x2="834" y2="256" stroke="#2563eb" stroke-width="1.8"/>
+  <line x1="186" y1="256" x2="186" y2="290" stroke="#2563eb" stroke-width="1.8" marker-end="url(#arrow-blue)"/>
+  <line x1="510" y1="256" x2="510" y2="290" stroke="#2563eb" stroke-width="1.8" marker-end="url(#arrow-blue)"/>
+  <line x1="834" y1="256" x2="834" y2="290" stroke="#2563eb" stroke-width="1.8" marker-end="url(#arrow-blue)"/>
+
+  <!-- data pods -->
+  <text x="44" y="278" font-size="11.5" font-weight="700" fill="#64748b">ПОДЫ С ДАННЫМИ</text>
+
+  <g>
+    <rect x="44" y="292" width="284" height="126" rx="10" fill="#ffffff" stroke="#dbe3ee"/>
+    <text x="62" y="317" font-size="13.5" font-weight="700" fill="#0f172a">Под данных · primary</text>
+    <rect x="64" y="332" width="244" height="44" rx="8" fill="#f0fdf4" stroke="#86efac"/>
+    <text x="186" y="359" font-size="14" font-weight="700" fill="#166534" text-anchor="middle">PostgreSQL</text>
+    <text x="186" y="400" font-size="11.5" fill="#64748b" text-anchor="middle">PVC · yc-network-ssd</text>
+  </g>
+  <g>
+    <rect x="368" y="292" width="284" height="126" rx="10" fill="#ffffff" stroke="#dbe3ee"/>
+    <text x="386" y="317" font-size="13.5" font-weight="700" fill="#0f172a">Под данных · replica sync</text>
+    <rect x="388" y="332" width="244" height="44" rx="8" fill="#f8fafc" stroke="#cbd5e1"/>
+    <text x="510" y="359" font-size="14" font-weight="700" fill="#0f172a" text-anchor="middle">PostgreSQL</text>
+    <text x="510" y="400" font-size="11.5" fill="#64748b" text-anchor="middle">PVC · yc-network-ssd</text>
+  </g>
+  <g>
+    <rect x="692" y="292" width="284" height="126" rx="10" fill="#ffffff" stroke="#dbe3ee"/>
+    <text x="710" y="317" font-size="13.5" font-weight="700" fill="#0f172a">Под данных · replica async</text>
+    <rect x="712" y="332" width="244" height="44" rx="8" fill="#f8fafc" stroke="#cbd5e1"/>
+    <text x="834" y="359" font-size="14" font-weight="700" fill="#0f172a" text-anchor="middle">PostgreSQL</text>
+    <text x="834" y="400" font-size="11.5" fill="#64748b" text-anchor="middle">PVC · yc-network-ssd</text>
+  </g>
+
+  <text x="44" y="462" font-size="13" font-weight="700" fill="#0f172a">Отдельные поды пулера у каждого оператора свои:</text>
+  <text x="44" y="488" font-size="13" fill="#475569">cnpg — CR Pooler, 3 инстанса      ·      zalando — connectionPooler, 3 пода      ·      percona — proxy.pgBouncer, 3 пода</text>
+  <text x="44" y="520" font-size="12.5" fill="#64748b">Данные: primary и две реплики (sync и async), по одному PVC на под; поды ставятся по одному в зону.</text>
+  <text x="44" y="546" font-size="12.5" fill="#64748b">Поды операторов и мониторинга не показаны.</text>
+</svg>

@@ -8,12 +8,9 @@
 
 Четыре варианта — четыре оператора. [CloudNativePG](https://github.com/cloudnative-pg/cloudnative-pg), [Zalando](https://github.com/zalando/postgres-operator), [Percona](https://github.com/percona/percona-postgresql-operator) и [StackGres](https://github.com/ongres/stackgres) управляют кластером через CR (Custom Resource) и переключают лидера сами. Пулер есть у всех четырёх, и у каждого он родной: отдельный CR `Pooler` у CloudNativePG, секция `connectionPooler` в CR кластера у Zalando, `proxy.pgBouncer` у Percona и sidecar `pgbouncer` в поде с базой у StackGres.
 
-| Вариант | Поды с данными | Всего подов |
-|---|---|---|
-| [`cnpg`](https://github.com/cloudnative-pg/cloudnative-pg) — оператор CloudNativePG 1.31.0 | 3 | 6 (3 PostgreSQL + 3 pgBouncer) |
-| [`zalando`](https://github.com/zalando/postgres-operator) — оператор Zalando 2.0.3, Spilo + Patroni | 3 | 6 (3 PostgreSQL + 3 pgBouncer) |
-| [`percona`](https://github.com/percona/percona-postgresql-operator) — оператор Percona 3.1.1, PGO-форк + Patroni | 3 | 6 (3 PostgreSQL + 3 pgBouncer) |
-| [`stackgres`](https://github.com/ongres/stackgres) — оператор StackGres 1.19.8, Patroni + sidecar-контейнеры | 3 | 3 (PgBouncer и служебные контейнеры в поде с базой) |
+![Расположение подов: cnpg, zalando, percona — 3 пода с данными и 3 отдельных пода pgBouncer](docs/pods-separate-pooler.svg)
+
+![Расположение подов: stackgres — 3 пода, pgBouncer и служебные контейнеры внутри пода](docs/pods-stackgres.svg)
 
 У всех четырёх вариантов три пода с данными (primary и две реплики), автоfailover и pgBouncer. Версии PostgreSQL в стенде: у `cnpg` — 18.7, у `zalando` — 18.3 ([Spilo](https://github.com/zalando/spilo) 18:4.1-p2; у вендора открыт [запрос на обновление образа](https://github.com/zalando/spilo/issues/1244)), у `percona` — 18.7.1, у `stackgres` — 18.7. Строгий зональный spread для подов с данными задан в CR у всех четырёх вариантов (`topologySpreadConstraints`). Класс хранения задан явно — `yc-network-ssd`; образы закреплены тегом или digest.
 
