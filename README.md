@@ -8,7 +8,7 @@ Terraform поднимает управляемый кластер в Yandex Clo
 
 ## Что разворачивается
 
-У PostgreSQL нет официального Helm-чарта, а community-чарты не закрывают нужные сценарии отказоустойчивости, поэтому стенд сравнивает четыре операторских решения. [CloudNativePG](https://github.com/cloudnative-pg/cloudnative-pg), [Zalando](https://github.com/zalando/postgres-operator), [Percona](https://github.com/percona/percona-postgresql-operator) и [StackGres](https://github.com/ongres/stackgres) управляют кластером через CR (Custom Resource) и переключают лидера сами. У каждого оператора свой пулер: отдельный CR `Pooler` у CloudNativePG, секция `connectionPooler` в CR кластера у Zalando, `proxy.pgBouncer` у Percona и sidecar `pgbouncer` в поде с базой у StackGres.
+У PostgreSQL нет официального Helm-чарта, а community-чарты не закрывают нужные сценарии отказоустойчивости, поэтому стенд сравнивает четыре операторских решения. Все 4 варианта управляют кластером через собственные CRD и переключают лидера сами.
 
 ![Расположение подов: cnpg, zalando, percona — 3 пода с данными и 3 отдельных пода pgBouncer](docs/pods-separate-pooler.svg)
 
