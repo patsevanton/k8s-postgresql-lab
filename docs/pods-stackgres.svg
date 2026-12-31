@@ -37,7 +37,7 @@
     <line x1="174" y1="298" x2="174" y2="310" stroke="#64748b" stroke-width="1.8" marker-end="url(#arrow-slate)"/>
 
     <rect x="44" y="312" width="260" height="54" rx="7" fill="#f8fafc" stroke="#cbd5e1"/>
-    <text x="174" y="343" font-size="14" font-weight="700" fill="#0f172a" text-anchor="middle">PostgreSQL 18.7</text>
+    <text x="174" y="343" font-size="14" font-weight="700" fill="#0f172a" text-anchor="middle">PostgreSQL</text>
 
     <rect x="44" y="378" width="260" height="40" rx="7" fill="#f8fafc" stroke="#cbd5e1"/>
     <text x="174" y="403" font-size="12.5" font-weight="700" fill="#475569" text-anchor="middle">Patroni</text>
@@ -63,7 +63,7 @@
     <line x1="510" y1="298" x2="510" y2="310" stroke="#2563eb" stroke-width="1.8" marker-end="url(#arrow-blue)"/>
 
     <rect x="380" y="312" width="260" height="54" rx="7" fill="#f0fdf4" stroke="#86efac"/>
-    <text x="510" y="343" font-size="14" font-weight="700" fill="#166534" text-anchor="middle">PostgreSQL 18.7</text>
+    <text x="510" y="343" font-size="14" font-weight="700" fill="#166534" text-anchor="middle">PostgreSQL</text>
 
     <rect x="380" y="378" width="260" height="40" rx="7" fill="#f8fafc" stroke="#cbd5e1"/>
     <text x="510" y="403" font-size="12.5" font-weight="700" fill="#475569" text-anchor="middle">Patroni</text>
@@ -89,7 +89,7 @@
     <line x1="846" y1="298" x2="846" y2="310" stroke="#64748b" stroke-width="1.8" marker-end="url(#arrow-slate)"/>
 
     <rect x="716" y="312" width="260" height="54" rx="7" fill="#f8fafc" stroke="#cbd5e1"/>
-    <text x="846" y="343" font-size="14" font-weight="700" fill="#0f172a" text-anchor="middle">PostgreSQL 18.7</text>
+    <text x="846" y="343" font-size="14" font-weight="700" fill="#0f172a" text-anchor="middle">PostgreSQL</text>
 
     <rect x="716" y="378" width="260" height="40" rx="7" fill="#f8fafc" stroke="#cbd5e1"/>
     <text x="846" y="403" font-size="12.5" font-weight="700" fill="#475569" text-anchor="middle">Patroni</text>
