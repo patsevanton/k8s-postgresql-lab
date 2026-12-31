@@ -2,7 +2,7 @@
 
 ## Введение
 
-Как PostgreSQL в Kubernetes переживает отказ primary, узла и зоны, сколько длится восстановление записи и что происходит с подтверждёнными транзакциями? Чтобы ответить на эти вопросы, мы сравнили четыре оператора — [CloudNativePG](https://github.com/cloudnative-pg/cloudnative-pg), [Zalando](https://github.com/zalando/postgres-operator) ([Spilo](https://github.com/zalando/spilo) + [Patroni](https://github.com/patroni/patroni)), [Percona](https://github.com/percona/percona-postgresql-operator) (PGO + Patroni) и [StackGres](https://github.com/ongres/stackgres) (Patroni + PgBouncer и служебные sidecar).
+Как PostgreSQL в Kubernetes переживает отказ primary, узла и зоны, сколько длится восстановление записи и что происходит с подтверждёнными транзакциями? Чтобы ответить на эти вопросы, я сравнил четыре оператора — [CloudNativePG](https://github.com/cloudnative-pg/cloudnative-pg), [Zalando](https://github.com/zalando/postgres-operator) ([Spilo](https://github.com/zalando/spilo) + [Patroni](https://github.com/patroni/patroni)), [Percona](https://github.com/percona/percona-postgresql-operator) (PGO + Patroni) и [StackGres](https://github.com/ongres/stackgres) (Patroni + PgBouncer и служебные sidecar).
 
 Terraform поднимает управляемый кластер в Yandex Cloud. Все четыре варианта разворачиваются Helm-чартами и CR-манифестами одновременно на одних и тех же узлах и проходят одинаковые проверки: функциональность, отказ primary, узла и зоны, плановое обслуживание, деградацию сети, работу пулера и нагрузочные профили. Сравниваются не только отказоустойчивость, но и актуальность версий, потребление ресурсов, пропускная способность, задержки, бэкап и PITR на БД 50 ГиБ.
 
@@ -50,7 +50,7 @@ Terraform поднимает управляемый кластер в Yandex Clo
 
 ### Функциональность и версия
 
-Проверяем версии сервера (`SHOW server_version`), параметры из манифестов (`shared_buffers = 1GB`, `max_connections = 400`, строгий синхронный режим ровно на одну реплику), запись и чтение через под, сервис primary и pgBouncer, роль primary и метки подов. Отдельно сравниваем версии PostgreSQL и операторов в стенде и у upstream. Команды и таблица версий — в [docs/failover.md](docs/failover.md#функциональность-и-версия), даты релизов — в разделе [«Актуальность версий»](docs/failover.md#актуальность-версий).
+Проверяю версии сервера (`SHOW server_version`), параметры из манифестов (`shared_buffers = 1GB`, `max_connections = 400`, строгий синхронный режим ровно на одну реплику), запись и чтение через под, сервис primary и pgBouncer, роль primary и метки подов. Отдельно сравниваю версии PostgreSQL и операторов в стенде и у upstream. Команды и таблица версий — в [docs/failover.md](docs/failover.md#функциональность-и-версия), даты релизов — в разделе [«Актуальность версий»](docs/failover.md#актуальность-версий).
 
 **Вывод:** PostgreSQL 18.7 работает у CloudNativePG 1.31.0, Percona 3.1.1 и StackGres 1.19.8; отстаёт только Zalando 2.0.3 — его образ [Spilo](https://github.com/zalando/spilo) (`spilo-18:4.1-p2`) собран с PostgreSQL 18.3, отдельного тега на 18.7 у вендора нет ([#1244](https://github.com/zalando/spilo/issues/1244)). У всех четырёх в `pg_stat_replication` одна `sync`- и одна `async`-реплика.
 
@@ -68,13 +68,13 @@ Terraform поднимает управляемый кластер в Yandex Clo
 
 #### Сохранность записей
 
-Отдельно проверяем, теряются ли подтверждённые записи при отказе primary под нагрузкой: `run.py rpo` держит постоянные соединения и сверяет подтверждённый `seq` с фактически записанным; то же в `run.py pool-mode`.
+Отдельно проверяю, теряются ли подтверждённые записи при отказе primary под нагрузкой: `run.py rpo` держит постоянные соединения и сверяет подтверждённый `seq` с фактически записанным; то же в `run.py pool-mode`.
 
 **Вывод:** подтверждённые записи не теряются (`lost_total = 0`), у Percona в `rpo` 7 записей попали в `in_doubt`, но фактически сохранились. Строгий sync останавливает запись без sync-реплики; RPO 0 — контракт клиента, а не свойство кластера: `SET synchronous_commit = local` или `off` позволяет закоммитить, не дождавшись sync-реплики. Границу показывает `run.py sync-commit` (у CloudNativePG `ALTER SYSTEM` запрещён, поэтому остановку записи там показать нельзя). Подробности — в [docs/failover.md](docs/failover.md#отказ-пода-узла-и-зоны) и [docs/backups.md](docs/backups.md).
 
 #### Отказ узла
 
-Останавливаем одну ВМ с узлом Kubernetes (`yc compute instance stop`), когда второй узел в той же зоне остаётся жив. Тест фиксирует переезд подов, кворум Patroni/оператора и переключение primary.
+Останавливаю одну ВМ с узлом Kubernetes (`yc compute instance stop`), когда второй узел в той же зоне остаётся жив. Тест фиксирует переезд подов, кворум Patroni/оператора и переключение primary.
 
 ![Отказ узла: под переезжает в свою же зону](docs/node-failure.svg)
 
@@ -82,7 +82,7 @@ Terraform поднимает управляемый кластер в Yandex Clo
 
 #### Отказ зоны
 
-Проверяем полную потерю зоны: живых узлов для переезда подов с зональными PVC не остаётся. Сценарий `run.py zone-outage --zone ru-central1-a --variants <v>` выключает `auto_repair`, останавливает ВМ узлов зоны, пишет через сервис primary, фиксирует `Pending`, потери и состояние кворума, затем возвращает зону.
+Проверяю полную потерю зоны: живых узлов для переезда подов с зональными PVC не остаётся. Сценарий `run.py zone-outage --zone ru-central1-a --variants <v>` выключает `auto_repair`, останавливает ВМ узлов зоны, пишет через сервис primary, фиксирует `Pending`, потери и состояние кворума, затем возвращает зону.
 
 ![Отказ зоны: PVC ждёт возврата зоны](docs/zone-failure.svg)
 
@@ -90,13 +90,13 @@ Terraform поднимает управляемый кластер в Yandex Clo
 
 #### Плановое обслуживание: drain узла
 
-Проверяем, как операторы ведут себя при `kubectl drain` и что защищает PDB. Тест `run.py drain` реально вытесняет поды с каждого узла.
+Проверяю, как операторы ведут себя при `kubectl drain` и что защищает PDB. Тест `run.py drain` реально вытесняет поды с каждого узла.
 
 **Вывод:** у CloudNativePG и Zalando PDB лидера запрещает вытеснение (`disruptionsAllowed: 0`), поэтому `drain` узла с primary встаёт и требует предварительного switchover; у Percona (`minAvailable: 1` на три пода) и StackGres (`maxUnavailable: 1` отдельным манифестом) eviction разрешён и лидера переключает Patroni. У пулеров бюджет `maxUnavailable: 1` во всех четырёх вариантах. PDB ограничивает только добровольное вытеснение и не участвует в отказе зоны. Подробности — в [docs/failover.md](docs/failover.md#результаты-прогона).
 
 ### Деградация сети и отставание реплик
 
-Между primary и репликами добавляем задержку (`run.py lag-failover --delay 300ms`, `NetworkChaos` `delay`), отдельно проверяем сетевую изоляцию подов зоны.
+Между primary и репликами добавляю задержку (`run.py lag-failover --delay 300ms`, `NetworkChaos` `delay`), отдельно проверяю сетевую изоляцию подов зоны.
 
 **Вывод:** при задержке 300 мс у `cnpg` максимальный `replay_lag` 0,98 с, окно записи 51,3 с, восстановление 127,1 с, потерь 0; у `zalando` максимум 1,22 с, окно записи 25,0 с, восстановление 48,1 с, 41 ошибка `read_only`, потерь 0. Порог Patroni `maximum_lag_on_failover` (1 MiB) за 60 с задержки не превышен — чтобы воспроизвести отказ повышения, нужен больший лаг или потери пакетов. При `zone-partition` запись восстанавливается после снятия правил, двух primary нет. Подробности — в [docs/failover.md](docs/failover.md#деградация-сети-и-отставание-реплик).
 
@@ -108,7 +108,7 @@ Terraform поднимает управляемый кластер в Yandex Clo
 
 ### Режим пулера: session и transaction
 
-Проверяем, не становится ли пулер узким местом и что меняет `transaction`. Базовый прогон идёт в `session`; флаг `--pool-mode` патчит CR, перезапускает пулер и сравнивает TPS, задержки и число серверных соединений (`run.py load --load-profile business`).
+Проверяю, не становится ли пулер узким местом и что меняет `transaction`. Базовый прогон идёт в `session`; флаг `--pool-mode` патчит CR, перезапускает пулер и сравнивает TPS, задержки и число серверных соединений (`run.py load --load-profile business`).
 
 **Вывод:** пропускной способности пулер не добавляет: путь через pgBouncer даёт +1,5–4 % у CloudNativePG и Percona и −2,5 % у Zalando, у StackGres оба пути совпадают. В режиме `session` пул обязан покрывать всех клиентов — 270 серверных соединений на вариант; в `transaction` бизнес-транзакции дают практически тот же TPS (разница 0,7–6,7 %), а пул 30–40 серверных соединений на под обслуживает 240 клиентов (при 20 TPS падает на 24–42 %). У `transaction` есть цена: состояние остаётся на серверном соединении (`server_reset_query_always = 0`), и следующий клиент видит временную таблицу, курсор `WITH HOLD`, подготовленный запрос и `LISTEN`-канал. Отдельно видно окно восстановления Percona: с `server_login_retry: "1"` запись через пулер всё равно восстанавливается позже прямого сервиса, пока upstream не заменит ретрай на `RECONNECT` по колбэку Patroni. Подробности — в [docs/benchmarks.md](docs/benchmarks.md#бизнес-транзакции-в-session-и-transaction) и [docs/failover.md](docs/failover.md#режим-пулера-session-и-transaction).
 
@@ -120,7 +120,7 @@ Terraform поднимает управляемый кластер в Yandex Clo
 
 ### Пропускная способность и задержка
 
-На одинаковом профиле измеряем, какой оператор быстрее и где упирается стенд: `run.py load` запускает `pgbench` с постоянными соединениями с пяти генераторов (240 клиентов, 600 секунд, payload 4096 Б) по путям `service` и `pgbouncer`.
+На одинаковом профиле измеряю, какой оператор быстрее и где упирается стенд: `run.py load` запускает `pgbench` с постоянными соединениями с пяти генераторов (240 клиентов, 600 секунд, payload 4096 Б) по путям `service` и `pgbouncer`.
 
 | Вариант | TPS `service` | TPS `pgbouncer` |
 |---|---|---|
