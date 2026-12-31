@@ -2,7 +2,7 @@
 
 Ручные сценарии выше зависят от человека. [Chaos Mesh](https://github.com/chaos-mesh/chaos-mesh) делает отказы воспроизводимыми: эксперимент — это CR с selector, duration и статусом. Установка чарта (namespace-scoped режим для `postgresql-lab-a` на containerd), values и детали обёртки лежат в [`chaos/README.md`](../chaos/README.md).
 
-| Сценарий | Команда | Что проверяем | Критерий |
+| Сценарий | Команда | Что проверяет | Критерий |
 |---|---|---|---|
 | убить primary | `./chaos/run.sh pod-kill cnpg` | выборы, переподключение клиентов, RPO | первая запись через сервис, нет двух primary |
 | под недоступен | `./chaos/run.sh pod-failure zalando 60s` | readiness, Lease/DCS, поведение пулера | кластер возвращается, нет split-brain |
