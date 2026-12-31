@@ -2,11 +2,13 @@
 
 ## Введение
 
-В этой статье тестируются решения для запуска PostgreSQL в Kubernetes на отказоустойчивость. Рассматриваются четыре оператора — [CloudNativePG](https://github.com/cloudnative-pg/cloudnative-pg), [Zalando](https://github.com/zalando/postgres-operator) ([Spilo](https://github.com/zalando/spilo) + [Patroni](https://github.com/patroni/patroni)), [Percona](https://github.com/percona/percona-postgresql-operator) (PGO + Patroni) и [StackGres](https://github.com/ongres/stackgres) (Patroni + PgBouncer и служебные sidecar). Terraform поднимает управляемый кластер в Yandex Cloud, а четыре варианта разворачиваются Helm-чартами и CR-манифестами одновременно на одних и тех же узлах, и дальше каждый проходит одинаковые проверки: функциональность, отказ primary, отказ узла и зоны, плановое обслуживание, деградация сети, пулер и нагрузочные профили. Кроме отказоустойчивости, варианты сравниваются по актуальности версий, потреблению ресурсов, пропускной способности, задержкам, бэкапу и PITR на БД 50 ГиБ.
+Как PostgreSQL в Kubernetes переживает отказ primary, узла и зоны, сколько длится восстановление записи и что происходит с подтверждёнными транзакциями? Чтобы ответить на эти вопросы, мы сравнили четыре оператора — [CloudNativePG](https://github.com/cloudnative-pg/cloudnative-pg), [Zalando](https://github.com/zalando/postgres-operator) ([Spilo](https://github.com/zalando/spilo) + [Patroni](https://github.com/patroni/patroni)), [Percona](https://github.com/percona/percona-postgresql-operator) (PGO + Patroni) и [StackGres](https://github.com/ongres/stackgres) (Patroni + PgBouncer и служебные sidecar).
+
+Terraform поднимает управляемый кластер в Yandex Cloud. Все четыре варианта разворачиваются Helm-чартами и CR-манифестами одновременно на одних и тех же узлах и проходят одинаковые проверки: функциональность, отказ primary, узла и зоны, плановое обслуживание, деградацию сети, работу пулера и нагрузочные профили. Сравниваются не только отказоустойчивость, но и актуальность версий, потребление ресурсов, пропускная способность, задержки, бэкап и PITR на БД 50 ГиБ.
 
 ## Что разворачивается
 
-Четыре варианта — четыре оператора. [CloudNativePG](https://github.com/cloudnative-pg/cloudnative-pg), [Zalando](https://github.com/zalando/postgres-operator), [Percona](https://github.com/percona/percona-postgresql-operator) и [StackGres](https://github.com/ongres/stackgres) управляют кластером через CR (Custom Resource) и переключают лидера сами. Пулер есть у всех четырёх, и у каждого он родной: отдельный CR `Pooler` у CloudNativePG, секция `connectionPooler` в CR кластера у Zalando, `proxy.pgBouncer` у Percona и sidecar `pgbouncer` в поде с базой у StackGres.
+[CloudNativePG](https://github.com/cloudnative-pg/cloudnative-pg), [Zalando](https://github.com/zalando/postgres-operator), [Percona](https://github.com/percona/percona-postgresql-operator) и [StackGres](https://github.com/ongres/stackgres) управляют кластером через CR (Custom Resource) и переключают лидера сами. У каждого оператора свой пулер: отдельный CR `Pooler` у CloudNativePG, секция `connectionPooler` в CR кластера у Zalando, `proxy.pgBouncer` у Percona и sidecar `pgbouncer` в поде с базой у StackGres.
 
 ![Расположение подов: cnpg, zalando, percona — 3 пода с данными и 3 отдельных пода pgBouncer](docs/pods-separate-pooler.svg)
 
@@ -16,9 +18,9 @@
 
 ![Размещение подов по зонам](docs/placement.svg)
 
-Режим `session` выбран для одинаковых условий замера: 240 клиентов нагрузочного профиля требуют пул не меньше числа клиентов, во всех вариантах пул задан про запас — 270 серверных соединений. `transaction` даёт настоящее мультиплексирование, но ломает состояние сессии и подготовленные выражения — это отдельный сценарий. Подробности о составе подов, spread, PDB и ресурсах — в [docs/failover.md](docs/failover.md#отказ-пода-узла-и-зоны).
+Для одинаковых условий замера выбран режим `session`: 240 клиентов нагрузочного профиля требуют пул не меньше числа клиентов, поэтому во всех вариантах пул задан про запас — 270 серверных соединений. `transaction` даёт настоящее мультиплексирование, но ломает состояние сессии и подготовленные выражения — это отдельный сценарий. Подробности о составе подов, spread, PDB и ресурсах — в [docs/failover.md](docs/failover.md#отказ-пода-узла-и-зоны).
 
-[Bitnami-чарты](https://github.com/bitnami/charts/tree/main/bitnami/postgresql) в стенд сознательно не входят: их образы публикуются только как `latest`, без неизменяемых версий в основном репозитории. [CloudPirates](https://github.com/CloudPirates-io/helm-charts/tree/main/charts/postgres) не форк [Bitnami](https://github.com/bitnami/charts/tree/main/bitnami/postgresql) и работает на официальном образе `docker.io/postgres`, но исключён по другой причине: повторяет профиль `bitnami/postgresql` без failover (см. [docs/untested.md](docs/untested.md)).
+[Bitnami-чарты](https://github.com/bitnami/charts/tree/main/bitnami/postgresql) в стенд не входят: их образы публикуются только как `latest`, без неизменяемых версий в основном репозитории. [CloudPirates](https://github.com/CloudPirates-io/helm-charts/tree/main/charts/postgres) не форк [Bitnami](https://github.com/bitnami/charts/tree/main/bitnami/postgresql) и работает на официальном образе `docker.io/postgres`, но исключён по другой причине: повторяет профиль `bitnami/postgresql` без failover (см. [docs/untested.md](docs/untested.md)).
 
 ## Стенд
 
@@ -48,17 +50,17 @@
 
 ### Функциональность и версия
 
-Проверялись версии сервера (`SHOW server_version`), параметры из манифестов (`shared_buffers = 1GB`, `max_connections = 400`, строгий синхронный режим ровно на одну реплику), запись и чтение через под, сервис primary и pgBouncer, роль primary и метки подов. Также сверялись версии PostgreSQL и операторов в стенде и у upstream. Команды и таблица версий — в [docs/failover.md](docs/failover.md#функциональность-и-версия), таблица версий и дат релизов — в [docs/failover.md](docs/failover.md#актуальность-версий).
+Проверяем версии сервера (`SHOW server_version`), параметры из манифестов (`shared_buffers = 1GB`, `max_connections = 400`, строгий синхронный режим ровно на одну реплику), запись и чтение через под, сервис primary и pgBouncer, роль primary и метки подов. Отдельно сравниваем версии PostgreSQL и операторов в стенде и у upstream. Команды и таблица версий — в [docs/failover.md](docs/failover.md#функциональность-и-версия), даты релизов — в разделе [«Актуальность версий»](docs/failover.md#актуальность-версий).
 
 **Вывод:** PostgreSQL 18.7 работает у CloudNativePG 1.31.0, Percona 3.1.1 и StackGres 1.19.8; отстаёт только Zalando 2.0.3 — его образ [Spilo](https://github.com/zalando/spilo) (`spilo-18:4.1-p2`) собран с PostgreSQL 18.3, отдельного тега на 18.7 у вендора нет ([#1244](https://github.com/zalando/spilo/issues/1244)). У всех четырёх в `pg_stat_replication` одна `sync`- и одна `async`-реплика.
 
 ### Отказ пода, узла и зоны
 
-Отказ пода, узла и зоны — разные события, и данные с кворумом переживают их по-разному. Сводная таблица сценариев и ожидаемого поведения — в [docs/failover.md](docs/failover.md#отказ-пода-узла-и-зоны).
+Отказ пода, узла и зоны — разные события, и кластер ведёт себя в них по-разному. Сводная таблица сценариев и ожидаемого поведения — в [docs/failover.md](docs/failover.md#отказ-пода-узла-и-зоны).
 
 #### Отказ пода primary
 
-Проверялось, как быстро выбирается новый primary и проходит первая подтверждённая запись при удалении пода primary: `run.py failover`, `run.py pool-mode`, `run.py rpo` и `run.py sync-failover` удаляют primary или sync-реплику и сверяют подтверждённые строки с фактически записанными по ledger'у.
+Сценарии измеряют, как быстро выбирается новый primary и проходит первая подтверждённая запись при удалении пода primary: `run.py failover`, `run.py pool-mode`, `run.py rpo` и `run.py sync-failover` удаляют primary или sync-реплику и сверяют подтверждённые строки с фактически записанными по ledger'у.
 
 ![Отказ primary: новая запись и RPO](docs/failover-primary.svg)
 
@@ -66,13 +68,13 @@
 
 #### Сохранность записей
 
-Проверялось, теряются ли подтверждённые записи при отказе primary под нагрузкой: `run.py rpo` держит постоянные соединения и сверяет подтверждённый `seq` с фактически записанным; то же в `run.py pool-mode`.
+Отдельно проверяем, теряются ли подтверждённые записи при отказе primary под нагрузкой: `run.py rpo` держит постоянные соединения и сверяет подтверждённый `seq` с фактически записанным; то же в `run.py pool-mode`.
 
 **Вывод:** подтверждённые записи не теряются (`lost_total = 0`), у Percona в `rpo` 7 записей попали в `in_doubt`, но фактически сохранились. Строгий sync останавливает запись без sync-реплики; RPO 0 — контракт клиента, а не свойство кластера: `SET synchronous_commit = local` или `off` позволяет закоммитить, не дождавшись sync-реплики. Границу показывает `run.py sync-commit` (у CloudNativePG `ALTER SYSTEM` запрещён, поэтому остановку записи там показать нельзя). Подробности — в [docs/failover.md](docs/failover.md#отказ-пода-узла-и-зоны) и [docs/backups.md](docs/backups.md).
 
 #### Отказ узла
 
-Проверялось поведение при остановке одной ВМ с узлом Kubernetes (`yc compute instance stop`), когда второй узел в той же зоне остаётся жив. Тест фиксирует переезд подов, кворум Patroni/оператора и переключение primary.
+Останавливаем одну ВМ с узлом Kubernetes (`yc compute instance stop`), когда второй узел в той же зоне остаётся жив. Тест фиксирует переезд подов, кворум Patroni/оператора и переключение primary.
 
 ![Отказ узла: под переезжает в свою же зону](docs/node-failure.svg)
 
@@ -80,7 +82,7 @@
 
 #### Отказ зоны
 
-Проверялось, переживают ли варианты полную потерю зоны, где не остаётся живых узлов для переезда подов с зональными PVC. Сценарий `run.py zone-outage --zone ru-central1-a --variants <v>` выключает `auto_repair`, останавливает ВМ узлов зоны, пишет через сервис primary, фиксирует `Pending`, потери и состояние кворума, затем возвращает зону.
+Проверяем полную потерю зоны: живых узлов для переезда подов с зональными PVC не остаётся. Сценарий `run.py zone-outage --zone ru-central1-a --variants <v>` выключает `auto_repair`, останавливает ВМ узлов зоны, пишет через сервис primary, фиксирует `Pending`, потери и состояние кворума, затем возвращает зону.
 
 ![Отказ зоны: PVC ждёт возврата зоны](docs/zone-failure.svg)
 
@@ -88,37 +90,37 @@
 
 #### Плановое обслуживание: drain узла
 
-Проверялось, как операторы ведут себя при `kubectl drain` и что защищает PDB. Тест `run.py drain` реально вытесняет поды с каждого узла.
+Проверяем, как операторы ведут себя при `kubectl drain` и что защищает PDB. Тест `run.py drain` реально вытесняет поды с каждого узла.
 
 **Вывод:** у CloudNativePG и Zalando PDB лидера запрещает вытеснение (`disruptionsAllowed: 0`), поэтому `drain` узла с primary встаёт и требует предварительного switchover; у Percona (`minAvailable: 1` на три пода) и StackGres (`maxUnavailable: 1` отдельным манифестом) eviction разрешён и лидера переключает Patroni. У пулеров бюджет `maxUnavailable: 1` во всех четырёх вариантах. PDB ограничивает только добровольное вытеснение и не участвует в отказе зоны. Подробности — в [docs/failover.md](docs/failover.md#результаты-прогона).
 
 ### Деградация сети и отставание реплик
 
-Проверялось поведение при деградации сети между primary и репликами (`run.py lag-failover --delay 300ms`, `NetworkChaos` `delay`) и при сетевой изоляции подов зоны.
+Между primary и репликами добавляем задержку (`run.py lag-failover --delay 300ms`, `NetworkChaos` `delay`), отдельно проверяем сетевую изоляцию подов зоны.
 
 **Вывод:** при задержке 300 мс у `cnpg` максимальный `replay_lag` 0,98 с, окно записи 51,3 с, восстановление 127,1 с, потерь 0; у `zalando` максимум 1,22 с, окно записи 25,0 с, восстановление 48,1 с, 41 ошибка `read_only`, потерь 0. Порог Patroni `maximum_lag_on_failover` (1 MiB) за 60 с задержки не превышен — чтобы воспроизвести отказ повышения, нужен больший лаг или потери пакетов. При `zone-partition` запись восстанавливается после снятия правил, двух primary нет. Подробности — в [docs/failover.md](docs/failover.md#деградация-сети-и-отставание-реплик).
 
 ### Длительный soak
 
-Проверялось накопление проблем на серии отказов: `run.py soak` удаляет primary каждые `--kill-interval` и считает распределение времени восстановления, `Pending`-поды, рестарты и потери по ledger'у.
+Серия отказов нужна, чтобы проверить накопление проблем: `run.py soak` удаляет primary каждые `--kill-interval` и считает распределение времени восстановления, `Pending`-поды, рестарты и потери по ledger'у.
 
 **Вывод:** на проверочном прогоне `cnpg --duration 240s --kill-interval 60s` — две смены лидера, первая запись p50 51,3 с / max 60,4 с, готовность p50 135,4 с / max 180,4 с, WAL 800 MB, потерь 0, после последнего цикла `Pending` пуст. Для вывода о накоплении проблем нужен прогон на 30–60 минут. Без WAL-архива длинный soak у CloudNativePG и Zalando может остаться с нездоровой репликой после `pg_rewind` — нужен бэкап/WAL-архив или пересоздание PVC реплики. Подробности — в [docs/failover.md](docs/failover.md#длительный-soak).
 
 ### Режим пулера: session и transaction
 
-Проверялось, не становится ли пулер узким местом и что меняет `transaction`. Базовый прогон идёт в `session`; флаг `--pool-mode` патчит CR, перезапускает пулер и сравнивает TPS, задержки и число серверных соединений (`run.py load --load-profile business`).
+Проверяем, не становится ли пулер узким местом и что меняет `transaction`. Базовый прогон идёт в `session`; флаг `--pool-mode` патчит CR, перезапускает пулер и сравнивает TPS, задержки и число серверных соединений (`run.py load --load-profile business`).
 
-**Вывод:** пропускной способности пулер не добавляет: путь через pgBouncer даёт +1,5–4 % у CloudNativePG и Percona и −2,5 % у Zalando, у StackGres оба пути совпадают. В режиме `session` пул обязан покрывать всех клиентов — 270 серверных соединений на вариант; в `transaction` бизнес-транзакции дают практически тот же TPS (разница 0,7–6,7 %), а пул 30–40 серверных соединений на под обслуживает 240 клиентов (при 20 TPS падает на 24–42 %). Цена `transaction` — не пропускная способность, а семантика: состояние остаётся на серверном соединении (`server_reset_query_always = 0`), и следующий клиент видит временную таблицу, курсор `WITH HOLD`, подготовленный запрос и `LISTEN`-канал. Отдельно видно окно восстановления Percona: с `server_login_retry: "1"` запись через пулер всё равно восстанавливается позже прямого сервиса, пока upstream не заменит ретрай на `RECONNECT` по колбэку Patroni. Подробности — в [docs/benchmarks.md](docs/benchmarks.md#бизнес-транзакции-в-session-и-transaction) и [docs/failover.md](docs/failover.md#режим-пулера-session-и-transaction).
+**Вывод:** пропускной способности пулер не добавляет: путь через pgBouncer даёт +1,5–4 % у CloudNativePG и Percona и −2,5 % у Zalando, у StackGres оба пути совпадают. В режиме `session` пул обязан покрывать всех клиентов — 270 серверных соединений на вариант; в `transaction` бизнес-транзакции дают практически тот же TPS (разница 0,7–6,7 %), а пул 30–40 серверных соединений на под обслуживает 240 клиентов (при 20 TPS падает на 24–42 %). У `transaction` есть цена: состояние остаётся на серверном соединении (`server_reset_query_always = 0`), и следующий клиент видит временную таблицу, курсор `WITH HOLD`, подготовленный запрос и `LISTEN`-канал. Отдельно видно окно восстановления Percona: с `server_login_retry: "1"` запись через пулер всё равно восстанавливается позже прямого сервиса, пока upstream не заменит ретрай на `RECONNECT` по колбэку Patroni. Подробности — в [docs/benchmarks.md](docs/benchmarks.md#бизнес-транзакции-в-session-и-transaction) и [docs/failover.md](docs/failover.md#режим-пулера-session-и-transaction).
 
 ### Две копии в разных namespace
 
-Проверялось, не мешают ли друг другу две одинаковые копии стенда в `postgresql-lab-a` и `postgresql-lab-b`. Сценарий `run.py coexistence` поднимает обе копии (42 пода данных и пулеров плюс 4 пода операторов, 480 ГиБ PVC) и проверяет совместную работу и изоляцию.
+Две одинаковые копии стенда в `postgresql-lab-a` и `postgresql-lab-b` не должны мешать друг другу. Сценарий `run.py coexistence` поднимает обе копии (42 пода данных и пулеров плюс 4 пода операторов, 480 ГиБ PVC) и проверяет совместную работу и изоляцию.
 
 **Вывод:** копии `a` и `b` изолированы по данным, метрикам и нагрузке; `load` на копии `a` дополнительно проверяет, что копия `b` не получает трафик. Описание сценариев и флагов — в [e2e/README.md](e2e/README.md).
 
 ### Пропускная способность и задержка
 
-Проверялось, какой оператор быстрее на одинаковом профиле и где упирается стенд: `run.py load` запускает `pgbench` с постоянными соединениями с пяти генераторов (240 клиентов, 600 секунд, payload 4096 Б) по путям `service` и `pgbouncer`.
+На одинаковом профиле измеряем, какой оператор быстрее и где упирается стенд: `run.py load` запускает `pgbench` с постоянными соединениями с пяти генераторов (240 клиентов, 600 секунд, payload 4096 Б) по путям `service` и `pgbouncer`.
 
 | Вариант | TPS `service` | TPS `pgbouncer` |
 |---|---|---|
@@ -131,7 +133,7 @@
 
 ### Бэкапы, PITR и расширение PVC
 
-Проверялся полный цикл бэкапа в S3-совместимый [Yandex Object Storage](https://yandex.cloud/ru/docs/storage/): базовый бэкап, изменение данных, PITR-восстановление в клон и проверка контрольной строки. У каждого оператора свой штатный инструмент: CNPG-I плагин Barman Cloud (или WAL-G) у CloudNativePG, WAL-G у Zalando, pgBackRest у Percona, WAL-G через `SGObjectStorage` у StackGres. Отдельно проверены заполнение БД ~50 ГиБ, бэкап, PITR, готовность реплики клона, RPO под нагрузкой и расширение PVC с 22 до 80 ГиБ.
+Полный цикл бэкапа в S3-совместимый [Yandex Object Storage](https://yandex.cloud/ru/docs/storage/): базовый бэкап, изменение данных, PITR-восстановление в клон и проверка контрольной строки. У каждого оператора свой штатный инструмент: CNPG-I плагин Barman Cloud (или WAL-G) у CloudNativePG, WAL-G у Zalando, pgBackRest у Percona, WAL-G через `SGObjectStorage` у StackGres. Отдельно проверены заполнение БД ~50 ГиБ, бэкап, PITR, готовность реплики клона, RPO под нагрузкой и расширение PVC с 22 до 80 ГиБ.
 
 **Вывод:** расширение PVC проходит онлайн без потери данных и обрыва записи (`probe_failures = 0`): 57,7–113,8 с у CloudNativePG, Zalando и StackGres и 350,2 с со сменой primary у Percona. На БД ~50,1 ГиБ полный бэкап занимает 20–26 мин (у Percona и StackGres повторный бэкап в тот же префикс инкрементальный, +0,002 ГиБ), восстановление primary по PITR — 21–24 мин, готовность реплики клона — 43–62 мин суммарно (22–38 мин после масштабирования); при отказе primary под нагрузкой на 50 ГиБ `lost_total = 0` (у Percona 7 записей попали в `in_doubt`, но фактически сохранились). Ограничения: расширение PVC необратимо, 12 дисков по 80 ГиБ упираются в квоту зоны и требуют последовательного клонирования. Подробности, таблицы и ограничения — в [docs/backups.md](docs/backups.md).
 
