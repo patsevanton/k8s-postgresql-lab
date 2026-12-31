@@ -54,17 +54,14 @@ Terraform поднимает управляемый кластер в Yandex Clo
 
 Проверяю версии сервера (`SHOW server_version`), параметры из манифестов (`shared_buffers = 1GB`, `max_connections = 400`, строгий синхронный режим ровно на одну реплику), запись и чтение через под, сервис primary и pgBouncer, роль primary и метки подов. Отдельно сравниваю версии PostgreSQL и операторов в стенде и у upstream. Команды — в [docs/failover.md](docs/failover.md#функциональность-и-версия).
 
-Актуальность версий проверена 31 декабря 2026 года:
+Актуальность версий для 18 мажорной версии:
 
-| Компонент | В стенде | Актуально | Примечание |
-|---|---|---|---|
-| PostgreSQL | 18.7 (у Zalando — 18.3) | 18.7 | 18.7 — релиз 2026-11-12 |
-| [CloudNativePG](https://github.com/cloudnative-pg/cloudnative-pg) | 1.31.0 | 1.31.0 | релиз 2026-12-10; образ `18.7-system-trixie` закреплён; `CONNECT` отозван у `PUBLIC`, `lab` владеет базой |
-| [Zalando Postgres Operator](https://github.com/zalando/postgres-operator) | 2.0.3, [Spilo](https://github.com/zalando/spilo) 18:4.1-p2 | 2.0.3 | релиз 2026-10-02; Spilo собран с PostgreSQL 18.3; отдельного тега на 18.7 нет |
-| [Percona Operator for PostgreSQL](https://github.com/percona/percona-postgresql-operator) | 3.1.1, образ 18.7.1-3, pgBouncer 1.26.1-5 | 3.1.1 | релиз 2026-12-01; исправление pause/resume pgBouncer 1.26 |
-| [StackGres](https://github.com/ongres/stackgres) | 1.19.8, образ `patroni` 4.1.5-pg18.7-build-6.60 | 1.19.8 | релиз 2026-12-17; PostgreSQL 18.7 доступен с 1.19.6 |
-
-**Вывод:** PostgreSQL 18.7 работает у CloudNativePG 1.31.0, Percona 3.1.1 и StackGres 1.19.8; отстаёт только Zalando 2.0.3 — его образ [Spilo](https://github.com/zalando/spilo) (`spilo-18:4.1-p2`) собран с PostgreSQL 18.3, отдельного тега на 18.7 у вендора нет ([#1244](https://github.com/zalando/spilo/issues/1244)). У всех четырёх в `pg_stat_replication` одна `sync`- и одна `async`-реплика.
+| Компонент | В стенде | Актуально |
+|---|---|---|
+| [CloudNativePG](https://github.com/cloudnative-pg/cloudnative-pg) | 1.31.0 (PostgreSQL 18.7) | 1.31.0 |
+| [Zalando Postgres Operator](https://github.com/zalando/postgres-operator) | 2.0.3, [Spilo](https://github.com/zalando/spilo) 18:4.1-p2 (PostgreSQL 18.3) | 2.0.3 |
+| [Percona Operator for PostgreSQL](https://github.com/percona/percona-postgresql-operator) | 3.1.1 (PostgreSQL 18.7.1) | 3.1.1 |
+| [StackGres](https://github.com/ongres/stackgres) | 1.19.8 (PostgreSQL 18.7) | 1.19.8 |
 
 ### Отказ пода, узла и зоны
 
@@ -76,7 +73,7 @@ Terraform поднимает управляемый кластер в Yandex Clo
 
 ![Отказ primary: новая запись и RPO](docs/failover-primary.svg)
 
-**Вывод:** все четыре варианта переживают отказ primary и восстанавливают запись сами, подтверждённые строки не теряются (`lost_total = 0`), окно двух primary нулевое (`acked_on_old_after_promotion = 0`). Первая запись через `transaction`-пулер проходит за 4,7–40,7 с (`percona` 4,7 с, `zalando` 8,5 с, `stackgres` 32,5 с, `cnpg` 40,7 с), под нагрузкой на БД 50 ГиБ через сервис — за 17,0–35,0 с (`zalando` 17,0 с, `stackgres` 19,3 с, `percona` 25,0 с, `cnpg` 35,0 с). При удалении sync-реплики первая запись проходит за 4,6–19,9 с, а кластер снова сходится к одной sync-реплике за 14,0–28,0 с. При изоляции primary от API server (`./chaos/run.sh node-fence cnpg primary`) старый primary отказывает в записи через 97 с, сервис восстанавливается через 1 с после снятия правил. Подробности и таблицы — в [docs/failover.md](docs/failover.md#отказ-пода-узла-и-зоны).
+**Вывод:** все четыре варианта переживают отказ primary и восстанавливают запись сами, подтверждённые строки не теряются (`lost_total = 0`), окно двух primary нулевое (`acked_on_old_after_promotion = 0`). Первая запись через pooler проходит за 4,7–40,7 с (`percona` 4,7 с, `zalando` 8,5 с, `stackgres` 32,5 с, `cnpg` 40,7 с), под нагрузкой на БД 50 ГиБ напрямую, без pooler — за 17,0–35,0 с (`zalando` 17,0 с, `stackgres` 19,3 с, `percona` 25,0 с, `cnpg` 35,0 с). При удалении sync-реплики первая запись проходит за 4,6–19,9 с, а кластер снова сходится к одной sync-реплике за 14,0–28,0 с. При изоляции primary от API server (`./chaos/run.sh node-fence cnpg primary`) старый primary отказывает в записи через 97 с, сервис восстанавливается через 1 с после снятия правил. Подробности и таблицы — в [docs/failover.md](docs/failover.md#отказ-пода-узла-и-зоны).
 
 #### Сохранность записей
 
