@@ -8,13 +8,15 @@ Terraform поднимает управляемый кластер в Yandex Clo
 
 ## Что разворачивается
 
-[CloudNativePG](https://github.com/cloudnative-pg/cloudnative-pg), [Zalando](https://github.com/zalando/postgres-operator), [Percona](https://github.com/percona/percona-postgresql-operator) и [StackGres](https://github.com/ongres/stackgres) управляют кластером через CR (Custom Resource) и переключают лидера сами. У каждого оператора свой пулер: отдельный CR `Pooler` у CloudNativePG, секция `connectionPooler` в CR кластера у Zalando, `proxy.pgBouncer` у Percona и sidecar `pgbouncer` в поде с базой у StackGres.
+У PostgreSQL нет официального Helm-чарта, а community-чарты не закрывают нужные сценарии отказоустойчивости, поэтому стенд сравнивает четыре операторских решения. [CloudNativePG](https://github.com/cloudnative-pg/cloudnative-pg), [Zalando](https://github.com/zalando/postgres-operator), [Percona](https://github.com/percona/percona-postgresql-operator) и [StackGres](https://github.com/ongres/stackgres) управляют кластером через CR (Custom Resource) и переключают лидера сами. У каждого оператора свой пулер: отдельный CR `Pooler` у CloudNativePG, секция `connectionPooler` в CR кластера у Zalando, `proxy.pgBouncer` у Percona и sidecar `pgbouncer` в поде с базой у StackGres.
 
 ![Расположение подов: cnpg, zalando, percona — 3 пода с данными и 3 отдельных пода pgBouncer](docs/pods-separate-pooler.svg)
 
+У StackGres отдельных подов пулера нет: Envoy и PgBouncer — sidecar-контейнеры в каждом поде с базой. Сервис `stackgres:5432` принимает Envoy и передаёт соединение локальному PgBouncer по Unix-сокету, а трафик идёт только в текущий primary-под.
+
 ![Расположение подов: stackgres — 3 пода, pgBouncer и служебные контейнеры внутри пода](docs/pods-stackgres.svg)
 
-У всех четырёх вариантов три пода с данными (primary и две реплики), автоfailover и pgBouncer. Версии PostgreSQL в стенде: у `cnpg` — 18.7, у `zalando` — 18.3 ([Spilo](https://github.com/zalando/spilo) 18:4.1-p2; у вендора открыт [запрос на обновление образа](https://github.com/zalando/spilo/issues/1244)), у `percona` — 18.7.1, у `stackgres` — 18.7. Строгий зональный spread для подов с данными задан в CR у всех четырёх вариантов (`topologySpreadConstraints`). Класс хранения задан явно — `yc-network-ssd`; образы закреплены тегом или digest.
+У всех четырёх вариантов три пода с данными (primary и две реплики), автоfailover и pgBouncer. Строгий зональный spread для подов с данными задан в CR у всех четырёх вариантов (`topologySpreadConstraints`). Класс хранения задан явно — `yc-network-ssd`; образы закреплены тегом или digest.
 
 ![Размещение подов по зонам](docs/placement.svg)
 
@@ -50,7 +52,17 @@ Terraform поднимает управляемый кластер в Yandex Clo
 
 ### Функциональность и версия
 
-Проверяю версии сервера (`SHOW server_version`), параметры из манифестов (`shared_buffers = 1GB`, `max_connections = 400`, строгий синхронный режим ровно на одну реплику), запись и чтение через под, сервис primary и pgBouncer, роль primary и метки подов. Отдельно сравниваю версии PostgreSQL и операторов в стенде и у upstream. Команды и таблица версий — в [docs/failover.md](docs/failover.md#функциональность-и-версия), даты релизов — в разделе [«Актуальность версий»](docs/failover.md#актуальность-версий).
+Проверяю версии сервера (`SHOW server_version`), параметры из манифестов (`shared_buffers = 1GB`, `max_connections = 400`, строгий синхронный режим ровно на одну реплику), запись и чтение через под, сервис primary и pgBouncer, роль primary и метки подов. Отдельно сравниваю версии PostgreSQL и операторов в стенде и у upstream. Команды — в [docs/failover.md](docs/failover.md#функциональность-и-версия).
+
+Актуальность версий проверена 31 декабря 2026 года:
+
+| Компонент | В стенде | Актуально | Примечание |
+|---|---|---|---|
+| PostgreSQL | 18.7 (у Zalando — 18.3) | 18.7 | 18.7 — релиз 2026-11-12 |
+| [CloudNativePG](https://github.com/cloudnative-pg/cloudnative-pg) | 1.31.0 | 1.31.0 | релиз 2026-12-10; образ `18.7-system-trixie` закреплён; `CONNECT` отозван у `PUBLIC`, `lab` владеет базой |
+| [Zalando Postgres Operator](https://github.com/zalando/postgres-operator) | 2.0.3, [Spilo](https://github.com/zalando/spilo) 18:4.1-p2 | 2.0.3 | релиз 2026-10-02; Spilo собран с PostgreSQL 18.3; отдельного тега на 18.7 нет |
+| [Percona Operator for PostgreSQL](https://github.com/percona/percona-postgresql-operator) | 3.1.1, образ 18.7.1-3, pgBouncer 1.26.1-5 | 3.1.1 | релиз 2026-12-01; исправление pause/resume pgBouncer 1.26 |
+| [StackGres](https://github.com/ongres/stackgres) | 1.19.8, образ `patroni` 4.1.5-pg18.7-build-6.60 | 1.19.8 | релиз 2026-12-17; PostgreSQL 18.7 доступен с 1.19.6 |
 
 **Вывод:** PostgreSQL 18.7 работает у CloudNativePG 1.31.0, Percona 3.1.1 и StackGres 1.19.8; отстаёт только Zalando 2.0.3 — его образ [Spilo](https://github.com/zalando/spilo) (`spilo-18:4.1-p2`) собран с PostgreSQL 18.3, отдельного тега на 18.7 у вендора нет ([#1244](https://github.com/zalando/spilo/issues/1244)). У всех четырёх в `pg_stat_replication` одна `sync`- и одна `async`-реплика.
 
@@ -120,7 +132,7 @@ Terraform поднимает управляемый кластер в Yandex Clo
 
 ### Пропускная способность и задержка
 
-На одинаковом профиле измеряю, какой оператор быстрее и где упирается стенд: `run.py load` запускает `pgbench` с постоянными соединениями с пяти генераторов (240 клиентов, 600 секунд, payload 4096 Б) по путям `service` и `pgbouncer`.
+На одинаковом профиле измеряю, какой оператор быстрее и где упирается стенд: `run.py load` запускает `pgbench` с постоянными соединениями с пяти генераторов (240 клиентов, 600 секунд, payload 4096 Б) по путям `service` и `pgbouncer`. Каждый вариант проверяется отдельно, иначе варианты делят процессор и искажают сравнение. Лимит контейнера PostgreSQL — 3 CPU / 4 ГиБ, PgBouncer — 1 CPU / 512 МиБ; выровнены только `shared_buffers = 1GB` и `max_connections = 400`, а настройки WAL и checkpoint остаются операторскими. Общий расклад ресурсов — в [docs/stand.md](docs/stand.md#ресурсы-и-раскладка).
 
 | Вариант | TPS `service` | TPS `pgbouncer` |
 |---|---|---|
@@ -136,6 +148,17 @@ Terraform поднимает управляемый кластер в Yandex Clo
 Полный цикл бэкапа в S3-совместимый [Yandex Object Storage](https://yandex.cloud/ru/docs/storage/): базовый бэкап, изменение данных, PITR-восстановление в клон и проверка контрольной строки. У каждого оператора свой штатный инструмент: CNPG-I плагин Barman Cloud (или WAL-G) у CloudNativePG, WAL-G у Zalando, pgBackRest у Percona, WAL-G через `SGObjectStorage` у StackGres. Отдельно проверены заполнение БД ~50 ГиБ, бэкап, PITR, готовность реплики клона, RPO под нагрузкой и расширение PVC с 22 до 80 ГиБ.
 
 **Вывод:** расширение PVC проходит онлайн без потери данных и обрыва записи (`probe_failures = 0`): 57,7–113,8 с у CloudNativePG, Zalando и StackGres и 350,2 с со сменой primary у Percona. На БД ~50,1 ГиБ полный бэкап занимает 20–26 мин (у Percona и StackGres повторный бэкап в тот же префикс инкрементальный, +0,002 ГиБ), восстановление primary по PITR — 21–24 мин, готовность реплики клона — 43–62 мин суммарно (22–38 мин после масштабирования); при отказе primary под нагрузкой на 50 ГиБ `lost_total = 0` (у Percona 7 записей попали в `in_doubt`, но фактически сохранились). Ограничения: расширение PVC необратимо, 12 дисков по 80 ГиБ упираются в квоту зоны и требуют последовательного клонирования. Подробности, таблицы и ограничения — в [docs/backups.md](docs/backups.md).
+
+## Сводка по операторам
+
+| Вариант | PG в стенде | TPS (`service` / `pgbouncer`) | Отказ primary через `transaction`-пулер: запись / healthy | Бэкап / primary клона (50 ГиБ), с | Ключевая особенность в K8s |
+|---|---|---|---|---|---|
+| `cnpg` | 18.7 | 7 827,0 / 7 943,8 | 40,7 / 88,5 с, 0 потерь | 1 549,7 / 1 269,4 | без Patroni, `ALTER SYSTEM` запрещён, отдельный `Pooler` CR + PDB манифестом |
+| `zalando` | 18.3 | 9 152,7 / 8 926,2 | 8,5 / 14,6 с, 0 потерь | 1 296,3 / 1 233,3 | Patroni + Spilo; нет spread ([#3273](https://github.com/zalando/postgres-operator/issues/3273)) и PDB ([#3274](https://github.com/zalando/postgres-operator/issues/3274)) у пулера |
+| `percona` | 18.7.1 | 7 823,8 / 8 136,3 | 4,7 / 19,0 с, 0 потерь | 1 224,6 / 1 467,1 | инкрементальный pgBackRest; нужен `server_login_retry: "1"` ([#1850](https://github.com/percona/percona-postgresql-operator/issues/1850)) |
+| `stackgres` | 18.7 | 8 856,1 (sidecar) | 32,5 / 38,9 с, 0 потерь | 1 259,9 / 1 279,5 | sidecar PgBouncer через Envoy; PVC удаляются вместе с CR |
+
+«Бэкап» — время снятия базового бэкапа, «primary клона» — готовность после PITR. Реплика клона становится готова за 43–62 минуты суммарно. Подробности — в [сценарии pool-mode](docs/benchmarks.md#бизнес-транзакции-в-session-и-transaction) и [таблицах бэкапа](docs/backups.md#прогон-на-бд-50-гиб).
 
 ## Ограничения стенда
 
