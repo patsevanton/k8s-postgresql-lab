@@ -76,8 +76,5 @@
     <text x="834" y="400" font-size="11.5" fill="#64748b" text-anchor="middle">PVC · yc-network-ssd</text>
   </g>
 
-  <text x="44" y="462" font-size="13" font-weight="700" fill="#0f172a">Отдельные поды пулера у каждого оператора свои:</text>
-  <text x="44" y="488" font-size="13" fill="#475569">cnpg — CR Pooler, 3 инстанса      ·      zalando — connectionPooler, 3 пода      ·      percona — proxy.pgBouncer, 3 пода</text>
   <text x="44" y="520" font-size="12.5" fill="#64748b">Данные: primary и две реплики (sync и async), по одному PVC на под; поды ставятся по одному в зону.</text>
-  <text x="44" y="546" font-size="12.5" fill="#64748b">Поды операторов и мониторинга не показаны.</text>
 </svg>
