@@ -77,11 +77,11 @@ kubectl -n chaos-mesh get pods -l app.kubernetes.io/component=chaos-daemon -o wi
 
 | Сценарий | Что делает | Что проверять |
 |---|---|---|
-| `pod-kill <вариант>` | убивает под primary через `PodChaos` `pod-kill` | новый primary, время до первой записи через сервис и пулер, нет двух primary |
+| `pod-kill <вариант>` | убивает под primary через `PodChaos` `pod-kill` | новый primary, время до первой записи через пулер, нет двух primary |
 | `pod-failure <вариант> [длит.]` | под primary остаётся, но контейнеры заменены на pause | readiness, Lease/Patroni DCS, поведение пулера, возврат после duration |
 | `primary-partition <вариант> [длит.]` | изолирует primary от реплик данных и реплики от S3, API server доступен | деградация sync-режима, лаг, `pg_stat_wal_receiver`, остаётся ли один primary |
 | `zone-partition <зона> [длит.]` | изолирует сеть подов стенда в зоне от подов в остальных зонах и от S3 | потерю связи primary с репликами, кворум, окно записи, `receive_lsn`/`replay_lsn`, возврат после duration; это **не** отказ зоны |
-| `node-fence <вариант> <узел> [длит.]` | привилегированный под с `hostNetwork` режет на узле исходящий TCP 443/6443 к API server и входящий 5432 от подов реплик (кроме проверяющего); поды и сеть подов живы | отказ записи на старом primary по его IP, окно записи через сервис, окно двух primary по ledger'у (`overlap_seconds`, `acked_on_old_after_promotion`) и по опросу ролей (`max_writable_primaries`, `two_primary_from_s`), возврат после duration |
+| `node-fence <вариант> <узел> [длит.]` | привилегированный под с `hostNetwork` режет на узле исходящий TCP 443/6443 к API server и входящий 5432 от подов реплик (кроме проверяющего); поды и сеть подов живы | отказ записи на старом primary по его IP, окно записи через пулер, окно двух primary по ledger'у (`overlap_seconds`, `acked_on_old_after_promotion`) и по опросу ролей (`max_writable_primaries`, `two_primary_from_s`), возврат после duration |
 | `delay <вариант> [задержка] [длит.]` | добавляет latency на всех подах данных варианта | p50/p99 коммита, очередь pgBouncer, таймауты клиентов |
 | `stress <вариант> [длит.]` | грузит CPU на primary | троттлинг, продление Lease, ложный failover |
 
@@ -155,7 +155,7 @@ in-cluster Service мимо NLB, поэтому на кворум, выборы 
   `e2e`-прогон. Пока действует изоляция, команда раз в пять секунд считает
   поды с `pg_is_in_recovery() = f` и печатает худший момент
   (`max_writable_primaries`, `two_primary_from_s`). Дополнительно каждая
-  прямая и сервисная запись пишется в ledger с `inet_server_addr()`,
+  запись через пулер пишется в ledger с `inet_server_addr()`,
   `pg_postmaster_start_time()` и timeline: `overlap_seconds` показывает,
   сколько секунд старый primary подтверждал записи после первого ответа
   нового, а `acked_on_old_after_promotion` — сколько таких записей. Опрос
