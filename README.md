@@ -25,9 +25,9 @@
 | Percona | PGO 3.1.1 | 18.7.1 | PGO + Patroni, pgBackRest, pgBouncer |
 | StackGres | 1.19.8 | 18.7 | Patroni, Envoy и PgBouncer как sidecar в поде с базой |
 
-Версии здесь — зафиксированная конфигурация стенда, а не рейтинг свежести на дату чтения. Расхождение с актуальным upstream и связанные issues разобраны в [документации](docs/stand.md#актуальность-версий).
+Версии здесь — зафиксированная конфигурация стенда, а не рейтинг свежести на дату чтения. Расхождение с актуальным upstream и связанные issues разобраны в [документации](docs/versions.md#актуальность-версий).
 
-У каждого варианта три пода с данными: primary, sync- и async-реплика. Для подов с данными заданы строгий зональный spread, `shared_buffers = 1GB`, `max_connections = 400` и неизменяемые теги образов. У CloudNativePG, Zalando и Percona пулер — три отдельных пода; у StackGres PgBouncer и Envoy работают внутри пода с базой.
+У каждого варианта три пода с данными: primary, sync- и async-реплика. Для подов с данными заданы строгий зональный spread, `shared_buffers = 1GB`, `max_connections = 400` и неизменяемые теги образов. У CloudNativePG, Zalando и Percona пулер — три отдельных пода; у StackGres PgBouncer и Envoy работают внутри пода с базой. Подробнее о составе подов, spread, PDB и ресурсах — в [docs/layout.md](docs/layout.md).
 
 CloudNativePG, Zalando и Percona: три пода PostgreSQL и три пода PgBouncer.
 
@@ -55,7 +55,7 @@ Terraform поднимает Managed Kubernetes в Yandex Cloud: шесть ра
 - нагрузка на БД 100 ГиБ: 240 клиентов, пять генераторов, 60 секунд, payload 4096 байт;
 - бэкап, изменение данных, PITR в отдельный клон и проверка контрольной строки повторяются штатными средствами каждого оператора.
 
-Шестьдесят секунд нагрузки вместо прежних 600 выбраны из-за места: после заливки 100 ГиБ на PVC остаётся 4,9–7 ГиБ. Команды, манифесты и методика — в [docs/stand.md](docs/stand.md), [e2e/README.md](e2e/README.md) и [docs/benchmarks.md](docs/benchmarks.md).
+Шестьдесят секунд нагрузки вместо прежних 600 выбраны из-за места: после заливки 100 ГиБ на PVC остаётся 4,9–7 ГиБ. Команды, манифесты и методика — в [docs/setup.md](docs/setup.md), [docs/layout.md](docs/layout.md), [e2e/README.md](e2e/README.md) и [docs/benchmarks.md](docs/benchmarks.md).
 
 ## Отказ primary: данные сохраняются, простой различается
 
@@ -170,7 +170,7 @@ Terraform поднимает Managed Kubernetes в Yandex Cloud: шесть ра
 
 ## Материалы
 
-Команды, манифесты и полные таблицы вынесены в [документацию](docs/README.md): [поднятие стенда](docs/stand.md), [отказоустойчивость](docs/failover.md), [нагрузка](docs/benchmarks.md), [бэкапы и PITR](docs/backups.md), [E2E-сценарии](e2e/README.md). Отдельно описаны [исключённые проекты](docs/untested.md) и [удаление стенда](docs/uninstall.md).
+Команды, манифесты и полные таблицы вынесены в [документацию](docs/README.md): [установка стенда](docs/setup.md), [состав подов и ресурсы](docs/layout.md), [версии](docs/versions.md), [отказоустойчивость](docs/failover.md), [нагрузка](docs/benchmarks.md), [бэкапы и PITR](docs/backups.md), [E2E-сценарии](e2e/README.md). Отдельно описаны [исключённые проекты](docs/untested.md) и [удаление стенда](docs/uninstall.md).
 
 Коротко о результате:
 
