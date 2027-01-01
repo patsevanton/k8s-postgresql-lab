@@ -1,0 +1,82 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 760" width="1200" height="760" font-family="'Segoe UI', Roboto, Helvetica, Arial, sans-serif" role="img" aria-labelledby="title desc">
+  <title id="title">Отказ sync-реплики на БД 100 ГиБ</title>
+  <desc id="desc">Сравнение CloudNativePG, Zalando, Percona и StackGres: первая запись после удаления sync-реплики, возврат одной sync-реплики и готовность кластера.</desc>
+  <rect width="1200" height="760" fill="#f8fafc"/>
+  <text x="24" y="44" font-size="29" fill="#0f172a" font-weight="700">Отказ sync-реплики: когда возвращается синхронность</text>
+  <text x="24" y="72" font-size="15" fill="#475569">БД 100 ГиБ, секунды от удаления пода sync-реплики. Меньше — лучше.</text>
+  <rect x="24" y="96" width="566" height="566" rx="11" fill="#ffffff" stroke="#dbe3ee"/>
+  <text x="48" y="130" font-size="18" fill="#0f172a" font-weight="700">Первая подтверждённая запись</text>
+  <text x="48" y="154" font-size="12" fill="#64748b">Через сервис primary.</text>
+  <rect x="48" y="172" width="14" height="14" rx="3" fill="#2563eb"/>
+  <text x="70" y="184" font-size="12" fill="#475569">первая запись</text>
+  <g stroke="#e2e8f0" stroke-width="1">
+  <line x1="174" y1="196" x2="174" y2="560" stroke="#e2e8f0" stroke-width="1"/>
+  <line x1="266" y1="196" x2="266" y2="560" stroke="#e2e8f0" stroke-width="1"/>
+  <line x1="358" y1="196" x2="358" y2="560" stroke="#e2e8f0" stroke-width="1"/>
+  <line x1="450" y1="196" x2="450" y2="560" stroke="#e2e8f0" stroke-width="1"/>
+  </g>
+  <g font-size="11" fill="#64748b" text-anchor="middle">
+  <text x="174" y="586" font-size="11" fill="#64748b" text-anchor="middle">0</text>
+  <text x="266" y="586" font-size="11" fill="#64748b" text-anchor="middle">2</text>
+  <text x="358" y="586" font-size="11" fill="#64748b" text-anchor="middle">4</text>
+  <text x="450" y="586" font-size="11" fill="#64748b" text-anchor="middle">6 с</text>
+  </g>
+  <text x="48" y="236" font-size="14" fill="#0f172a" font-weight="700">cnpg</text>
+  <rect x="174" y="232" width="216.2" height="18" rx="4" fill="#2563eb"/>
+  <text x="398.2" y="246" font-size="12" fill="#1e40af" font-weight="700">4,7</text>
+  <text x="48" y="326" font-size="14" fill="#0f172a" font-weight="700">zalando</text>
+  <rect x="174" y="322" width="184.0" height="18" rx="4" fill="#2563eb"/>
+  <text x="366.0" y="336" font-size="12" fill="#1e40af" font-weight="700">4,0</text>
+  <text x="48" y="416" font-size="14" fill="#0f172a" font-weight="700">percona</text>
+  <rect x="174" y="412" width="243.8" height="18" rx="4" fill="#2563eb"/>
+  <text x="425.8" y="426" font-size="12" fill="#1e40af" font-weight="700">5,3</text>
+  <text x="48" y="506" font-size="14" fill="#0f172a" font-weight="700">stackgres</text>
+  <rect x="174" y="502" width="243.8" height="18" rx="4" fill="#2563eb"/>
+  <text x="425.8" y="516" font-size="12" fill="#1e40af" font-weight="700">5,3</text>
+  <text x="48" y="620" font-size="12" fill="#475569">Запись встаёт только на время переноса</text>
+  <text x="48" y="642" font-size="12" fill="#475569">sync-роли на оставшуюся реплику.</text>
+  <rect x="610" y="96" width="566" height="566" rx="11" fill="#ffffff" stroke="#dbe3ee"/>
+  <text x="634" y="130" font-size="18" fill="#0f172a" font-weight="700">Sync снова одна и кластер healthy</text>
+  <text x="634" y="154" font-size="12" fill="#64748b">Секунды от удаления sync-реплики.</text>
+  <rect x="634" y="172" width="14" height="14" rx="3" fill="#7c3aed"/>
+  <text x="656" y="184" font-size="12" fill="#475569">sync снова одна</text>
+  <rect x="795" y="172" width="14" height="14" rx="3" fill="#64748b"/>
+  <text x="817" y="184" font-size="12" fill="#475569">healthy</text>
+  <g stroke="#e2e8f0" stroke-width="1">
+  <line x1="760" y1="196" x2="760" y2="560" stroke="#e2e8f0" stroke-width="1"/>
+  <line x1="852" y1="196" x2="852" y2="560" stroke="#e2e8f0" stroke-width="1"/>
+  <line x1="944" y1="196" x2="944" y2="560" stroke="#e2e8f0" stroke-width="1"/>
+  <line x1="1036" y1="196" x2="1036" y2="560" stroke="#e2e8f0" stroke-width="1"/>
+  </g>
+  <g font-size="11" fill="#64748b" text-anchor="middle">
+  <text x="760" y="586" font-size="11" fill="#64748b" text-anchor="middle">0</text>
+  <text x="852" y="586" font-size="11" fill="#64748b" text-anchor="middle">30</text>
+  <text x="944" y="586" font-size="11" fill="#64748b" text-anchor="middle">60</text>
+  <text x="1036" y="586" font-size="11" fill="#64748b" text-anchor="middle">90 с</text>
+  </g>
+  <text x="634" y="236" font-size="14" fill="#0f172a" font-weight="700">cnpg</text>
+  <rect x="760" y="222" width="74.8" height="18" rx="4" fill="#7c3aed"/>
+  <text x="842.8" y="236" font-size="12" fill="#6d28d9" font-weight="700">24,4</text>
+  <rect x="760" y="254" width="102.4" height="18" rx="4" fill="#64748b"/>
+  <text x="870.4" y="268" font-size="12" fill="#475569" font-weight="700">33,4</text>
+  <text x="634" y="326" font-size="14" fill="#0f172a" font-weight="700">zalando</text>
+  <rect x="760" y="312" width="126.0" height="18" rx="4" fill="#7c3aed"/>
+  <text x="894.0" y="326" font-size="12" fill="#6d28d9" font-weight="700">41,1</text>
+  <rect x="760" y="344" width="153.3" height="18" rx="4" fill="#64748b"/>
+  <text x="921.3" y="358" font-size="12" fill="#475569" font-weight="700">50,0</text>
+  <text x="634" y="416" font-size="14" fill="#0f172a" font-weight="700">percona</text>
+  <rect x="760" y="402" width="144.7" height="18" rx="4" fill="#7c3aed"/>
+  <text x="912.7" y="416" font-size="12" fill="#6d28d9" font-weight="700">47,2</text>
+  <rect x="760" y="434" width="173.0" height="18" rx="4" fill="#64748b"/>
+  <text x="941.0" y="448" font-size="12" fill="#475569" font-weight="700">56,4</text>
+  <text x="634" y="506" font-size="14" fill="#0f172a" font-weight="700">stackgres</text>
+  <rect x="760" y="492" width="221.1" height="18" rx="4" fill="#7c3aed"/>
+  <text x="989.1" y="506" font-size="12" fill="#6d28d9" font-weight="700">72,1</text>
+  <rect x="760" y="524" width="250.2" height="18" rx="4" fill="#64748b"/>
+  <text x="1018.2" y="538" font-size="12" fill="#475569" font-weight="700">81,6</text>
+  <text x="634" y="620" font-size="12" fill="#475569">Sync-роль может остаться на другом поде —</text>
+  <text x="634" y="642" font-size="12" fill="#475569">это не ошибка, сценарий проверяет инварианты.</text>
+  <rect x="24" y="680" width="1152" height="40" rx="8" fill="#f0fdf4" stroke="#86efac"/>
+  <text x="600.0" y="706" font-size="14" fill="#166534" font-weight="700" text-anchor="middle">Строгий sync переносит роль на живую реплику · lost_total = 0 · двух primary нет</text>
+  <text x="24" y="746" font-size="12" fill="#64748b">Источник: docs/failover.md, «Живой прогон на БД 100 ГиБ: отказ primary и sync-реплики (issue #162)».</text>
+</svg>
