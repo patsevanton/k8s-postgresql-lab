@@ -86,16 +86,9 @@ kubectl get pods -n postgresql-lab-a -w
 | Percona | `patroni.dynamicConfiguration.synchronous_mode: true`, `synchronous_node_count: 1`, `synchronous_mode_strict: true` | Patroni |
 | StackGres | `replication.mode: strict-sync`, `syncInstances: 1` | Patroni |
 
-При потере sync-реплики синхронность переходит на оставшуюся реплику. Проверка `run.py sync-failover` удаляет под текущей sync-реплики, пишет через сервис primary до первой успешной записи и после возврата пода проверяет контракт: запись возобновилась, sync-реплика снова ровно одна и она в другой зоне, чем primary. Личность держателя sync после возврата пода сценарий не требует: смена sync на выжившую реплику пишется как наблюдаемый факт (`sync_moved_observed`). В таблице — результат конкретного исторического прогона, а не инвариант сценария:
+При потере sync-реплики синхронность переходит на оставшуюся реплику. Проверка `run.py sync-failover` удаляет под текущей sync-реплики, пишет через сервис primary до первой успешной записи и после возврата пода проверяет контракт: запись возобновилась, sync-реплика снова ровно одна и она в другой зоне, чем primary. Личность держателя sync после возврата пода сценарий не требует: смена sync на выжившую реплику пишется как наблюдаемый факт (`sync_moved_observed`). Актуальный прогон на БД 100 ГиБ — на [графике sync-failover](../README.md#1-отказ-primary-данные-сохраняются-простой-различается) в README.
 
-| Вариант | Sync до → после (исторический прогон) | Первая запись, с | Sync снова одна, с | Healthy, с |
-|---|---|---|---|---|
-| `cnpg` | `cnpg-2` → `cnpg-2`; на время отказа sync переходит на `cnpg-3` | 4,6 | 26,0 | 40,0 |
-| `zalando` | `zalando-1` → `zalando-1` | 8,7 | 14,0 | 27,8 |
-| `percona` | `percona-instance1-p9jq-0` → тот же под | 19,9 | 28,0 | 42,3 |
-| `stackgres` | `stackgres-1` → `stackgres-1` | 17,4 | 25,6 | 40,2 |
-
-В этом прогоне промежуточная смена sync на выжившую реплику зафиксирована у CloudNativePG (`cnpg-3`), а у Patroni её не видно: окно короче интервала опроса `pg_stat_replication`, поэтому `sync_moved_observed` пусто. Сценарий проверяет только итоговые инварианты — одна sync-реплика и разнесение с primary, а не личность sync-пода. У CloudNativePG дополнительно включён `syncReplicaElectionConstraint` с anti-affinity по `topology.kubernetes.io/zone`: sync-реплика не может оказаться в зоне primary. У Patroni-операторов такого поля нет, там разнесение держится на строгом зональном spread.
+В историческом прогоне промежуточная смена sync на выжившую реплику зафиксирована у CloudNativePG (`cnpg-3`), а у Patroni её не видно: окно короче интервала опроса `pg_stat_replication`, поэтому `sync_moved_observed` пусто. Сценарий проверяет только итоговые инварианты — одна sync-реплика и разнесение с primary, а не личность sync-пода. У CloudNativePG дополнительно включён `syncReplicaElectionConstraint` с anti-affinity по `topology.kubernetes.io/zone`: sync-реплика не может оказаться в зоне primary. У Patroni-операторов такого поля нет, там разнесение держится на строгом зональном spread.
 
 **Потеря данных.** До отказа непрерывно писать строки с монотонным счётчиком, после — сравнить подтверждённый и фактически записанный `seq`. Синхронная репликация делает потерю подтверждённых записей при отказе primary невозможной, пока sync-реплика жива: коммит уже лежит на двух узлах. Цена — остановка записи, если sync-реплики нет совсем, и пауза, пока синхронность переходит на оставшуюся реплику.
 
@@ -109,25 +102,11 @@ kubectl get pods -n postgresql-lab-a -w
 
 При `node_count = 6` в каждой зоне по два узла, поэтому отказ одного узла не равен отказу зоны. По умолчанию `node_auto_repair = true`: instance group Managed Kubernetes сама поднимает остановленную ВМ, и это штатное поведение платформы. Сценарий не выдаёт его за возврат того же узла: возврат платформой считается в `platform_restarts` и `t_vm_return_s`, а ВМ останавливается повторно, чтобы удержать окно отказа. Для длительного отказа зоны `node_auto_repair` выключается, иначе стенд проверяет короткий рестарт, а не отказ зоны.
 
-**Живой прогон на БД 100 ГиБ.** По одному узлу с primary на вариант; окно удержания ВМ 180 с (у Zalando — 300 с, см. ниже). T0 — начало `yc compute instance stop`, времена в секундах:
+**Живой прогон на БД 100 ГиБ.** По одному узлу с primary на вариант; окно удержания ВМ 180 с (у Zalando — 300 с, см. ниже). T0 — начало `yc compute instance stop`; времена — на [графике отказа узла](../README.md#2-отказ-узла-и-зоны-диск-определяет-границы-восстановления) в README. Узлы и смена primary: `cnpg` — `rc1f-pg-ahak` (`ru-central1-f`), `cnpg-1` → `cnpg-2`; `zalando` — `rc1a-pg-uquv` (`ru-central1-a`), `zalando-0` → `zalando-2`; `percona` — `rc1d-pg-arup` (`ru-central1-d`), `percona-instance1-4hs8-0` → `percona-instance1-pq4r-0`; `stackgres` — `rc1f-pg-ydil` (`ru-central1-f`), `stackgres-0` → `stackgres-1`.
 
-| Вариант | Узел (зона) | Primary до → после | STOPPED | NotReady | Unknown | Ready от T0 / после возврата | Поды готовы от возврата | Запись: ошибка → восстановление |
-|---|---|---|---|---|---|---|---|---|
-| `cnpg` | `rc1f-pg-ahak` (`ru-central1-f`) | `cnpg-1` → `cnpg-2` | 35,9 | 9,6 | 81,9 | 286,3 / 75,4 | 190,4 | 14,4 → 53,1 (4 ошибки) |
-| `zalando` | `rc1a-pg-uquv` (`ru-central1-a`) | `zalando-0` → `zalando-2` | 35,7 | 10,6 | 76,9 | 411,2 / 75,4 | 194,7 | 14,5 → 22,8 (1 ошибка) |
-| `percona` | `rc1d-pg-arup` (`ru-central1-d`) | `percona-instance1-4hs8-0` → `percona-instance1-pq4r-0` | 44,9 | 9,6 | 79,1 | 286,2 / 75,4 | 92,2 | 5,9 → 14,4 (10 ошибок) |
-| `stackgres` | `rc1f-pg-ydil` (`ru-central1-f`) | `stackgres-0` → `stackgres-1` | 44,1 | 9,6 | 77,4 | 287,0 / 75,6 | 96,6 | 13,6 → 22,6 (1 ошибка) |
+Во всех четырёх прогонах после возврата узла кластер healthy, streaming-реплик две, sync-реплика ровно одна и отделена от primary, `pending_after` пуст, `ContainerStatusUnknown`-подов и зависших taint-ов не осталось, потери подтверждённых строк нет (`lost_total = 0`), подтверждено 362 819–988 608 строк. `platform_restarts` — это возвраты ВМ самой платформой, а не возврат узла сценарием: ВМ останавливалась повторно, чтобы удержать окно; у StackGres платформа узел не поднимала. У `percona` и `stackgres` под с зональным PVC переехал на второй узел той же зоны, у `zalando` — тоже; при переезде зафиксировано по одному событию `Multi-Attach`/`FailedAttachVolume`, пока диск ещё числился за остановленной ВМ. У `cnpg` под остался `Pending` до возврата узла и вернулся на тот же узел: в событиях `FailedScheduling` с topology spread и привязкой PV, то есть переезд внутри зоны у этого варианта в данном прогоне не произошёл.
 
-| Вариант | Переезд пода | Multi-Attach | Platform restarts / `t_vm_return_s` | RPO подтверждено / потеряно | Ручная чистка |
-|---|---|---|---|---|---|
-| `cnpg` | под `cnpg-1` не переехал на второй узел зоны и дождался возврата узла (`pending_during`: `cnpg-1`) | 0 | 2 / 108,1 с | 536 375 / 0 | не требовалась |
-| `zalando` | `zalando-0`: `rc1a-pg-uquv` → `rc1a-pg-iqor`, та же зона `ru-central1-a` | 1 | 2 / 161,3 с | 988 608 / 0 | не требовалась |
-| `percona` | `percona-instance1-4hs8-0`: `rc1d-pg-arup` → `rc1d-pg-ekup`, та же зона `ru-central1-d` | 1 | 2 / 97,2 с | 523 765 / 0 | не требовалась |
-| `stackgres` | `stackgres-0`: `rc1f-pg-ydil` → `rc1f-pg-ahak`, та же зона `ru-central1-f` | 1 | 0 / — | 362 819 / 0 | не требовалась |
-
-Во всех четырёх прогонах после возврата узла кластер healthy, streaming-реплик две, sync-реплика ровно одна и отделена от primary, `pending_after` пуст, `ContainerStatusUnknown`-подов и зависших taint-ов не осталось, потери подтверждённых строк нет (`lost_total = 0`). `platform_restarts` — это возвраты ВМ самой платформой, а не возврат узла сценарием: ВМ останавливалась повторно, чтобы удержать окно; у StackGres платформа узел не поднимала. У `percona` и `stackgres` под с зональным PVC переехал на второй узел той же зоны, у `zalando` — тоже; при переезде зафиксировано по одному событию `Multi-Attach`/`FailedAttachVolume`, пока диск ещё числился за остановленной ВМ. У `cnpg` под остался `Pending` до возврата узла и вернулся на тот же узел: в событиях `FailedScheduling` с topology spread и привязкой PV, то есть переезд внутри зоны у этого варианта в данном прогоне не произошёл.
-
-У `zalando` первый прогон с окном 180 с не выполнил инвариант `write_resumed`: запись через сервис не восстановилась до конца окна, хотя primary сменился на `zalando-2`, а под `zalando-0` переехал на второй узел; на втором узле он заново тянул образ Spilo (около 86 с) и стал готов только к концу окна. Повторный прогон с окном 300 с прошёл: запись восстановилась через 22,8 с, под готов через 194,7 с после возврата узла. В таблице — повторный прогон; первый оставлен как наблюдение о времени готовности пода на узле без прогретого образа.
+У `zalando` первый прогон с окном 180 с не выполнил инвариант `write_resumed`: запись через сервис не восстановилась до конца окна, хотя primary сменился на `zalando-2`, а под `zalando-0` переехал на второй узел; на втором узле он заново тянул образ Spilo (около 86 с) и стал готов только к концу окна. Повторный прогон с окном 300 с прошёл: запись восстановилась через 22,8 с, под готов через 194,7 с после возврата узла. На графике — повторный прогон; первый оставлен как наблюдение о времени готовности пода на узле без прогретого образа.
 
 **Толерации NoExecute.** Во всех четырёх CR стоят толерации на `node.kubernetes.io/unreachable` (15 с) и `node.kubernetes.io/not-ready` (60 с), плюс 15 с на `network-unavailable`. Без них kubelet-контроллер снимает поды с упавшего узла только через стандартные 300 с. Зональный PVC при отказе всей зоны всё равно не переедет — под останется `Pending` до возврата зоны; выигрыш заметен при отказе одного узла внутри живой зоны и у подов без PVC (пулеры, поды операторов). Поля заданы в `affinity.tolerations` у CloudNativePG, `spec.tolerations` у Zalando, `instances[].tolerations` у Percona и `pods.scheduling.tolerations` у StackGres.
 
@@ -265,36 +244,15 @@ python3 run.py load --variants cnpg --pool-mode transaction  # TPS в transactio
 
 **PDB и `drain`.** У пулеров бюджет `maxUnavailable: 1`: у CloudNativePG и Zalando он задан отдельными манифестами, у Percona в CR стоит `minAvailable: 2`, у StackGres PgBouncer — sidecar в подах, покрытых общим PDB. Из трёх подов пулера вытесняется только один. PDB `cnpg-primary` (`minAvailable: 1` на одном поде) и PDB мастера [Zalando](https://github.com/zalando/postgres-operator) (`disruptionsAllowed: 0`) не дают выселить лидера, поэтому `drain` узла с primary встаёт. PDB `postgres-zalando-critical-op-pdb` (`maxUnavailable: 0`) у Zalando не матчит селектором `critical-operation: "true"` ни одного пода и на `drain` не влияет.
 
-**Живой прогон на БД 100 ГиБ: отказ primary и sync-реплики (issue #162).** Сценарии `failover` и `sync-failover` повторены на базе 100,47–101,17 ГиБ с предусловием `e2e.dataset` и `database_size_gib` в каждом отчёте. T0 — удаление пода без grace-периода, времена в секундах:
-
-| Вариант | БД, ГиБ | Primary до → после | Первая запись через сервис | Через pgBouncer | Healthy | Sync-реплика: первая запись / снова одна / healthy | Sync-реплика после |
-|---|---|---|---|---|---|---|---|
-| `cnpg` | 100,67 | `cnpg-1` → `cnpg-2` | 34,7 | 39,5 | 85,8 | 4,7 / 24,4 / 33,4 | `cnpg-1` (victim), на время отказа `cnpg-3` |
-| `zalando` | 101,17 | `zalando-1` → `zalando-0` | 3,9 | 7,9 | 46,2 | 4,0 / 41,1 / 50,0 | `zalando-2` (victim) → sync перешла на `zalando-1` |
-| `percona` | 100,65 | `percona-instance1-4hs8-0` → `percona-instance1-lzz2-0` | 8,8 | 13,7 | 52,8 | 5,3 / 47,2 / 56,4 | `percona-instance1-4hs8-0`; вернувшаяся `pq4r-0` — async |
-| `stackgres` | 100,47 | `stackgres-1` → `stackgres-0` | 4,2 | 8,3 | 17,9 | 5,3 / 72,1 / 81,6 | `stackgres-1`; sync перешла на `stackgres-2` |
+**Живой прогон на БД 100 ГиБ: отказ primary и sync-реплики (issue #162).** Сценарии `failover` и `sync-failover` повторены на базе 100,47–101,17 ГиБ с предусловием `e2e.dataset` и `database_size_gib` в каждом отчёте. T0 — удаление пода без grace-периода; времена — на графиках [отказа primary](../README.md#1-отказ-primary-данные-сохраняются-простой-различается) и [отказа sync-реплики](../README.md#1-отказ-primary-данные-сохраняются-простой-различается) в README. Primary сменился у `cnpg` (`cnpg-1` → `cnpg-2`), `zalando` (`zalando-1` → `zalando-0`), `percona` (`percona-instance1-4hs8-0` → `percona-instance1-lzz2-0`), `stackgres` (`stackgres-1` → `stackgres-0`).
 
 У всех четырёх оба сценария прошли: primary сменился, запись возобновилась, кластер вернулся к healthy, ровно одна sync-реплика снова отделена от primary, подтверждённые строки не потеряны. У `stackgres` sync-реплика после удаления вернулась на `stackgres-1` в другой зоне и стала async, sync перешла на `stackgres-2`; у `percona` sync перешла на `percona-instance1-4hs8-0` после пересоздания пода; у `zalando` sync после удаления `zalando-2` перешла на `zalando-1`, а пересозданная `zalando-2` вернулась async. Первый прогон `failover` и `sync-failover` для `zalando` на 100 ГиБ упал по инварианту `healthy`: после удаления primary реплика `zalando-2` осталась в `starting` на старой timeline. `pg_rewind` завершился, но восстановление ждало уже удалённый сегмент `000000050000001A000000BD`; при `wal_keep_size = 128MB` расстояния checkpoint → redo (~192 МиБ) не хватило. На стенде в живой CR `zalando` временно выставлен `wal_keep_size = 2GB`, реплика переинициализирована полным `pg_basebackup` (около 33 минут на 100 ГиБ), после чего оба сценария прошли; это ограничение и его обход описаны в [docs/limitations.md](limitations.md).
 
-**RPO под нагрузкой на БД 100 ГиБ.** `run.py rpo` на базе 100,08–100,10 ГиБ: 16 постоянных потоков напрямую через сервис primary, payload 1024 байта, запись 180 секунд, удаление пода primary и сверка подтверждённых `seq` с таблицей:
-
-| Вариант | БД, ГиБ | Primary до → после | Первая запись, с | Healthy, с | Подтверждено | Потеряно / in_doubt | Ошибки клиентов | Макс. лаг до отказа, с | Двойной primary, с |
-|---|---|---|---|---|---|---|---|---|---|
-| `cnpg` | 100,10 | `cnpg-1` → `cnpg-2` | 34,4 | 60,1 | 75 527 | 0 / 0 | connection 1 092, timeout 5 | 0,005 | 0 |
-| `zalando` | 100,10 | `zalando-0` → `zalando-1` | 8,0 | 22,0 | 67 383 | 0 / 0 | connection 43 | 0,007 | 0 |
-| `percona` | 100,09 | `percona-instance1-4hs8-0` → `percona-instance1-pq4r-0` | 8,6 | 22,9 | 69 238 | 0 / 0 | connection 40 | 0,006 | 0 |
-| `stackgres` | 100,09 | `stackgres-1` → `stackgres-2` | 4,2 | 30,2 | 76 936 | 0 / 0 | connection 49, read_only 2 | 0,009 | 0 |
+**RPO под нагрузкой на БД 100 ГиБ.** `run.py rpo` на базе 100,08–100,10 ГиБ: 16 постоянных потоков напрямую через сервис primary, payload 1024 байта, запись 180 секунд, удаление пода primary и сверка подтверждённых `seq` с таблицей. Результаты — на [графике RPO под нагрузкой](../README.md#1-отказ-primary-данные-сохраняются-простой-различается) в README.
 
 Подтверждённые строки не потеряны (`lost_total = 0`, `in_doubt_total = 0`), подтверждений на старом primary после повышения нового нет, перезапусков и `Pending`-подов после сценария нет. Скорость подтверждённой записи 876–1 405 строк/с; у CloudNativePG дольше всех шла первая запись (34,4 с) и готовность (60,1 с).
 
-**Отказ primary через `transaction`-пулер на БД 100 ГиБ.** `run.py pool-mode --pool-mode transaction` на тех же заполненных базах: пробы поведения пулера и удаление primary под записью через пулер (4 потока, payload 1024 байта). В `transaction` у всех четырёх клиенты видят `temp_table`, `cursor_with_hold`, `prepared_statement` и `listen_channels`, но не `application_name`; в `session` утечек нет.
-
-| Вариант | БД, ГиБ | `first_write_s` | `recovery_s` | Ошибки клиентов | Подтверждено / потеряно / in_doubt | Двойной primary, с |
-|---|---|---|---|---|---|---|
-| `cnpg` | 100,67 | 48,4 | 61,4 | 492: connection 487, timeout 5 | 13 755 / 0 / 0 | 0 |
-| `zalando` | 101,17 | 19,1 | 24,4 | 78: connection 73, timeout 5 | 8 015 / 0 / 0 | 0 |
-| `percona` | 100,65 | 4,0 | 20,6 | 5: connection 5 | 11 873 / 0 / 0 | 0 |
-| `stackgres` | 100,47 | 9,1 | 19,4 | 25: connection 22, read_only 3 | 12 665 / 0 / 0 | 0 |
+**Отказ primary через `transaction`-пулер на БД 100 ГиБ.** `run.py pool-mode --pool-mode transaction` на тех же заполненных базах: пробы поведения пулера и удаление primary под записью через пулер (4 потока, payload 1024 байта). В `transaction` у всех четырёх клиенты видят `temp_table`, `cursor_with_hold`, `prepared_statement` и `listen_channels`, но не `application_name`; в `session` утечек нет. Результаты — на [графике отказа через transaction-пулер](../README.md#что-меняет-transaction) в README.
 
 Во всех прогонах `lost_total = 0`, `in_doubt_total = 0`, окно двух primary нулевое. До начала сценария `database_size_gib` проверялся предусловием `e2e.dataset` и попал в отчёт каждого сценария; отчёты лежат в `e2e/artifacts/162-*100*/`.
 
@@ -432,12 +390,7 @@ python3 run.py all         # install + collect + failover + sync-failover
 
 ## Сводка по операторам в Kubernetes
 
-| Вариант | PG в стенде | TPS на 100 ГиБ (`service` / `pgbouncer`) | Отказ primary через `transaction`-пулер на 100 ГиБ | Бэкап / primary клона 50 → 100 ГиБ, с | Ключевая особенность в K8s |
-|---|---|---|---|---|---|
-| `cnpg` | 18.7 | 13 069,1 / 10 806,0 | 48,4 с запись / 61,4 с recovery, 0 потерь | 1 549,7 / 1 269,4 → 2 779,9 / 1 838,9 | без Patroni, `ALTER SYSTEM` запрещён, отдельный `Pooler` CR + PDB манифестом |
-| `zalando` | 18.3 | 10 383,9 / 9 226,1 | 19,1 с запись / 24,4 с recovery, 0 потерь | 1 296,3 / 1 233,3 → 1 951,1 / 1 791,7 | Patroni + Spilo; нет spread (`#3273`) и PDB (`#3274`) у пулера |
-| `percona` | 18.7.1 | 9 601,0 / 8 763,2 | 4,0 с запись / 20,6 с recovery, 0 потерь | 1 224,6 / 1 467,1 → 1 889,6 / 2 206,9 | инкрементальный pgBackRest; нужен `server_login_retry: "1"` (`#1850`) |
-| `stackgres` | 18.7 | 11 265,1 (sidecar) | 9,1 с запись / 19,4 с recovery, 0 потерь | 1 259,9 / 1 279,5 → 1 894,2 / 1 856,1 | sidecar PgBouncer через Envoy; PVC удаляются вместе с CR |
+Числовые сравнения вынесены в графики README: [производительность](../README.md#4-производительность-пулер-не-ускоряет-postgresql), [отказ primary](../README.md#1-отказ-primary-данные-сохраняются-простой-различается), [transaction-пулер](../README.md#что-меняет-transaction), [бэкап и PITR](../README.md#5-бэкап-и-pitr-готовый-primary-ещё-не-готовый-кластер).
 
 - **`cnpg`** — если нужен нативный контроллер без Patroni, предсказуемое обновление миноров PostgreSQL и строгий запрет `ALTER SYSTEM`.
 - **`zalando`** — если уже используется Patroni/Spilo и важна скорость переключения, но нужен ручной PDB для пулера и не критичен один под пулера без зонального spread.

@@ -1,0 +1,99 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 740" width="1200" height="740" font-family="'Segoe UI', Roboto, Helvetica, Arial, sans-serif" role="img" aria-labelledby="title desc">
+  <title id="title">Отказ primary через transaction-пулер на БД 100 ГиБ</title>
+  <desc id="desc">Сравнение CloudNativePG, Zalando, Percona и StackGres: первая запись, восстановление и ошибки клиентов при удалении primary через пулер в режиме transaction. Потерь подтверждённых строк нет.</desc>
+  <rect width="1200" height="740" fill="#f8fafc"/>
+  <text x="24" y="44" font-size="29" fill="#0f172a" font-weight="700">Отказ primary через transaction-пулер</text>
+  <text x="24" y="72" font-size="15" fill="#475569">БД 100 ГиБ, 4 потока, payload 1024 байта, запись через пулер. Меньше — лучше.</text>
+
+  <rect x="24" y="96" width="566" height="540" rx="11" fill="#ffffff" stroke="#dbe3ee"/>
+  <text x="48" y="130" font-size="18" fill="#0f172a" font-weight="700">Первая запись и восстановление</text>
+  <text x="48" y="154" font-size="12" fill="#64748b">Секунды от удаления пода primary.</text>
+  <rect x="48" y="172" width="14" height="14" rx="3" fill="#7c3aed"/>
+  <text x="70" y="184" font-size="12" fill="#475569">первая запись</text>
+  <rect x="190" y="172" width="14" height="14" rx="3" fill="#64748b"/>
+  <text x="212" y="184" font-size="12" fill="#475569">восстановление</text>
+  <g stroke="#e2e8f0" stroke-width="1">
+    <line x1="174" y1="196" x2="174" y2="530"/>
+    <line x1="281.7" y1="196" x2="281.7" y2="530"/>
+    <line x1="389.4" y1="196" x2="389.4" y2="530"/>
+    <line x1="497.1" y1="196" x2="497.1" y2="530"/>
+  </g>
+  <g font-size="11" fill="#64748b" text-anchor="middle">
+    <text x="174" y="556">0</text>
+    <text x="281.7" y="556">20</text>
+    <text x="389.4" y="556">40</text>
+    <text x="497.1" y="556">60 с</text>
+  </g>
+
+  <text x="48" y="236" font-size="14" fill="#0f172a" font-weight="700">cnpg</text>
+  <rect x="174" y="212" width="260.6" height="18" rx="4" fill="#7c3aed"/>
+  <text x="442.6" y="226" font-size="12" fill="#6d28d9" font-weight="700">48,4</text>
+  <rect x="174" y="240" width="330.6" height="18" rx="4" fill="#64748b"/>
+  <text x="512.6" y="254" font-size="12" fill="#475569" font-weight="700">61,4</text>
+
+  <text x="48" y="316" font-size="14" fill="#0f172a" font-weight="700">zalando</text>
+  <rect x="174" y="292" width="102.8" height="18" rx="4" fill="#7c3aed"/>
+  <text x="284.8" y="306" font-size="12" fill="#6d28d9" font-weight="700">19,1</text>
+  <rect x="174" y="320" width="131.4" height="18" rx="4" fill="#64748b"/>
+  <text x="313.4" y="334" font-size="12" fill="#475569" font-weight="700">24,4</text>
+
+  <text x="48" y="396" font-size="14" fill="#0f172a" font-weight="700">percona</text>
+  <rect x="174" y="372" width="21.5" height="18" rx="4" fill="#7c3aed"/>
+  <text x="203.5" y="386" font-size="12" fill="#6d28d9" font-weight="700">4,0</text>
+  <rect x="174" y="400" width="110.9" height="18" rx="4" fill="#64748b"/>
+  <text x="292.9" y="414" font-size="12" fill="#475569" font-weight="700">20,6</text>
+
+  <text x="48" y="476" font-size="14" fill="#0f172a" font-weight="700">stackgres</text>
+  <rect x="174" y="452" width="49.0" height="18" rx="4" fill="#7c3aed"/>
+  <text x="231.0" y="466" font-size="12" fill="#6d28d9" font-weight="700">9,1</text>
+  <rect x="174" y="480" width="104.5" height="18" rx="4" fill="#64748b"/>
+  <text x="286.5" y="494" font-size="12" fill="#475569" font-weight="700">19,4</text>
+
+  <text x="48" y="592" font-size="12" fill="#475569">Подтверждено 8 015–13 755 строк · потеряно 0 · in_doubt 0</text>
+  <text x="48" y="614" font-size="12" fill="#475569">В transaction следующий клиент видит состояние прошлого.</text>
+
+  <rect x="610" y="96" width="566" height="540" rx="11" fill="#ffffff" stroke="#dbe3ee"/>
+  <text x="634" y="130" font-size="18" fill="#0f172a" font-weight="700">Ошибки клиентов</text>
+  <text x="634" y="154" font-size="12" fill="#64748b">Connection, timeout и read_only при переключении.</text>
+  <rect x="634" y="172" width="14" height="14" rx="3" fill="#f97316"/>
+  <text x="656" y="184" font-size="12" fill="#475569">ошибки клиентов</text>
+  <g stroke="#e2e8f0" stroke-width="1">
+    <line x1="760" y1="196" x2="760" y2="530"/>
+    <line x1="832" y1="196" x2="832" y2="530"/>
+    <line x1="904" y1="196" x2="904" y2="530"/>
+    <line x1="976" y1="196" x2="976" y2="530"/>
+    <line x1="1048" y1="196" x2="1048" y2="530"/>
+    <line x1="1120" y1="196" x2="1120" y2="530"/>
+  </g>
+  <g font-size="11" fill="#64748b" text-anchor="middle">
+    <text x="760" y="556">0</text>
+    <text x="832" y="556">100</text>
+    <text x="904" y="556">200</text>
+    <text x="976" y="556">300</text>
+    <text x="1048" y="556">400</text>
+    <text x="1120" y="556">500</text>
+  </g>
+
+  <text x="634" y="236" font-size="14" fill="#0f172a" font-weight="700">cnpg</text>
+  <rect x="760" y="212" width="354.2" height="22" rx="4" fill="#f97316"/>
+  <text x="1122.2" y="228" font-size="12" fill="#c2410c" font-weight="700">492</text>
+
+  <text x="634" y="316" font-size="14" fill="#0f172a" font-weight="700">zalando</text>
+  <rect x="760" y="292" width="56.2" height="22" rx="4" fill="#f97316"/>
+  <text x="824.2" y="308" font-size="12" fill="#c2410c" font-weight="700">78</text>
+
+  <text x="634" y="396" font-size="14" fill="#0f172a" font-weight="700">percona</text>
+  <rect x="760" y="372" width="3.6" height="22" rx="4" fill="#f97316"/>
+  <text x="771.6" y="388" font-size="12" fill="#c2410c" font-weight="700">5</text>
+
+  <text x="634" y="476" font-size="14" fill="#0f172a" font-weight="700">stackgres</text>
+  <rect x="760" y="452" width="18.0" height="22" rx="4" fill="#f97316"/>
+  <text x="786.0" y="468" font-size="12" fill="#c2410c" font-weight="700">25</text>
+
+  <text x="634" y="592" font-size="12" fill="#475569">cnpg: connection 487 + timeout 5 · zalando: connection 73 + timeout 5</text>
+  <text x="634" y="614" font-size="12" fill="#475569">percona: connection 5 · stackgres: connection 22 + read_only 3</text>
+
+  <rect x="24" y="656" width="1152" height="40" rx="8" fill="#f0fdf4" stroke="#86efac"/>
+  <text x="600" y="682" font-size="14" fill="#166534" font-weight="700" text-anchor="middle">Во всех прогонах: lost_total = 0 · in_doubt_total = 0 · окно двух primary = 0 с</text>
+  <text x="24" y="726" font-size="12" fill="#64748b">Источник: docs/failover.md, «Отказ primary через transaction-пулер на БД 100 ГиБ».</text>
+</svg>
