@@ -22,8 +22,9 @@ pgbench пишет по строке на транзакцию в лог: `<clie
 from __future__ import annotations
 
 import re
+from collections.abc import Sequence
 from dataclasses import dataclass, field
-from typing import Any, Sequence
+from typing import Any
 
 from lab.cluster import Kubectl, KubectlError
 

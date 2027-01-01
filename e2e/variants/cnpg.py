@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 
 from lab.cluster import KubectlError
+
 from variants.base import Variant
 
 

@@ -4,13 +4,13 @@ from __future__ import annotations
 
 import time
 from abc import ABC, abstractmethod
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Callable, Sequence
+from typing import Any
 
 from lab.cluster import Kubectl, KubectlError, Resource, selector
-from lab.config import Config, REPO_ROOT
+from lab.config import REPO_ROOT, Config
 from lab.load import LoadConfig
 from lab.pg import HEALTH_SQL, ReplicationHealth, replication_health, split_brain
 from lab.workload import WorkloadConfig

@@ -6,6 +6,7 @@ import json
 import time
 
 from lab.cluster import KubectlError
+
 from variants.base import Variant
 
 

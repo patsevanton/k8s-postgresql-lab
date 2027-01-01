@@ -61,6 +61,7 @@ trap 'rm -rf "$TMPDIR_RENDER"' EXIT
 copy_with_substitutions() {
     local file="$1" target="$TMPDIR_RENDER/$1"
     mkdir -p "$(dirname "$target")"
+    # shellcheck disable=SC2016  # ${VAR} — шаблон sed, а не подстановка bash.
     sed \
         -e 's|\${RESTORE_TARGET_TIME}|2026-01-01T00:00:00+00:00|g' \
         -e 's|\${RESTORE_SIZE}|10Gi|g' \

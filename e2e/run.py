@@ -47,31 +47,31 @@ from typing import Any
 E2E_DIR = Path(__file__).resolve().parent
 sys.path.insert(0, str(E2E_DIR))
 
-from lab.backup import BackupError, BackupScenario  # noqa: E402
-from lab.cluster import Kubectl, KubectlError  # noqa: E402
-from lab.config import Config  # noqa: E402
-from lab.dataset import DatasetScenario  # noqa: E402
-from lab.load import LoadClient, resolved_protocol  # noqa: E402
-from lab.pg import (  # noqa: E402
+from lab.backup import BackupError, BackupScenario
+from lab.cluster import Kubectl, KubectlError
+from lab.config import Config
+from lab.dataset import DatasetScenario
+from lab.load import LoadClient, resolved_protocol
+from lab.pg import (
     CONNECTIONS_SQL,
     LAG_SQL,
     connection_stats,
     replication_lag,
 )
-from lab.pvc import DEFAULT_TARGET, PvcExpansionScenario  # noqa: E402
-from lab.report import RunReport, utc_now  # noqa: E402
-from lab.rpo import writer_identity_report  # noqa: E402
-from lab.stand import (  # noqa: E402
+from lab.pvc import DEFAULT_TARGET, PvcExpansionScenario
+from lab.report import RunReport, utc_now
+from lab.rpo import writer_identity_report
+from lab.stand import (
     Stand,
     StandError,
     assert_e2e_context,
     assert_owned,
 )
-from lab.workload import ClientWorkload  # noqa: E402
-from variants.cnpg import CloudNativePG  # noqa: E402
-from variants.percona import Percona  # noqa: E402
-from variants.stackgres import StackGres  # noqa: E402
-from variants.zalando import Zalando  # noqa: E402
+from lab.workload import ClientWorkload
+from variants.cnpg import CloudNativePG
+from variants.percona import Percona
+from variants.stackgres import StackGres
+from variants.zalando import Zalando
 
 CLASSES = {
     "cnpg": CloudNativePG,
@@ -524,8 +524,10 @@ def pool_mode_probes(variant, report: RunReport, config: Config) -> None:
         "listen_channels": {
             "setup": ["LISTEN e2e_chan"],
             "check": [
-                "SELECT coalesce(array_to_string(array_agg(channel), ','), '') "
-                "FROM pg_listening_channels() AS t(channel)"
+                (
+                    "SELECT coalesce(array_to_string(array_agg(channel), ','), '') "
+                    "FROM pg_listening_channels() AS t(channel)"
+                )
             ],
             "marker": "e2e_chan",
         },
