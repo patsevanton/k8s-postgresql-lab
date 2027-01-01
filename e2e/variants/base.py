@@ -438,7 +438,7 @@ class Variant(ABC):
             payload_bytes=payload_bytes or self.config.payload_bytes,
             write_seconds=write_seconds or int(self.config.write_seconds),
             node_name=node_name,
-            service_host=self.service_host,
+            pooler_host=self.pgbouncer_host() or self.service_host,
             user=self.user,
             database=self.database,
             password=secret,
@@ -473,7 +473,7 @@ class Variant(ABC):
             generators=self.config.load_generators if generators is None else generators,
             nodes=tuple(nodes),
             node_name=node_name,
-            service_host=host or self.service_host,
+            pooler_host=host or self.pgbouncer_host() or self.service_host,
             user=self.user,
             database=self.database,
             password=secret,
@@ -495,8 +495,7 @@ class Variant(ABC):
             "image": self.image,
             "mode": self.mode,
             "server_version": self._safe(self.server_version),
-            "service": self.service_host,
-            "pgbouncer": self.pgbouncer_host(),
+            "pgbouncer": self.pgbouncer_host() or self.service_host,
             "auto_failover": self.auto_failover,
             "durable": self.durable,
             "expected_replicas": self.expected_replicas,
@@ -635,11 +634,12 @@ class Variant(ABC):
             )
         return sorted(result, key=lambda item: item["name"])
 
-    def psql_via_service(self, sql: str, *, timeout: float = 30) -> str:
-        """Клиентский путь: psql из пода в сервис primary по DNS.
+    def psql_via_pooler(self, sql: str, *, timeout: float = 30) -> str:
+        """Клиентский путь: psql из пода через PgBouncer/pooler по DNS.
 
-        Так проверяется то, что увидит приложение: Service и его endpoints,
-        а не локальный сокет внутри пода с базой.
+        Так проверяется то, что увидит приложение: сервис пулера (у StackGres
+        сервис уже ведёт через Envoy в sidecar PgBouncer), а не локальный
+        сокет внутри пода с базой.
         """
 
         secret = self.password()
@@ -656,7 +656,7 @@ class Variant(ABC):
             "-v",
             "ON_ERROR_STOP=1",
             "-h",
-            self.service_host,
+            self.pgbouncer_host() or self.service_host,
             "-p",
             "5432",
             "-U",
@@ -669,15 +669,6 @@ class Variant(ABC):
         return self.kubectl.exec(
             self.primary_pod(), command, container=self.container, timeout=timeout
         )
-
-    def service_reachable(self) -> bool:
-        """Проверка клиентского пути через сервис, а не через под."""
-
-        try:
-            self.psql_via_service("SELECT 1")
-        except (KubectlError, TimeoutError):
-            return False
-        return True
 
     def switchover(self) -> None:
         raise NotImplementedError(f"{self.name}: плановое переключение не реализовано")

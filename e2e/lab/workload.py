@@ -1,10 +1,10 @@
-"""Нагрузочный под: пишет подтверждённые строки через сервис primary.
+"""Нагрузочный под: пишет подтверждённые строки через PgBouncer/pooler.
 
 Пишем из пода, а не с ноутбука, по двум причинам. Во-первых, клиент видит
-настоящий путь приложения: DNS сервиса и его endpoints, которые переключаются
-при failover. Во-вторых, исходный IP клиента попадает в pod CIDR, который
-разрешён в pg_hba всех вариантов; `kubectl port-forward` пришёл бы с
-127.0.0.1 и мог не пройти по правилам pg_hba.
+настоящий путь приложения: сервис пулера и его endpoints, которые
+переключаются при failover. Во-вторых, исходный IP клиента попадает в pod
+CIDR, который разрешён в pg_hba всех вариантов; `kubectl port-forward`
+пришёл бы с 127.0.0.1 и мог не пройти по правилам pg_hba.
 
 Каждая нить держит одно постоянное соединение `psql` и отправляет в него по
 одному INSERT за раз. Это на порядки быстрее подключения на каждый INSERT:
@@ -130,8 +130,8 @@ class WorkloadConfig:
     payload_bytes: int = 1024
     write_seconds: int = 180
     node_name: str | None = None
-    service_host: str = ""
-    service_port: int = 5432
+    pooler_host: str = ""
+    pooler_port: int = 5432
     user: str = "lab"
     database: str = "lab"
     password: str = ""
@@ -141,8 +141,8 @@ def build_client_manifest(config: WorkloadConfig) -> list[dict[str, Any]]:
     """ConfigMap со скриптами и под-клиент. JSON — это валидный YAML для kubectl."""
 
     env = [
-        {"name": "PGHOST", "value": config.service_host},
-        {"name": "PGPORT", "value": str(config.service_port)},
+        {"name": "PGHOST", "value": config.pooler_host},
+        {"name": "PGPORT", "value": str(config.pooler_port)},
         {"name": "PGUSER", "value": config.user},
         {"name": "PGPASSWORD", "value": config.password},
         {"name": "PGDATABASE", "value": config.database},

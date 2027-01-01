@@ -356,7 +356,7 @@ def recover_zone_outage(config: Config) -> int:
     return 0
 
 
-def service_probe(
+def pooler_probe(
     variant,
     *,
     host: str | None = None,
@@ -365,7 +365,7 @@ def service_probe(
     sql: str = "SELECT 1",
     timeout: float = 15.0,
 ) -> str:
-    """psql из пода с данными в сервис — настоящий клиентский путь."""
+    """psql из пода с данными через PgBouncer/pooler — настоящий клиентский путь."""
 
     target = None
     for name in variant.data_pods():
@@ -392,7 +392,7 @@ def service_probe(
         "-v",
         "ON_ERROR_STOP=1",
         "-h",
-        host or variant.service_host,
+        host or variant.pgbouncer_host() or variant.service_host,
         "-p",
         "5432",
         "-U",
@@ -575,7 +575,7 @@ def pool_mode_probes(variant, report: RunReport, config: Config) -> None:
     )
 
 
-def wait_service_write(
+def wait_pooler_write(
     variant,
     *,
     timeout: float,
@@ -587,7 +587,7 @@ def wait_service_write(
     last = ""
     while time.monotonic() - started < timeout:
         try:
-            value = service_probe(variant, host=host, sql=sql).strip()
+            value = pooler_probe(variant, host=host, sql=sql).strip()
         except (KubectlError, TimeoutError) as exc:
             last = str(exc)
         else:
@@ -632,27 +632,18 @@ def functional(variant, report: RunReport) -> None:
         metrics["direct_error"] = str(exc)[:300]
 
     try:
-        service_probe(
+        pooler_probe(
             variant,
-            sql="CREATE TABLE IF NOT EXISTS e2e_service (id serial primary key, v text)",
+            sql="CREATE TABLE IF NOT EXISTS e2e_pooler (id serial primary key, v text)",
         )
-        service_probe(variant, sql="INSERT INTO e2e_service(v) VALUES ('service')")
-        metrics["service_select"] = service_probe(
-            variant, sql="SELECT count(*) FROM e2e_service"
+        pooler_probe(variant, sql="INSERT INTO e2e_pooler(v) VALUES ('pooler')")
+        metrics["pooler_select"] = pooler_probe(
+            variant, sql="SELECT count(*) FROM e2e_pooler"
         ).strip()
-        invariants["service_write"] = int(metrics["service_select"]) >= 1
+        invariants["pooler_write"] = int(metrics["pooler_select"]) >= 1
     except (KubectlError, TimeoutError) as exc:
-        invariants["service_write"] = False
-        metrics["service_error"] = str(exc)[:300]
-
-    pgbouncer_host = variant.pgbouncer_host()
-    if pgbouncer_host:
-        try:
-            service_probe(variant, host=pgbouncer_host, sql="SELECT 1")
-            invariants["pgbouncer"] = True
-        except (KubectlError, TimeoutError) as exc:
-            invariants["pgbouncer"] = False
-            metrics["pgbouncer_error"] = str(exc)[:300]
+        invariants["pooler_write"] = False
+        metrics["pooler_error"] = str(exc)[:300]
 
     report.add_scenario(
         variant.key,
@@ -865,7 +856,7 @@ def coexistence(
             metrics["a_primary"] = a_primary
             started = time.monotonic()
             left.kubectl.delete_pod(a_primary, wait=False)
-            elapsed, write_error = wait_service_write(
+            elapsed, write_error = wait_pooler_write(
                 left, timeout=config.failover_timeout, started=started
             )
             metrics["a_write_restored_s"] = round(elapsed, 2) if elapsed >= 0 else None
@@ -873,7 +864,7 @@ def coexistence(
                 metrics["a_write_error"] = write_error[:300]
             invariants["a_write_restored"] = elapsed >= 0
             try:
-                b_write = service_probe(
+                b_write = pooler_probe(
                     right,
                     sql=f"INSERT INTO e2e.coexist(marker) VALUES ('{marker}-b')",
                 )
@@ -911,7 +902,7 @@ def coexistence(
 def failover(variant, report: RunReport, config: Config) -> None:
     """Удаляет под текущего primary и меряет окно недоступности записи.
 
-    Главная метрика — время до первой успешной записи через сервис primary:
+    Главная метрика — время до первой успешной записи через PgBouncer/pooler:
     именно её видит приложение. Смена имени primary фиксируется отдельно:
     StatefulSet успевает пересоздать под раньше, чем истечёт лидерский ключ,
     и тогда Patroni возвращает лидерство тому же поду — это не ошибка, а
@@ -927,15 +918,14 @@ def failover(variant, report: RunReport, config: Config) -> None:
     except KubectlError:
         pass
 
-    pgbouncer_host = variant.pgbouncer_host()
-
     started = time.monotonic()
     variant.kubectl.delete_pod(old, wait=False)
 
-    direct_elapsed, error = wait_service_write(
+    elapsed, error = wait_pooler_write(
         variant, timeout=config.failover_timeout, started=started
     )
-    metrics["t_first_write_s"] = round(direct_elapsed, 2) if direct_elapsed >= 0 else None
+    metrics["t_first_write_s"] = round(elapsed, 2) if elapsed >= 0 else None
+    metrics["client_path"] = "pgbouncer"
     if error:
         metrics["write_error"] = error[:300]
 
@@ -952,19 +942,6 @@ def failover(variant, report: RunReport, config: Config) -> None:
     metrics["primary_changed"] = new is not None and new != old
     metrics["t_primary_changed_s"] = changed_at
 
-    # Замер через pgBouncer идёт от того же удаления: у Percona пулер
-    # переживает смену лидера хуже прямого сервиса (issue #1850).
-    if pgbouncer_host:
-        elapsed, error = wait_service_write(
-            variant,
-            host=pgbouncer_host,
-            timeout=config.failover_timeout,
-            started=started,
-        )
-        metrics["t_first_write_pgbouncer_s"] = round(elapsed, 2) if elapsed >= 0 else None
-        if error:
-            metrics["pgbouncer_write_error"] = error[:300]
-
     try:
         variant.wait_healthy(timeout=config.recovery_timeout)
         metrics["t_healthy_s"] = round(time.monotonic() - started, 2)
@@ -974,7 +951,7 @@ def failover(variant, report: RunReport, config: Config) -> None:
     report.add_scenario(
         variant.key,
         "failover",
-        "pass" if healthy and direct_elapsed >= 0 else "fail",
+        "pass" if healthy and elapsed >= 0 else "fail",
         metrics=metrics,
         invariants={"single_primary": not variant.split_brain()},
     )
@@ -989,7 +966,7 @@ def sync_failover(variant, report: RunReport, config: Config) -> None:
     primary. Личность держателя sync после возврата пода не проверяется:
     смена sync на выжившую реплику — наблюдаемый факт. При строгом режиме
     запись в это время стоит, поэтому отдельно меряется время до первой
-    успешной записи через сервис primary.
+    успешной записи через PgBouncer/pooler.
     """
 
     name = variant.name
@@ -1055,7 +1032,7 @@ def sync_failover(variant, report: RunReport, config: Config) -> None:
 
     watcher = threading.Thread(target=watch_sync, daemon=True)
     watcher.start()
-    elapsed, error = wait_service_write(
+    elapsed, error = wait_pooler_write(
         variant,
         timeout=config.failover_timeout,
         started=started,
@@ -1166,7 +1143,7 @@ def measure_write_window(
     """Окно, в которое запись не проходила: первая ошибка и возврат записи.
 
     SELECT 1 проходит и на изолированном primary, поэтому пробой — реальный
-    INSERT: он подтверждает коммит через сервис primary. `on_tick` вызывается
+    INSERT: он подтверждает коммит через PgBouncer/pooler. `on_tick` вызывается
     на каждой итерации: сценарий удерживает зону выключенной, даже если
     платформа поднимает ВМ сама.
     """
@@ -1178,7 +1155,7 @@ def measure_write_window(
         if on_tick is not None:
             on_tick()
         try:
-            service_probe(variant, sql="INSERT INTO e2e.zone_probe DEFAULT VALUES")
+            pooler_probe(variant, sql="INSERT INTO e2e.zone_probe DEFAULT VALUES")
         except (KubectlError, TimeoutError) as exc:
             last_error = str(exc)[:300]
             if first_failure is None:
@@ -1221,7 +1198,7 @@ def _zone_outage(variant, report: RunReport, config: Config, zone: str) -> None:
         "zone": zone,
         "threads_configured": config.threads,
         "payload_bytes": config.payload_bytes,
-        "client_path": "service",
+        "client_path": "pgbouncer",
         "target_gib": config.database_target_gib,
     }
     invariants: dict[str, bool] = {}
@@ -1781,7 +1758,7 @@ def _node_failure(
         "node": node,
         "threads_configured": config.threads,
         "payload_bytes": config.payload_bytes,
-        "client_path": "service",
+        "client_path": "pgbouncer",
         "target_gib": config.database_target_gib,
     }
     invariants: dict[str, bool] = {}
@@ -2031,7 +2008,7 @@ def _node_failure(
             else:
                 stop_if_platform_returned()
             try:
-                service_probe(
+                pooler_probe(
                     variant, sql="INSERT INTO e2e.node_probe DEFAULT VALUES", timeout=10
                 )
             except (KubectlError, TimeoutError) as exc:
@@ -2693,14 +2670,14 @@ def sync_commit(variant, report: RunReport, config: Config) -> None:
     )
 
 
-def load(variant, report: RunReport, config: Config, path: str = "service") -> None:
-    """Нагрузочный профиль pgbench: TPS, перцентили и лаг репликации.
+def load(variant, report: RunReport, config: Config, path: str = "pgbouncer") -> None:
+    """Нагрузочный профиль pgbench через PgBouncer/pooler: TPS, перцентили и лаг репликации.
 
     Это не отказ, а baseline: сколько вариант держит на постоянных
-    соединениях. Запускать по одному варианту за прогон — четыре варианта
-    одновременно делят CPU узлов и искажают сравнение. Путь `pgbouncer`
-    отдельно показывает потолок пулера: в session-режиме каждый клиент
-    занимает серверное соединение до конца сессии.
+    соединениях через пулер. Запускать по одному варианту за прогон —
+    четыре варианта одновременно делят CPU узлов и искажают сравнение.
+    В session-режиме каждый клиент занимает серверное соединение до конца
+    сессии, поэтому пулер показывает потолок пула.
     """
 
     # Сценарий rpo только что переключил primary. Если стартовать генераторы
@@ -2771,17 +2748,11 @@ def load(variant, report: RunReport, config: Config, path: str = "service") -> N
         generators = config.load_generators or 1
         nodes = ()
 
-    if path == "pgbouncer":
-        host = variant.pgbouncer_host()
-        if not host:
-            print(f"[{variant.key}] пулера нет, путь pgbouncer пропущен")
-            return
-        pod_name = "e2e-load-pooler"
-        scenario = "load_pgbouncer"
-    else:
-        host = variant.service_host
-        pod_name = "e2e-load"
-        scenario = "load"
+    if path != "pgbouncer":
+        raise ValueError(f"путь нагрузки {path!r} не поддерживается: только pgbouncer")
+    host = variant.pgbouncer_host() or variant.service_host
+    pod_name = "e2e-load-pooler"
+    scenario = "load_pgbouncer"
 
     sync_settings = pg_sync_settings(variant)
     client = LoadClient(
@@ -2842,7 +2813,7 @@ def load(variant, report: RunReport, config: Config, path: str = "service") -> N
 
     metrics = {
         **result.to_dict(),
-        "path": path,
+        "path": "pgbouncer",
         "target_host": host,
         "clients": config.load_clients,
         "jobs": config.load_jobs,
@@ -2980,7 +2951,7 @@ def read_present_seqs(
 ) -> tuple[dict[int, int], str]:
     """Максимальный записанный `seq` по нитям из таблицы после отказа.
 
-    Читаем через сервис primary из готового клиентского пода — тем же путём,
+    Читаем через PgBouncer/pooler из готового клиентского пода — тем же путём,
     что писал нагрузочный клиент. Прямой `kubectl exec` в под из
     `primary_pod()` не годится сразу после отказа: у CloudNativePG статус
     кластера ещё указывает на удалённый под, и exec падает с
@@ -2989,7 +2960,7 @@ def read_present_seqs(
     Пустой ответ или ошибка не должны молча превращаться в «потеряно всё»:
     при `present = {}` каждая нить считалась потерянной целиком, и отчёт
     показывал потерю в миллиарды строк. Поэтому запрос повторяется, пока
-    сервис не переключится на нового primary, а причина последней неудачи
+    пулер не переключится на нового primary, а причина последней неудачи
     возвращается в отчёт.
     """
 
@@ -2999,7 +2970,7 @@ def read_present_seqs(
         raw = ""
         errors: list[str] = []
         try:
-            raw = service_probe(
+            raw = pooler_probe(
                 variant,
                 user=variant.superuser,
                 database=variant.database,
@@ -3007,7 +2978,7 @@ def read_present_seqs(
                 timeout=timeout,
             )
         except (KubectlError, TimeoutError) as exc:
-            errors.append(f"через сервис: {str(exc)[:200]}")
+            errors.append(f"через пулер: {str(exc)[:200]}")
         if not raw.strip():
             try:
                 raw = variant.psql(sql, database=variant.database, timeout=timeout)
@@ -3109,7 +3080,7 @@ def rpo(variant, report: RunReport, config: Config) -> None:
     variant.kubectl.delete_pod(old, wait=False)
     # Ждём восстановление записи, а не смену имени primary: StatefulSet может
     # вернуть тот же под, и тогда ожидание имени съедает таймаут впустую.
-    write_elapsed, write_error = wait_service_write(
+    write_elapsed, write_error = wait_pooler_write(
         variant, timeout=config.failover_timeout, started=started
     )
     failover_ok = write_elapsed >= 0
@@ -3215,7 +3186,7 @@ def rpo(variant, report: RunReport, config: Config) -> None:
             "writer_markers": "ok" if markers_ok else "missing",
             "threads_configured": config.threads,
             "payload_bytes": config.payload_bytes,
-            "client_path": "service",
+            "client_path": "pgbouncer",
             "target_gib": config.database_target_gib,
             "confirmed_per_s": (
                 round(confirmed_total / write_duration, 1)
@@ -3281,7 +3252,7 @@ def lag_network_chaos(
     """NetworkChaos: задержка между primary и репликами (issue #64).
 
     Селектор — под текущего primary, target — поды реплик. Клиентский путь
-    через сервис primary не затрагивается, поэтому запись продолжается, а
+    через PgBouncer/pooler не затрагивается, поэтому запись продолжается, а
     отстаёт только репликация: именно это состояние Datadog называет
     сетевым ухудшением, при котором Patroni отказывается от failover.
     """
@@ -3382,7 +3353,7 @@ def pool_failover(variant, report: RunReport, config: Config, mode: str) -> None
             payload_bytes=config.payload_bytes,
             write_seconds=int(config.write_seconds),
         ),
-        service_host=host,
+        pooler_host=host,
     )
     workload = ClientWorkload(variant.kubectl, workload_config)
     workload.create()
@@ -3400,7 +3371,7 @@ def pool_failover(variant, report: RunReport, config: Config, mode: str) -> None
     old = variant.primary_pod()
     started = time.monotonic()
     variant.kubectl.delete_pod(old, wait=False)
-    elapsed, error = wait_service_write(
+    elapsed, error = wait_pooler_write(
         variant,
         host=host,
         timeout=config.failover_timeout,
@@ -3563,7 +3534,7 @@ def lag_failover(variant, report: RunReport, config: Config, delay: str) -> None
         metrics["old_primary"] = old
         started = time.monotonic()
         variant.kubectl.delete_pod(old, wait=False)
-        elapsed, error = wait_service_write(
+        elapsed, error = wait_pooler_write(
             variant, timeout=config.failover_timeout, started=started
         )
         write_window = elapsed if elapsed >= 0 else None
@@ -3590,7 +3561,7 @@ def lag_failover(variant, report: RunReport, config: Config, delay: str) -> None
         except (KubectlError, TimeoutError):
             pass
         if old is not None and (write_window is None):
-            elapsed, error = wait_service_write(
+            elapsed, error = wait_pooler_write(
                 variant, timeout=config.recovery_timeout
             )
             write_window = elapsed if elapsed >= 0 else None
@@ -3755,7 +3726,7 @@ def soak(variant, report: RunReport, config: Config, duration: float, interval: 
             old = variant.primary_pod()
             started = time.monotonic()
             variant.kubectl.delete_pod(old, wait=False)
-            elapsed, error = wait_service_write(
+            elapsed, error = wait_pooler_write(
                 variant, timeout=config.failover_timeout, started=started
             )
             if elapsed >= 0:
@@ -3981,7 +3952,7 @@ def main() -> int:
     parser.add_argument(
         "--load-paths",
         default="",
-        help="пути нагрузки через запятую: service,pgbouncer",
+        help="путь нагрузки: pgbouncer",
     )
     parser.add_argument(
         "--sync-commit",
@@ -4056,7 +4027,7 @@ def main() -> int:
         config = replace(config, load_generators=args.load_generators)
     if args.load_paths:
         paths = tuple(p.strip() for p in args.load_paths.split(",") if p.strip())
-        unknown = sorted(set(paths) - {"service", "pgbouncer"})
+        unknown = sorted(set(paths) - {"pgbouncer"})
         if unknown:
             parser.error(f"неизвестные пути нагрузки: {', '.join(unknown)}")
         config = replace(config, load_paths=paths)
@@ -4304,12 +4275,8 @@ def main() -> int:
                 )
             seen_hosts: set[str] = set()
             for path in config.load_paths:
-                host = (
-                    variant.pgbouncer_host()
-                    if path == "pgbouncer"
-                    else variant.service_host
-                )
-                if host is None or host in seen_hosts:
+                host = variant.pgbouncer_host() or variant.service_host
+                if host in seen_hosts:
                     continue
                 seen_hosts.add(host)
                 load(variant, report, config, path=path)

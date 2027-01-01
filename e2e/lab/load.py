@@ -1,4 +1,4 @@
-"""Нагрузочный профиль pgbench через сервис primary.
+"""Нагрузочный профиль pgbench через PgBouncer/pooler.
 
 Профиль отвечает на вопрос «что стенд держит на нагрузке», а не «переживает
 ли он отказ»: отказ проверяет `rpo` и сценарии Chaos Mesh. pgbench держит
@@ -77,8 +77,8 @@ class LoadConfig:
     generators: int = 1
     nodes: tuple[str, ...] = ()
     node_name: str | None = None
-    service_host: str = ""
-    service_port: int = 5432
+    pooler_host: str = ""
+    pooler_port: int = 5432
     user: str = "lab"
     database: str = "lab"
     password: str = ""
@@ -191,8 +191,8 @@ def build_load_manifests(config: LoadConfig) -> list[dict[str, Any]]:
             f"VALUES (:client_id, repeat('x', {config.payload_bytes}));\n"
         )
     env = [
-        {"name": "PGHOST", "value": config.service_host},
-        {"name": "PGPORT", "value": str(config.service_port)},
+        {"name": "PGHOST", "value": config.pooler_host},
+        {"name": "PGPORT", "value": str(config.pooler_port)},
         {"name": "PGUSER", "value": config.user},
         {"name": "PGPASSWORD", "value": config.password},
         {"name": "PGDATABASE", "value": config.database},

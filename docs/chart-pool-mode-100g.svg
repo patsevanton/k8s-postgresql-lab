@@ -3,7 +3,7 @@
   <desc id="desc">Бизнес-транзакции CloudNativePG, Zalando, Percona и StackGres: TPS и p99.9 в session и transaction. TPS почти не меняется, хвост задержки в transaction ниже.</desc>
   <rect width="1200" height="660" fill="#f8fafc"/>
   <text x="24" y="44" font-size="29" fill="#0f172a" font-weight="700">Пулер: session против transaction</text>
-  <text x="24" y="72" font-size="15" fill="#475569">Бизнес-транзакции, БД 100 ГиБ, 240 клиентов, 60 с. Путь через пулер; у StackGres — сервис через sidecar.</text>
+  <text x="24" y="72" font-size="15" fill="#475569">Бизнес-транзакции, БД 100 ГиБ, 240 клиентов, 60 с. Путь через пулер; у StackGres PgBouncer — sidecar в поде с базой.</text>
   <rect x="24" y="96" width="566" height="420" rx="11" fill="#ffffff" stroke="#dbe3ee"/>
   <text x="48" y="130" font-size="18" fill="#0f172a" font-weight="700">Пропускная способность, TPS</text>
   <text x="48" y="154" font-size="12" fill="#64748b">Больше — лучше.</text>

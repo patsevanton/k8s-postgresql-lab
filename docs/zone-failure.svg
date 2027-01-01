@@ -31,7 +31,7 @@
   <text x="498" y="128" font-size="17" font-weight="700" fill="#166534" text-anchor="middle">живые зоны</text>
   <text x="498" y="150" font-size="12" fill="#166534" text-anchor="middle">реплика становится новым primary</text>
   <rect x="368" y="174" width="260" height="76" rx="8" fill="#ffffff" stroke="#16a34a" stroke-width="1.5"/>
-  <text x="498" y="204" font-size="13" font-weight="700" fill="#166534" text-anchor="middle">сервис primary доступен</text>
+  <text x="498" y="204" font-size="13" font-weight="700" fill="#166534" text-anchor="middle">PgBouncer доступен</text>
   <text x="498" y="226" font-size="12" fill="#166534" text-anchor="middle">запись продолжается после переключения</text>
   <rect x="368" y="270" width="260" height="76" rx="8" fill="#ffffff" stroke="#94a3b8"/>
   <text x="498" y="300" font-size="13" font-weight="700" fill="#0f172a" text-anchor="middle">строгий sync-режим</text>

@@ -137,9 +137,9 @@ class StackGres(Variant):
         self.helm_uninstall("stackgres-operator", namespace="stackgres")
 
     def pgbouncer_host(self) -> str:
-        # PgBouncer — sidecar, и сервис primary на порту 5432 идёт через
-        # Envoy в пулер этого же пода. Отдельного хоста пулера нет, поэтому
-        # клиентский путь и путь через пулер здесь совпадают.
+        # PgBouncer — sidecar, и сервис stackgres:5432 на порту 5432 уже идёт
+        # через Envoy в пулер этого же пода. Отдельного хоста пулера нет,
+        # поэтому клиентский путь здесь — пулер.
         return self.service_host
 
     def pooler_probe_endpoint(self) -> str:

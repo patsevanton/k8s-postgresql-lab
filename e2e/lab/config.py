@@ -48,8 +48,8 @@ class Config:
     каждый INSERT, и окно асинхронной репликации становится измеримым.
     Нагрузочный профиль pgbench запускается отдельно (`run.py load`) и
     рассчитан на один вариант за прогон: четыре варианта одновременно делят
-    CPU и искажают сравнение. Профиль идёт по двум путям — напрямую в сервис
-    primary и через pgBouncer: второй показывает потолок пулера, который на
+    CPU и искажают сравнение. Профиль идёт через PgBouncer/pooler — единый
+    клиентский путь приложения; он показывает потолок пулера, который на
     session-режиме упирается в число серверных соединений.
     """
 
@@ -71,7 +71,7 @@ class Config:
     # относятся к одному генератору; E2E_LOAD_GENERATORS=0 — по генератору
     # на каждый узел без primary. 48 клиентов на генератор при пяти узлах без
     # primary дают 240 соединений: это больше прежних 160 и всё ещё помещается
-    # в max_connections = 400 прямого пути и в пул 270 серверных соединений.
+    # в max_connections = 400 и в пул 270 серверных соединений.
     load_clients: int = 48
     load_jobs: int = 12
     load_seconds: float = 600.0
@@ -89,9 +89,9 @@ class Config:
     # (issue #121). 0 — не менять значение из манифеста.
     pooler_pool_size: int = 0
     load_generators: int = 0
-    # Пути нагрузки: service — прямой сервис primary, pgbouncer — пулер.
-    # У StackGres пулер это sidecar, и оба пути совпадают: второй пропускается.
-    load_paths: tuple[str, ...] = ("service", "pgbouncer")
+    # Путь нагрузки: только pgbouncer — через PgBouncer/pooler.
+    # У StackGres пулер это sidecar, через который уже идёт сервис.
+    load_paths: tuple[str, ...] = ("pgbouncer",)
     # Режим пулера для прогона: session — базовый, transaction — отдельный
     # сценарий (issue #81). Значение применяется к CR перед нагрузкой.
     pool_mode: str = "session"
@@ -179,7 +179,7 @@ class Config:
         load_paths = tuple(p.strip() for p in raw_paths.split(",") if p.strip())
         if not load_paths:
             load_paths = cls.load_paths
-        unknown_paths = sorted(set(load_paths) - {"service", "pgbouncer"})
+        unknown_paths = sorted(set(load_paths) - {"pgbouncer"})
         if unknown_paths:
             raise ValueError(f"неизвестные пути нагрузки: {', '.join(unknown_paths)}")
         cnpg_plugin = os.environ.get("E2E_CNPG_PLUGIN", cls.cnpg_plugin)

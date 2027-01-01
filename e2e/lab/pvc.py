@@ -2,7 +2,7 @@
 
 Сценарий увеличивает размер PVC в CR каждого варианта, ждёт, пока CSI
 Яндекса расширит диск и файловую систему, и фиксирует время, статусы PVC,
-перезапуски подов, сохранность данных и доступность записи через сервис.
+перезапуски подов, сохранность данных и доступность записи через пулер.
 
 PVC нельзя уменьшить обратно, поэтому сценарий не входит в `all` и запускается
 отдельной командой `run.py pvc-expand`. По умолчанию размер увеличивается с
@@ -312,7 +312,7 @@ class PvcExpansionScenario:
             if not write_before:
                 if self._last_write_error:
                     self.metrics["write_before_error"] = self._last_write_error
-                raise RuntimeError("запись через сервис не работает до расширения")
+                raise RuntimeError("запись через пулер не работает до расширения")
 
             resize_started = time.monotonic()
             self.variant.set_storage_size(self.target)
@@ -335,7 +335,7 @@ class PvcExpansionScenario:
                 last_df = _df_by_pod(
                     self.kubectl, current_mounts, self.variant.container
                 )
-                # Клиентская запись через сервис: видно, был ли простой.
+                # Клиентская запись через пулер: видно, был ли простой.
                 if self._write_probe("during"):
                     probes_ok += 1
                     if failures and recovered_at is None:
@@ -343,7 +343,7 @@ class PvcExpansionScenario:
                 else:
                     failures.append(round(time.monotonic() - resize_started, 2))
                     try:
-                        self.variant.psql_via_service("SELECT 1", timeout=10)
+                        self.variant.psql_via_pooler("SELECT 1", timeout=10)
                     except (KubectlError, TimeoutError) as exc:
                         last_probe_error = str(exc)[:250]
 
@@ -516,7 +516,7 @@ class PvcExpansionScenario:
 
     def _write_probe(self, marker: str) -> bool:
         try:
-            self.variant.psql_via_service(
+            self.variant.psql_via_pooler(
                 f"INSERT INTO {PROBE_TABLE}(marker) VALUES ('{marker}')",
                 timeout=10,
             )
@@ -530,7 +530,7 @@ class PvcExpansionScenario:
         if marker is not None:
             sql += f" WHERE marker = '{marker}'"
         try:
-            raw = self.variant.psql_via_service(sql, timeout=30)
+            raw = self.variant.psql_via_pooler(sql, timeout=30)
             return int(raw.strip())
         except (KubectlError, TimeoutError, ValueError):
             return 0

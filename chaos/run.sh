@@ -544,8 +544,8 @@ EOF
 # иначе узел остался бы без API server до ручного вмешательства.
 #
 # Проверяем не только роли: клиент пишет напрямую в старый primary по его IP
-# и через сервис. Для fencing важен отказ записи именно на старом primary,
-# а не только переключение endpoint сервиса.
+# и через PgBouncer/pooler. Для fencing важен отказ записи именно на старом
+# primary, а не только переключение пулера.
 
 variant_secret() {
     case "$1" in
@@ -585,11 +585,11 @@ variant_container() {
     esac
 }
 
-variant_service() {
+variant_pooler() {
     case "$1" in
-        cnpg) echo "cnpg-rw" ;;
-        zalando) echo "zalando" ;;
-        percona) echo "percona-primary" ;;
+        cnpg) echo "cnpg-pooler" ;;
+        zalando) echo "zalando-pooler" ;;
+        percona) echo "percona-pgbouncer" ;;
         stackgres) echo "stackgres" ;;
     esac
 }
@@ -616,8 +616,8 @@ probe_pod_for() {
 
 cmd_node_fence() {
     local variant="${1:-}" target="${2:-}" duration pod node primary name
-    local secret key user db container service password old old_ip
-    local probe out first_service_fail="" first_direct_fail=""
+    local secret key user db container pooler password old old_ip
+    local probe out first_pooler_fail="" first_direct_fail=""
     local direct_error="" fenced_s="" recovered_s="" role="unknown"
     local writable=0 data_pod value
     local max_writable=0 two_primary_at="" tick=0
@@ -655,7 +655,7 @@ cmd_node_fence() {
     user="$(variant_db_user "$variant")"
     db="$(variant_db_name "$variant")"
     container="$(variant_container "$variant")"
-    service="$(variant_service "$variant")"
+    pooler="$(variant_pooler "$variant")"
     password="$(kubectl -n "$NAMESPACE" get secret "$secret" \
         -o go-template="{{ index .data \"$key\" }}" 2>/dev/null | base64 -d || true)"
     [[ -n "$password" ]] || die "$variant: не прочитать пароль из секрета $secret"
@@ -685,14 +685,14 @@ cmd_node_fence() {
     NODE_FENCE_LEDGER="$ledger"
     trap 'rm -f "${NODE_FENCE_LEDGER:-}"' EXIT
 
-    info "$variant: готовлю таблицу fence_probe через сервис $service"
+    info "$variant: готовлю таблицу fence_probe через пулер $pooler"
     local create_sql="create table if not exists fence_probe (id bigserial primary key, ts timestamptz default now(), note text)"
-    if ! psql_sql "$service" "$create_sql" >/dev/null; then
-        psql_sql "$service" "$create_sql" ||
-            die "$variant: не удалось создать fence_probe через $service"
+    if ! psql_sql "$pooler" "$create_sql" >/dev/null; then
+        psql_sql "$pooler" "$create_sql" ||
+            die "$variant: не удалось создать fence_probe через $pooler"
     fi
-    psql_probe "$service" >/dev/null ||
-        die "$variant: не удалось писать в $service до эксперимента"
+    psql_probe "$pooler" >/dev/null ||
+        die "$variant: не удалось писать в $pooler до эксперимента"
 
     probe_ip="$(kubectl -n "$NAMESPACE" get pod "$probe" \
         -o jsonpath='{.status.podIP}' 2>/dev/null || true)"
@@ -787,10 +787,10 @@ EOF
 
     local started="$SECONDS"
     while (( SECONDS - started < seconds )); do
-        if out="$(psql_probe "$service" 2>&1)"; then
-            printf 'service|%s\n' "$(tr -d '[:space:]' <<< "$out")" >> "$ledger"
+        if out="$(psql_probe "$pooler" 2>&1)"; then
+            printf 'pooler|%s\n' "$(tr -d '[:space:]' <<< "$out")" >> "$ledger"
         else
-            [[ -z "$first_service_fail" ]] && first_service_fail=$(( SECONDS - started ))
+            [[ -z "$first_pooler_fail" ]] && first_pooler_fail=$(( SECONDS - started ))
         fi
         if out="$(psql_probe "$old_ip" 2>&1)"; then
             printf 'direct|%s\n' "$(tr -d '[:space:]' <<< "$out")" >> "$ledger"
@@ -835,7 +835,7 @@ EOF
 
     local recovery_started="$SECONDS"
     while (( SECONDS - recovery_started < 180 )); do
-        if psql_probe "$service" >/dev/null 2>&1; then
+        if psql_probe "$pooler" >/dev/null 2>&1; then
             recovered_s=$(( SECONDS - recovery_started ))
             break
         fi
@@ -871,7 +871,7 @@ EOF
     kubectl -n "$NAMESPACE" delete pod "$name" --ignore-not-found --wait=false >/dev/null 2>&1 || true
 
     # Ledger разбирается awk'ом: old_id — идентичность старого primary из
-    # прямых успешных записей, new_id — первый ответ сервиса уже от другого
+    # прямых успешных записей, new_id — первый ответ пулера уже от другого
     # сервера. Всё, что старый primary подтвердил после этого момента, и есть
     # окно двух primary.
     overlap_s="0.000"; acked_old=0; first_new_s="none"; last_old_s="none"
@@ -881,7 +881,7 @@ EOF
                 kind=$1; epoch=$2+0; id=$3"|"$4"|"$5;
                 if (kind=="direct" && old_id=="") old_id=id;
                 if (kind=="direct" && id==old_id) last_old=epoch;
-                if (kind=="service" && old_id!="" && id!=old_id && new_id=="") {
+                if (kind=="pooler" && old_id!="" && id!=old_id && new_id=="") {
                     new_id=id; first_new=epoch
                 }
                 if (kind=="direct" && new_id!="" && id==old_id && epoch>first_new) acked++;
@@ -902,10 +902,10 @@ EOF
     printf 'probe_ip: %s\n' "$probe_ip"
     printf 'replica_ips: %s\n' "${replica_ips% }"
     printf 'fenced_s: %s\n' "$fenced_s"
-    printf 'service_write_failed_after_s: %s\n' "${first_service_fail:-none}"
+    printf 'pooler_write_failed_after_s: %s\n' "${first_pooler_fail:-none}"
     printf 'old_primary_write_failed_after_s: %s\n' "${first_direct_fail:-none}"
     printf 'old_primary_error: %s\n' "${direct_error:-none}"
-    printf 'service_write_recovered_s: %s\n' "${recovered_s:-none}"
+    printf 'pooler_write_recovered_s: %s\n' "${recovered_s:-none}"
     printf 'old_primary_in_recovery: %s\n' "$role"
     printf 'writable_primaries: %s\n' "$writable"
     printf 'max_writable_primaries: %s\n' "$max_writable"
@@ -1192,10 +1192,10 @@ pick_db_variant() {
     return 1
 }
 
-# Запись в базу через сервис: при отключении зоны на NLB Postgres, Patroni и
-# пулеры не участвуют, поэтому запись должна проходить всё окно.
+# Запись в базу через PgBouncer/pooler: при отключении зоны на NLB Postgres,
+# Patroni и пулеры не участвуют, поэтому запись должна проходить всё окно.
 db_write_probe() {
-    local variant="$1" note="$2" pod secret key user db container service password
+    local variant="$1" note="$2" pod secret key user db container pooler password
     pod="$(data_pods "$variant" | head -1)"
     [[ -n "$pod" ]] || return 1
     secret="$(variant_secret "$variant")"
@@ -1203,14 +1203,14 @@ db_write_probe() {
     user="$(variant_db_user "$variant")"
     db="$(variant_db_name "$variant")"
     container="$(variant_container "$variant")"
-    service="$(variant_service "$variant")"
+    pooler="$(variant_pooler "$variant")"
     password="$(kubectl -n "$NAMESPACE" get secret "$secret" \
         -o go-template="{{ index .data \"$key\" }}" 2>/dev/null | base64 -d || true)"
     [[ -n "$password" ]] || return 1
     kubectl -n "$NAMESPACE" exec "$pod" -c "$container" -- \
         env PGPASSWORD="$password" PGSSLMODE=require PGCONNECT_TIMEOUT=3 \
         psql -X -q -A -t -v ON_ERROR_STOP=1 \
-        -h "$service" -U "$user" -d "$db" \
+        -h "$pooler" -U "$user" -d "$db" \
         -c "create table if not exists nlb_probe (id bigserial primary key, ts timestamptz default now(), note text)" \
         -c "insert into nlb_probe(note) values ('$note')" >/dev/null 2>&1
 }
