@@ -26,8 +26,8 @@
     python3 run.py pvc-expand --variants cnpg --size 22Gi
                                     # расширение PVC с данными
     python3 run.py backup           # бэкап в Object Storage и восстановление
-    python3 run.py data-prep --variants cnpg --target-gib 50
-                                    # детерминированные 50 ГиБ данных (issue #123)
+    python3 run.py data-prep --variants cnpg --target-gib 100
+                                    # детерминированные 100 ГиБ данных (issue #157)
     python3 run.py all              # install + collect + failover + sync-failover
 
 KUBECONFIG берётся из окружения, namespace — postgresql-lab-a (копия a).
@@ -131,8 +131,8 @@ def database_size_gib(variant) -> float | None:
 def dataset_preflight(variant, config: Config) -> tuple[bool, dict[str, Any]]:
     """Проверяет, что сценарий запускается на наполненной e2e.dataset БД.
 
-    Объём параметризуется `--target-gib` (по умолчанию 50 ГиБ, для issue
-    #157 — 100 ГиБ). Пустая или недонаполненная база — причина не запускать
+    Объём параметризуется `--target-gib` (по умолчанию 100 ГиБ). Пустая
+    или недонаполненная база — причина не запускать
     сценарий: иначе замеры несравнимы и отчёт смешивает разные условия.
     """
 
@@ -3987,7 +3987,7 @@ def main() -> int:
         "--target-gib",
         type=float,
         default=0.0,
-        help="целевой объём e2e.dataset в ГиБ (по умолчанию E2E_TARGET_GIB или 50)",
+        help="целевой объём e2e.dataset в ГиБ (по умолчанию E2E_TARGET_GIB или 100)",
     )
     parser.add_argument(
         "--restore-size",
@@ -4331,7 +4331,7 @@ def main() -> int:
                 invariants=invariants,
                 note=(
                     "таблица e2e.dataset детерминированная; объём PVC должен "
-                    "быть с запасом (80–100 ГиБ под 50 ГиБ данных)"
+                    "быть с запасом (110–120 ГиБ под 100 ГиБ данных)"
                 ),
             )
 

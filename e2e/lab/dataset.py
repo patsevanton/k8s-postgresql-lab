@@ -1,7 +1,7 @@
 """Подготовка детерминированной БД большого объёма (issue #123).
 
 Сценарий наполняет таблицу `e2e.dataset` до заданного размера базы
-(`--target-gib`, по умолчанию 50 ГиБ). Строка состоит из `id` и текстового
+(`--target-gib`, по умолчанию 100 ГиБ). Строка состоит из `id` и текстового
 поля на 8000 байт; поле собирается из `md5(id)`, повторённого 250 раз, а
 колонка переведена в `STORAGE EXTERNAL`, чтобы PostgreSQL не сжимал
 повторяющийся шаблон и объём на диске совпадал с логическим. Данные
@@ -29,7 +29,7 @@ SCHEMA = "e2e"
 TABLE = "e2e.dataset"
 PAYLOAD_REPEAT = 250
 PAYLOAD_BYTES = 32 * PAYLOAD_REPEAT  # md5() в hex — 32 символа
-DEFAULT_TARGET_GIB = 50.0
+DEFAULT_TARGET_GIB = 100.0
 
 
 def _pod_restarts(kubectl: Kubectl, pods: list[str]) -> dict[str, int]:
