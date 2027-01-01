@@ -159,7 +159,7 @@ class Config:
     def namespace(self) -> str:
         return f"{self.base_namespace}-{self.copy}"
 
-    def with_copy(self, copy: str) -> "Config":
+    def with_copy(self, copy: str) -> Config:
         """Копия стенда — отдельный namespace, остальные параметры общие."""
 
         if copy not in {"a", "b"}:
@@ -167,7 +167,7 @@ class Config:
         return replace(self, copy=copy)
 
     @classmethod
-    def from_env(cls) -> "Config":
+    def from_env(cls) -> Config:
         raw_variants = os.environ.get("E2E_VARIANTS", "")
         variants = tuple(v.strip() for v in raw_variants.split(",") if v.strip())
         if not variants:
@@ -276,5 +276,5 @@ class Config:
             yc_profile=os.environ.get("YC_PROFILE"),
         )
 
-    def with_variants(self, variants: tuple[str, ...]) -> "Config":
+    def with_variants(self, variants: tuple[str, ...]) -> Config:
         return type(self)(**{**self.__dict__, "variants": variants})

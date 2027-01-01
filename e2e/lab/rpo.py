@@ -18,8 +18,8 @@
 from __future__ import annotations
 
 import re
+from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
-from typing import Iterable, Mapping
 
 CONFIRMED_RE = re.compile(
     r"^CONFIRMED\s+(\d+)\s+(\d+)\s+([0-9.]+)"

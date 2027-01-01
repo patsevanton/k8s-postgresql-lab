@@ -1,0 +1,102 @@
+---
+# Локальные хуки: yamllint, ruff, shellcheck, tflint, terraform, actionlint
+# и gitleaks уже стоят на машине, поэтому версии не дублируются в pre-commit.
+#
+# Установка:
+#   pre-commit install
+#   pre-commit run --all-files
+#
+# Полная проверка истории на секреты (вручную, не на каждый коммит):
+#   pre-commit run --hook-stage manual gitleaks-history
+#
+# Проверка манифестов через kubeconform (вручную, нужна сеть):
+#   pre-commit run --hook-stage manual validate-manifests
+minimum_pre_commit_version: "3.0.0"
+
+repos:
+  # Гигиена файлов: этих утилит на машине нет, поэтому берём официальный репозиторий.
+  - repo: https://github.com/pre-commit/pre-commit-hooks
+    rev: v6.0.0
+    hooks:
+      - id: check-added-large-files
+        args: [--maxkb=512]
+      - id: check-merge-conflict
+      - id: check-yaml
+        args: [--allow-multiple-documents]
+      - id: detect-private-key
+      - id: end-of-file-fixer
+      - id: trailing-whitespace
+        args: [--markdown-linebreak-ext=md]
+
+  - repo: local
+    hooks:
+      # Секреты: заблокировать коммит, если в индексе есть токен или ключ.
+      - id: gitleaks-staged
+        name: gitleaks (секреты в индексе)
+        entry: gitleaks git --staged --redact --no-banner
+        language: system
+        pass_filenames: false
+
+      # Та же проверка, но по всей истории; запускается только вручную.
+      - id: gitleaks-history
+        name: gitleaks (вся история, вручную)
+        entry: gitleaks git --redact --no-banner
+        language: system
+        pass_filenames: false
+        stages: [manual]
+        always_run: true
+
+      - id: yamllint
+        name: yamllint
+        entry: yamllint -c .yamllint
+        language: system
+        files: ^(operators/.*\.ya?ml|monitoring/.*\.ya?ml|helm/.*\.ya?ml|chaos/values\.yaml)$
+        types: [yaml]
+
+      - id: ruff
+        name: ruff check
+        entry: ruff check
+        language: system
+        files: ^e2e/.*\.py$
+
+      - id: shellcheck
+        name: shellcheck
+        entry: shellcheck
+        language: system
+        files: ^(chaos/run\.sh|scripts/validate-manifests\.sh)$
+        types: [shell]
+
+      - id: tflint
+        name: tflint
+        entry: tflint --chdir=terraform
+        language: system
+        files: ^terraform/.*\.tf$
+        pass_filenames: false
+
+      - id: terraform-fmt
+        name: terraform fmt
+        entry: terraform fmt -check -recursive terraform
+        language: system
+        files: ^terraform/.*\.tf$
+        pass_filenames: false
+
+      - id: actionlint
+        name: actionlint
+        entry: actionlint
+        language: system
+        files: ^\.github/workflows/.*\.ya?ml$
+
+      - id: validate-manifests
+        name: validate-manifests (вручную, нужна сеть)
+        entry: ./scripts/validate-manifests.sh
+        language: system
+        pass_filenames: false
+        stages: [manual]
+        always_run: true
+
+      # Сообщение коммита в стиле репозитория: feat/fix/docs/... + существительное.
+      - id: conventional-commit
+        name: conventional commit message
+        entry: 'bash -c ''head -n1 "$1" | grep -qE "^(feat|fix|docs|style|refactor|perf|test|build|ci|chore|revert)(\([a-z0-9._-]+\))?!?: .+"'' --'
+        language: system
+        stages: [commit-msg]

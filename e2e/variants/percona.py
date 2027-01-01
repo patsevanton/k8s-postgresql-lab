@@ -6,6 +6,7 @@ import json
 
 from lab.cluster import KubectlError
 from lab.config import Config
+
 from variants.base import Variant
 
 

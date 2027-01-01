@@ -23,8 +23,9 @@ duplicate key, а возвращает `count(*) = 0`. Такой ответ т�
 from __future__ import annotations
 
 import time
+from collections.abc import Callable, Iterable
 from dataclasses import dataclass
-from typing import Any, Callable, Iterable
+from typing import Any, Self
 
 from lab.cluster import Kubectl, KubectlError
 from lab.rpo import ConfirmedEvent, WriteError, parse_confirmed_events, parse_writer_log
@@ -292,7 +293,7 @@ class ClientWorkload:
         except KubectlError:
             pass
 
-    def __enter__(self) -> "ClientWorkload":
+    def __enter__(self) -> Self:
         self.create()
         return self
 
