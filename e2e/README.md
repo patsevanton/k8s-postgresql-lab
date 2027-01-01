@@ -29,7 +29,11 @@ python3 run.py soak --variants cnpg --duration 30m --kill-interval 90s
                                 # серия отказов primary под записью
 python3 run.py zone-outage --zone ru-central1-a --variants cnpg
                                 # остановить узлы зоны и вернуть в строй
-python3 run.py recover          # вернуть зону после прерванного zone-outage
+python3 run.py node-failure --variants cnpg
+                                # остановить один узел с primary (issue #164)
+python3 run.py node-failure --variants cnpg --zone ru-central1-a
+                                # то же для узла выбранной зоны; --node <имя>
+python3 run.py recover          # вернуть узел/зону после прерванного прогона
 python3 run.py load --variants cnpg  # TPS, p50/p95/p99, лаг
 python3 run.py load --variants cnpg --pool-mode transaction
                                 # то же в transaction-режиме пулера
@@ -44,6 +48,8 @@ python3 run.py pvc-expand --variants cnpg --size 80Gi
                                 # диск под 50 ГиБ данных (issue #123)
 python3 run.py data-prep --variants cnpg --target-gib 50
                                 # детерминированные 50 ГиБ в e2e.dataset
+python3 run.py data-prep --variants cnpg --target-gib 100
+                                # 100 ГиБ для сценариев issue #157
 python3 run.py backup --variants cnpg  # бэкап в S3 и восстановление
 python3 run.py backup --variants cnpg --restore-size 80Gi
                                 # восстановление клона на диск 80 ГиБ
@@ -55,6 +61,17 @@ python3 run.py all              # install + collect + failover + sync-failover
 current-context` заканчивается на `-e2e` и что стенд принадлежит `E2E_CLUSTER_NAME`;
 без этого команда не запускается. Исключение — `recover`: он тоже требует
 наш стенд и `-e2e`.
+
+Перед сценариями (кроме `install`, `data-prep` и `pvc-expand`) `run.py`
+проверяет предусловие наполненной БД (issue #162): в базе должна быть таблица
+`e2e.dataset` с ненулевым числом строк, а `pg_database_size` — не меньше
+`0,95 × --target-gib` (по умолчанию 50 ГиБ, для #157 — 100 ГиБ; переменная
+`E2E_TARGET_GIB`). Фактический размер БД измеряется до сценария и попадает
+в метрики каждого сценария как `database_size_gib` вместе с `threads_configured`,
+`payload_bytes` и `target_gib`. Если предусловие не выполнено, вариант
+получает сценарий `dataset` со статусом `fail` с подсказкой запустить
+`data-prep`, а остальные сценарии для него не выполняются. Отключить проверку
+можно только явно через `E2E_DATASET_CHECK=0` — для экспериментов на пустой БД.
 
 Необратимые сценарии `backup`, `pvc-expand` и `data-prep` отказываются
 работать более чем с одним вариантом или копией без явного `--allow-multi`.
@@ -69,11 +86,12 @@ current-context` заканчивается на `-e2e` и что стенд п�
 и узлам в каждой копии, изоляцию маркерной записи и то, что отказ primary
 копии `a` не трогает primary и запись копии `b`.
 
-`rpo`, `load`, `drain`, `zone-outage` и `backup` в `all` не входят: `rpo` и
-`load` меняют данные и длятся минуты на вариант, `drain` реально вытесняет
-поды и оставляет узел в восстановлении, `zone-outage` останавливает ВМ целой
-зоны, а `backup` требует бакет и ключи `pg-backup-s3` и создаёт клон в
-хранилище. `load` и `backup` лучше запускать по одному варианту: четыре
+`rpo`, `load`, `drain`, `zone-outage`, `node-failure` и `backup` в `all` не
+входят: `rpo` и `load` меняют данные и длятся минуты на вариант, `drain`
+реально вытесняет поды и оставляет узел в восстановлении, `zone-outage`
+останавливает ВМ целой зоны, `node-failure` останавливает ВМ узла и может
+вернуть его, а `backup` требует бакет и ключи `pg-backup-s3` и создаёт клон
+в хранилище. `load` и `backup` лучше запускать по одному варианту: четыре
 варианта на одном стенде делят процессор, и сравнение TPS получается
 нечестным.
 
@@ -128,6 +146,10 @@ primary, чтобы клиент не делил CPU с PostgreSQL. Профил
 | `E2E_DRAIN_TIMEOUT` | `120` | таймаут одного `kubectl drain`, секунды |
 | `E2E_ZONE_OUTAGE_SECONDS` | `180` | сколько зона остаётся выключенной в `zone-outage`, секунды |
 | `E2E_ZONE_OUTAGE_STATE` | `/tmp/k8s-postgresql-lab-zone-outage.state` | файл состояния `zone-outage` для `recover` после прерванного прогона |
+| `E2E_NODE_FAILURE_SECONDS` | `180` | сколько ВМ узла удерживается остановленной в `node-failure`, секунды |
+| `E2E_NODE_FAILURE_STATE` | `/tmp/k8s-postgresql-lab-node-failure.state` | файл состояния `node-failure` для `recover` после прерванного прогона |
+| `E2E_TARGET_GIB` | `50` | целевой объём `e2e.dataset` в ГиБ: предопределяет проверку БД и `data-prep` (для #157 — `100`); `--target-gib` перекрывает |
+| `E2E_DATASET_CHECK` | `1` | проверять предусловие наполненной БД перед сценариями; `0` — отключить явно |
 | `E2E_BACKUP_TIMEOUT` | `1800` | ожидание базового бэкапа и WAL-архивации, секунды |
 | `E2E_RESTORE_TIMEOUT` | `1800` | ожидание восстановленного кластера, секунды |
 | `E2E_RECOVERY_TIMEOUT` | `300` | ожидание готовности кластера после отказа и расширения PVC, секунды |
@@ -199,6 +221,10 @@ primary, чтобы клиент не делил CPU с PostgreSQL. Профил
   четырёх (`lost_total = 0`): первая запись через сервис прошла за 17,0–35,0 с,
   кластер стал healthy за 28,3–172,2 с (у Percona дольше всех и 7 записей
   `in_doubt`), окно двух primary нулевое.
+  На БД 100 ГиБ (issue #162): `database_size_gib` 100,08–100,10 ГиБ,
+  подтверждено 67 383–76 936 строк, `lost_total = 0` и `in_doubt_total = 0`
+  у всех четырёх; первая запись через сервис 4,2–34,4 с, healthy 22,0–60,1 с,
+  окно двух primary нулевое.
 - `lag-failover` — ставит `NetworkChaos` `delay` между primary и репликами,
   пишет под нагрузкой, снимает `write_lag`/`flush_lag`/`replay_lag`, затем
   удаляет primary. Метрики: `max_lag`, `failover_attempted`,
@@ -228,6 +254,11 @@ primary, чтобы клиент не делил CPU с PostgreSQL. Профил
   возвращается в пул и может достаться чужому клиенту (`leaked_between_clients`).
   В `transaction` дополнительно удаляет primary под записью через пулер и
   пишет `first_write_s`, `recovery_s` и ошибки клиента по классам.
+  Живой прогон на БД 100 ГиБ (issue #162, `database_size_gib` 100,47–101,17):
+  в `transaction` у всех четырёх утекают временная таблица, курсор
+  `WITH HOLD`, prepared statement и `LISTEN`, а `application_name` — нет;
+  `pool_failover` прошёл у всех четырёх без потерь (`lost_total = 0`,
+  `in_doubt_total = 0`), `first_write_s` 4,0–48,4 с, `recovery_s` 19,4–61,4 с.
 - `zone-outage` — останавливает ВМ узлов выбранной зоны (`yc compute
   instance stop`, `auto_repair` на время сценария выключается), пишет через
   сервис и возвращает зону в строй. Preflight требует, чтобы primary и
@@ -247,6 +278,46 @@ primary, чтобы клиент не делил CPU с PostgreSQL. Профил
   `Pending` у подов с зональными PVC, RPO по ledger'у и время до готовности
   кластера после возврата. PVC не удаляются: если под вернулся без ручного
   вмешательства, инвариант `pods_not_pending` проходит.
+- `node-failure` (алиас `node-stop`) — отказ одного узла через `yc compute
+  instance stop`: выбирает узел с primary варианта (или `--node`/`--zone`),
+  пишет файл состояния до остановки и в `finally` возвращает ВМ, даже при
+  ошибке или `Ctrl-C`; сценарий не входит в `all`. ВМ удерживается
+  выключенной окно `E2E_NODE_FAILURE_SECONDS`; если platform Managed
+  Kubernetes поднимает её сама, это пишется как `platform_restarts` и
+  `t_vm_return_s`, а ВМ останавливается снова. Метрики: `t_nodes_stopped_s`
+  (до `STOPPED`), `t_not_ready_s`, `t_unknown_s`, `t_ready_s` и
+  `t_ready_after_return_s` (узел `Ready`), `t_pods_ready_s` /
+  `t_pods_ready_from_stop_s`, `t_healthy_s` / `t_healthy_from_stop_s`;
+  переезд подов (`pods_moved`, `pods_moved_within_zone`), события
+  `multi_attach_events`, смена primary (`new_primary`, `primary_changed`),
+  sync-реплики (`sync_before`/`sync_after`) и кворум, `pending_during` /
+  `pending_after`, RPO по ledger'у (`rpo`), ручная чистка
+  `ContainerStatusUnknown`-подов и зависших taint-ов (`manual_cleanup`).
+  `run.py recover` читает файл `E2E_NODE_FAILURE_STATE` и поднимает ВМ, если
+  прогон был прерван.
+  Живой прогон на БД 100 ГиБ (issue #164) прошёл у всех четырёх: `STOPPED`
+  35,7–44,9 с, `NotReady` 9,6–10,6 с, `Unknown` 76,9–81,9 с, primary
+  сменился у всех; у `percona`, `stackgres` и `zalando` под с PVC переехал
+  на второй узел той же зоны (по одному `Multi-Attach`), у `cnpg` под
+  `cnpg-1` остался `Pending` до возврата узла; потерь подтверждённых строк
+  нет (`lost_total = 0`), ручная чистка не потребовалась. `platform_restarts`
+  — 2/2/2/0 (`cnpg`/`zalando`/`percona`/`stackgres`); у Zalando повторный
+  прогон с окном 300 с прошёл после того, как первый с окном 180 с не
+  дождался готовности пода на узле без прогретого образа Spilo.
+- `load` на БД 100 ГиБ (issue #162): 240 клиентов, payload 4096 байт,
+  60 секунд (на 110-гигабайтном PVC после заливки остаётся 4,9–7 ГиБ,
+  600-секундный поток туда не помещается). Одиночные INSERT через сервис:
+  `cnpg` 13 069,1 TPS, `zalando` 10 383,9, `percona` 9 601,0,
+  `stackgres` 11 265,1 (sidecar); через пулер: `cnpg` 10 806,0,
+  `zalando` 9 226,1, `percona` 8 763,2. Бизнес-профиль в `session`:
+  2 399,2–3 058,3 TPS на сервисе и 2 405,4–2 796,2 через пулер,
+  в `transaction` — 2 410,4–2 843,9 на сервисе и 2 390,4–2 676,4
+  через пулер; при `default_pool_size` 20/30/40 transaction TPS через
+  пулер 1 723,7–2 544,3 / 2 137,5–2 370,8 / 2 322,4–2 544,3
+  (StackGres sidecar 881,1 / 1 264,9 / 1 602,9). Все прогоны `pass`,
+  `failed = 0`, `database_size_gib` 100,14–100,25, максимальный лаг
+  реплики 0,014–0,125 с; старые 600-секундные замеры на пустой БД
+  вынесены в исторический раздел `docs/benchmarks.md`.
 - `load` с `--load-profile business` — то же для профиля бизнес-транзакций:
   pgbench-скрипт выполняет `BEGIN`, `SELECT` баланса, `UPDATE` счёта, `INSERT`
   в `e2e.business_ledger` и `COMMIT`; в `transaction`-режиме пулера все
@@ -270,6 +341,11 @@ primary, чтобы клиент не делил CPU с PostgreSQL. Профил
   (`percona-instance1-t7ql-0` → `percona-instance1-2wkx-0`) при сохранённых
   данных и записи. После расширения 12 PVC занимают 960 ГиБ, поэтому
   restore-клоны с двумя дисками по 80 ГиБ запускаются последовательно.
+  Расширение с 20 до 110 ГиБ (issue #157) прошло у всех четырёх без
+  перезапусков, смены primary и неудачных проб записи: `cnpg` 110,5 с,
+  `zalando` 51,6 с, `percona` 53,5 с, `stackgres` 117,3 с (`resize_s`);
+  `df` вырос с 19,52 до 108,09 ГиБ. 12 дисков по 110 ГиБ занимают 1 320 ГиБ,
+  поэтому restore-клоны с дисками по 115 ГиБ запускаются строго по одному.
 - `data-prep` — наполняет `e2e.dataset` детерминированными строками до
   `--target-gib` (по умолчанию 50 ГиБ): `id bigint primary key` и
   `payload text STORAGE EXTERNAL` из `repeat(md5(id::text), 250)` (8000 байт
@@ -296,6 +372,10 @@ primary, чтобы клиент не делил CPU с PostgreSQL. Профил
   реплики отставали, а `ANALYZE` ждал `SyncRep`; после ожидания реплик
   перед `ANALYZE` заливка доведена через `E2E_DATA_PREP_RESUME=1` до
   6 356 992 строк и 50,06–50,09 ГиБ у всех четырёх, без перезапусков подов.
+  Живой прогон на 100 ГиБ (issue #157): 12 713 984 строки и 100,06–100,07 ГиБ
+  у всех четырёх, заливка заняла 9 097–9 464 с (2,5–2,6 ч), перезапусков
+  подов нет; на 110-гигабайтном PVC занято 101,1–103,1 ГиБ, свободно
+  4,9–7,0 ГиБ.
 - `load` — pgbench через сервис primary: суммарный TPS флота генераторов,
   средняя задержка, p50/p95/p99/p99.9 (худший генератор), число
   failed-транзакций, максимальный лаг репликации за прогон, пики подов и
@@ -353,6 +433,17 @@ primary, чтобы клиент не делил CPU с PostgreSQL. Профил
   нет. Размер бэкапа в S3 — 0,905–2,879 ГиБ у CNPG/Zalando и 0,926–1,418 ГиБ
   у Percona/StackGres (сжатие payload; у Percona и StackGres повторный прогон
   в тот же префикс даёт инкремент 0,002 ГиБ).
+  Живой прогон на БД 100 ГиБ (issue #157) на `--restore-size 115Gi`: бэкап
+  1 890–2 780 с (31,5–46,3 мин), primary клона готов через 1 792–2 207 с
+  (29,9–36,8 мин), реплика после масштабирования — через 2 045–3 790 с
+  (34,1–63,2 мин, всего 3 888–5 647 с от начала восстановления); размер
+  бэкапа в S3 1,794–5,695 ГиБ, WAL-сегмент 16 МиБ архивируется за 3,37–3,88 с
+  (4,32–4,98 МБ/с). Перезапусков контейнеров и ошибок мониторинга нет,
+  восстановленные поды клона в `Running`/`Succeeded` с `restarts = 0`;
+  во время ожидания PVC поды клона были в `Pending`. Прогоны шли строго по
+  одному из-за квоты дисков, после удаления PVC клона CSI-драйвер может
+  оставить unattached-диск на несколько минут — его удаляют до следующего
+  прогона.
 
 ## Отчёты
 

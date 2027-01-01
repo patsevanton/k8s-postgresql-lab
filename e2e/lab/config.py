@@ -112,6 +112,19 @@ class Config:
     zone_outage_state_file: Path = Path(
         "/tmp/k8s-postgresql-lab-zone-outage.state"
     )
+    # Отказ одного узла (issue #164): сколько держать ВМ остановленной и
+    # файл состояния для recover после прерванного прогона.
+    node_failure_seconds: float = 180.0
+    node_failure_state_file: Path = Path(
+        "/tmp/k8s-postgresql-lab-node-failure.state"
+    )
+    # Наполнение БД — предусловие сценариев (issue #162): целевой объём
+    # детерминированного набора e2e.dataset. 50 ГиБ по умолчанию, для #157
+    # передаётся --target-gib 100.
+    database_target_gib: float = 50.0
+    # Проверять предусловие наполненной БД перед сценариями. Pvc-expand и
+    # data-prep исключены: диск расширяют до заливки, а data-prep её и делает.
+    dataset_check: bool = True
     # lag-failover (issue #64): задержка между primary и репликами и сколько
     # её держать до отказа. 300 мс на постоянной записи уже копит мегабайты
     # WAL и переводит Patroni в «нет безопасного кандидата».
@@ -231,6 +244,18 @@ class Config:
                     "E2E_ZONE_OUTAGE_STATE", str(cls.zone_outage_state_file)
                 )
             ),
+            node_failure_seconds=_env_float(
+                "E2E_NODE_FAILURE_SECONDS", cls.node_failure_seconds
+            ),
+            node_failure_state_file=Path(
+                os.environ.get(
+                    "E2E_NODE_FAILURE_STATE", str(cls.node_failure_state_file)
+                )
+            ),
+            database_target_gib=_env_float(
+                "E2E_TARGET_GIB", cls.database_target_gib
+            ),
+            dataset_check=_env_bool("E2E_DATASET_CHECK", cls.dataset_check),
             lag_delay=os.environ.get("E2E_LAG_DELAY", cls.lag_delay),
             lag_seconds=_env_float("E2E_LAG_SECONDS", cls.lag_seconds),
             soak_duration=_env_float("E2E_SOAK_DURATION", cls.soak_duration),
