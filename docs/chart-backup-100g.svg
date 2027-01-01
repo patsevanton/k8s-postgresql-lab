@@ -1,0 +1,89 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 700" width="1200" height="700" font-family="'Segoe UI', Roboto, Helvetica, Arial, sans-serif" role="img" aria-labelledby="title desc">
+  <title id="title">Бэкап и PITR на БД 100 ГиБ</title>
+  <desc id="desc">Время базового бэкап, готовности primary клона и готовности реплики клона для CloudNativePG, Zalando, Percona и StackGres.</desc>
+  <rect width="1200" height="700" fill="#f8fafc"/>
+
+  <text x="24" y="44" font-size="29" font-weight="700" fill="#0f172a">Бэкап и восстановление клона на БД 100 ГиБ</text>
+  <text x="24" y="72" font-size="15" fill="#475569">Минуты; меньше — лучше. Клон восстанавливается отдельно, исходный кластер продолжает работать.</text>
+
+  <rect x="24" y="96" width="1152" height="520" rx="11" fill="#ffffff" stroke="#dbe3ee"/>
+  <rect x="48" y="122" width="14" height="14" rx="3" fill="#2563eb"/>
+  <text x="70" y="134" font-size="12" fill="#475569">базовый бэкап</text>
+  <rect x="220" y="122" width="14" height="14" rx="3" fill="#16a34a"/>
+  <text x="242" y="134" font-size="12" fill="#475569">primary клона готов</text>
+  <rect x="424" y="122" width="14" height="14" rx="3" fill="#f97316"/>
+  <text x="446" y="134" font-size="12" fill="#475569">реплика клона готова, суммарно</text>
+
+  <!-- grid -->
+  <g stroke="#e2e8f0" stroke-width="1">
+    <line x1="250" y1="154" x2="250" y2="566"/>
+    <line x1="370" y1="154" x2="370" y2="566"/>
+    <line x1="490" y1="154" x2="490" y2="566"/>
+    <line x1="610" y1="154" x2="610" y2="566"/>
+    <line x1="730" y1="154" x2="730" y2="566"/>
+    <line x1="850" y1="154" x2="850" y2="566"/>
+  </g>
+  <g font-size="11" fill="#64748b" text-anchor="middle">
+    <text x="250" y="592">0</text>
+    <text x="370" y="592">20</text>
+    <text x="490" y="592">40</text>
+    <text x="610" y="592">60</text>
+    <text x="730" y="592">80</text>
+    <text x="850" y="592">100 мин</text>
+  </g>
+
+  <!-- cnpg -->
+  <text x="48" y="196" font-size="14" font-weight="700" fill="#0f172a">cnpg</text>
+  <rect x="250" y="168" width="277.8" height="18" rx="4" fill="#2563eb"/>
+  <text x="535.8" y="182" font-size="12" font-weight="700" fill="#1e40af">46,3</text>
+  <rect x="250" y="192" width="183.6" height="18" rx="4" fill="#16a34a"/>
+  <text x="441.6" y="206" font-size="12" font-weight="700" fill="#166534">30,6</text>
+  <rect x="250" y="216" width="388.8" height="18" rx="4" fill="#f97316"/>
+  <text x="646.8" y="230" font-size="12" font-weight="700" fill="#c2410c">64,8</text>
+
+  <!-- zalando -->
+  <text x="48" y="306" font-size="14" font-weight="700" fill="#0f172a">zalando</text>
+  <rect x="250" y="278" width="195" height="18" rx="4" fill="#2563eb"/>
+  <text x="453" y="292" font-size="12" font-weight="700" fill="#1e40af">32,5</text>
+  <rect x="250" y="302" width="179.4" height="18" rx="4" fill="#16a34a"/>
+  <text x="437.4" y="316" font-size="12" font-weight="700" fill="#166534">29,9</text>
+  <rect x="250" y="326" width="558.6" height="18" rx="4" fill="#f97316"/>
+  <text x="816.6" y="340" font-size="12" font-weight="700" fill="#c2410c">93,1</text>
+
+  <!-- percona -->
+  <text x="48" y="416" font-size="14" font-weight="700" fill="#0f172a">percona</text>
+  <rect x="250" y="388" width="189" height="18" rx="4" fill="#2563eb"/>
+  <text x="447" y="402" font-size="12" font-weight="700" fill="#1e40af">31,5</text>
+  <rect x="250" y="412" width="220.8" height="18" rx="4" fill="#16a34a"/>
+  <text x="478.8" y="426" font-size="12" font-weight="700" fill="#166534">36,8</text>
+  <rect x="250" y="436" width="564.6" height="18" rx="4" fill="#f97316"/>
+  <text x="822.6" y="450" font-size="12" font-weight="700" fill="#c2410c">94,1</text>
+
+  <!-- stackgres -->
+  <text x="48" y="526" font-size="14" font-weight="700" fill="#0f172a">stackgres</text>
+  <rect x="250" y="498" width="189.6" height="18" rx="4" fill="#2563eb"/>
+  <text x="447.6" y="512" font-size="12" font-weight="700" fill="#1e40af">31,6</text>
+  <rect x="250" y="522" width="185.4" height="18" rx="4" fill="#16a34a"/>
+  <text x="443.4" y="536" font-size="12" font-weight="700" fill="#166534">30,9</text>
+  <rect x="250" y="546" width="390.6" height="18" rx="4" fill="#f97316"/>
+  <text x="648.6" y="560" font-size="12" font-weight="700" fill="#c2410c">65,1</text>
+
+  <!-- legend notes -->
+  <rect x="920" y="154" width="232" height="178" rx="9" fill="#f8fafc" stroke="#dbe3ee"/>
+  <text x="940" y="184" font-size="13" font-weight="700" fill="#0f172a">Что измеряется</text>
+  <text x="940" y="212" font-size="11.5" fill="#475569">Бэкап — базовый бэкап</text>
+  <text x="940" y="230" font-size="11.5" fill="#475569">в Object Storage.</text>
+  <text x="940" y="258" font-size="11.5" fill="#475569">Primary — PITR до Ready.</text>
+  <text x="940" y="286" font-size="11.5" fill="#475569">Реплика — после увеличения</text>
+  <text x="940" y="304" font-size="11.5" fill="#475569">клона до двух инстансов.</text>
+
+  <rect x="920" y="354" width="232" height="136" rx="9" fill="#eff6ff" stroke="#93c5fd"/>
+  <text x="940" y="384" font-size="13" font-weight="700" fill="#1e3a8a">Объём в S3</text>
+  <text x="940" y="412" font-size="11.5" fill="#1e40af">1,79–5,70 ГиБ.</text>
+  <text x="940" y="438" font-size="11.5" fill="#1e40af">Это не размер БД:</text>
+  <text x="940" y="456" font-size="11.5" fill="#1e40af">повторяющийся payload</text>
+  <text x="940" y="474" font-size="11.5" fill="#1e40af">хорошо сжимается.</text>
+
+  <text x="24" y="650" font-size="12.5" fill="#475569">Primary восстанавливается за 29,9–36,8 минуты, но полный клон с репликой готов только через 64,8–94,1 минуты.</text>
+  <text x="24" y="680" font-size="12" fill="#64748b">Источник: docs/backups.md, «Прогон на БД 100 ГиБ». Время реплики включает восстановление primary, масштабирование и догон WAL.</text>
+</svg>
