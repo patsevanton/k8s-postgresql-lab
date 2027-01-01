@@ -1,0 +1,49 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 660" width="1200" height="660" font-family="'Segoe UI', Roboto, Helvetica, Arial, sans-serif" role="img" aria-labelledby="title desc">
+  <title id="title">Расширение PVC с 20 до 110 ГиБ на БД 100 ГиБ</title>
+  <desc id="desc">CloudNativePG, Zalando, Percona и StackGres расширяют зональный диск онлайн. Запись не прерывается, поды не перезапускаются.</desc>
+  <rect width="1200" height="660" fill="#f8fafc"/>
+  <text x="24" y="44" font-size="29" fill="#0f172a" font-weight="700">Расширение PVC 20 → 110 ГиБ без остановки записи</text>
+  <text x="24" y="72" font-size="15" fill="#475569">Патч размера в CR оператора; ожидание capacity, файловой системы и готовности всех реплик.</text>
+  <rect x="24" y="96" width="720" height="420" rx="11" fill="#ffffff" stroke="#dbe3ee"/>
+  <text x="48" y="130" font-size="18" fill="#0f172a" font-weight="700">Время расширения, с</text>
+  <text x="48" y="154" font-size="12" fill="#64748b">Меньше — лучше.</text>
+  <g stroke="#e2e8f0" stroke-width="1">
+  <line x1="174" y1="196" x2="174" y2="480" stroke="#e2e8f0" stroke-width="1"/>
+  <line x1="285.5" y1="196" x2="285.5" y2="480" stroke="#e2e8f0" stroke-width="1"/>
+  <line x1="397" y1="196" x2="397" y2="480" stroke="#e2e8f0" stroke-width="1"/>
+  <line x1="508.5" y1="196" x2="508.5" y2="480" stroke="#e2e8f0" stroke-width="1"/>
+  <line x1="620" y1="196" x2="620" y2="480" stroke="#e2e8f0" stroke-width="1"/>
+  </g>
+  <g font-size="11" fill="#64748b" text-anchor="middle">
+  <text x="174" y="506" font-size="11" fill="#64748b" text-anchor="middle">0</text>
+  <text x="285.5" y="506" font-size="11" fill="#64748b" text-anchor="middle">30</text>
+  <text x="397" y="506" font-size="11" fill="#64748b" text-anchor="middle">60</text>
+  <text x="508.5" y="506" font-size="11" fill="#64748b" text-anchor="middle">90</text>
+  <text x="620" y="506" font-size="11" fill="#64748b" text-anchor="middle">120 с</text>
+  </g>
+  <text x="48" y="226" font-size="14" fill="#0f172a" font-weight="700">cnpg</text>
+  <rect x="174" y="212" width="410.7" height="18" rx="4" fill="#2563eb"/>
+  <text x="592.7" y="226" font-size="12" fill="#1e40af" font-weight="700">110,5</text>
+  <text x="48" y="296" font-size="14" fill="#0f172a" font-weight="700">zalando</text>
+  <rect x="174" y="282" width="191.8" height="18" rx="4" fill="#2563eb"/>
+  <text x="373.8" y="296" font-size="12" fill="#1e40af" font-weight="700">51,6</text>
+  <text x="48" y="366" font-size="14" fill="#0f172a" font-weight="700">percona</text>
+  <rect x="174" y="352" width="198.8" height="18" rx="4" fill="#2563eb"/>
+  <text x="380.8" y="366" font-size="12" fill="#1e40af" font-weight="700">53,5</text>
+  <text x="48" y="436" font-size="14" fill="#0f172a" font-weight="700">stackgres</text>
+  <rect x="174" y="422" width="436.0" height="18" rx="4" fill="#2563eb"/>
+  <text x="618.0" y="436" font-size="12" fill="#1e40af" font-weight="700">117,3</text>
+  <rect x="768" y="96" width="408" height="420" rx="11" fill="#ffffff" stroke="#dbe3ee"/>
+  <text x="792" y="130" font-size="18" fill="#0f172a" font-weight="700">Что проверено</text>
+  <text x="792" y="154" font-size="12" fill="#64748b">Инварианты сценария pvc-expand.</text>
+  <text x="792" y="176" font-size="14" fill="#475569">0 неудачных проб записи</text>
+  <text x="792" y="212" font-size="14" fill="#475569">0 перезапусков подов</text>
+  <text x="792" y="248" font-size="14" fill="#475569">primary не менялся</text>
+  <text x="792" y="284" font-size="14" fill="#475569">df после: 108,09 ГиБ</text>
+  <text x="792" y="320" font-size="14" fill="#475569">FileSystemResizePending снят</text>
+  <text x="792" y="356" font-size="14" fill="#475569">12 PVC × 110 ГиБ = 1 320 ГиБ</text>
+  <text x="792" y="392" font-size="14" fill="#475569">уменьшить PVC нельзя</text>
+  <rect x="24" y="540" width="1152" height="40" rx="8" fill="#f0fdf4" stroke="#86efac"/>
+  <text x="600.0" y="566" font-size="14" fill="#166534" font-weight="700" text-anchor="middle">Расширение заняло 51,6–117,3 с · запись не прерывалась · restore-клоны из-за квоты зоны запускались по одному</text>
+  <text x="24" y="616" font-size="12" fill="#64748b">Источник: docs/backups.md, «Прогон на БД 100 ГиБ». Квота зоны: 12 дисков по 110 ГиБ, restore-клоны — последовательно.</text>
+</svg>

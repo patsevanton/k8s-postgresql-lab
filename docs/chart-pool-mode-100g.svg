@@ -1,0 +1,88 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 660" width="1200" height="660" font-family="'Segoe UI', Roboto, Helvetica, Arial, sans-serif" role="img" aria-labelledby="title desc">
+  <title id="title">Режимы пулера session и transaction на БД 100 ГиБ</title>
+  <desc id="desc">Бизнес-транзакции CloudNativePG, Zalando, Percona и StackGres: TPS и p99.9 в session и transaction. TPS почти не меняется, хвост задержки в transaction ниже.</desc>
+  <rect width="1200" height="660" fill="#f8fafc"/>
+  <text x="24" y="44" font-size="29" fill="#0f172a" font-weight="700">Пулер: session против transaction</text>
+  <text x="24" y="72" font-size="15" fill="#475569">Бизнес-транзакции, БД 100 ГиБ, 240 клиентов, 60 с. Путь через пулер; у StackGres — сервис через sidecar.</text>
+  <rect x="24" y="96" width="566" height="420" rx="11" fill="#ffffff" stroke="#dbe3ee"/>
+  <text x="48" y="130" font-size="18" fill="#0f172a" font-weight="700">Пропускная способность, TPS</text>
+  <text x="48" y="154" font-size="12" fill="#64748b">Больше — лучше.</text>
+  <rect x="48" y="172" width="14" height="14" rx="3" fill="#2563eb"/>
+  <text x="70" y="184" font-size="12" fill="#475569">session</text>
+  <rect x="153" y="172" width="14" height="14" rx="3" fill="#f97316"/>
+  <text x="175" y="184" font-size="12" fill="#475569">transaction</text>
+  <g stroke="#e2e8f0" stroke-width="1">
+  <line x1="174" y1="196" x2="174" y2="480" stroke="#e2e8f0" stroke-width="1"/>
+  <line x1="253" y1="196" x2="253" y2="480" stroke="#e2e8f0" stroke-width="1"/>
+  <line x1="332" y1="196" x2="332" y2="480" stroke="#e2e8f0" stroke-width="1"/>
+  <line x1="411" y1="196" x2="411" y2="480" stroke="#e2e8f0" stroke-width="1"/>
+  </g>
+  <g font-size="11" fill="#64748b" text-anchor="middle">
+  <text x="174" y="506" font-size="11" fill="#64748b" text-anchor="middle">0</text>
+  <text x="253" y="506" font-size="11" fill="#64748b" text-anchor="middle">1 000</text>
+  <text x="332" y="506" font-size="11" fill="#64748b" text-anchor="middle">2 000</text>
+  <text x="411" y="506" font-size="11" fill="#64748b" text-anchor="middle">3 000</text>
+  </g>
+  <text x="48" y="230" font-size="14" fill="#0f172a" font-weight="700">cnpg</text>
+  <rect x="174" y="208" width="220.5" height="18" rx="4" fill="#2563eb"/>
+  <text x="402.5" y="222" font-size="12" fill="#1e40af" font-weight="700">2 796,2</text>
+  <rect x="174" y="236" width="211.1" height="18" rx="4" fill="#f97316"/>
+  <text x="393.1" y="250" font-size="12" fill="#c2410c" font-weight="700">2 676,4</text>
+  <text x="48" y="300" font-size="14" fill="#0f172a" font-weight="700">zalando</text>
+  <rect x="174" y="278" width="192.6" height="18" rx="4" fill="#2563eb"/>
+  <text x="374.6" y="292" font-size="12" fill="#1e40af" font-weight="700">2 441,8</text>
+  <rect x="174" y="306" width="193.9" height="18" rx="4" fill="#f97316"/>
+  <text x="375.9" y="320" font-size="12" fill="#c2410c" font-weight="700">2 459,0</text>
+  <text x="48" y="370" font-size="14" fill="#0f172a" font-weight="700">percona</text>
+  <rect x="174" y="348" width="189.7" height="18" rx="4" fill="#2563eb"/>
+  <text x="371.7" y="362" font-size="12" fill="#1e40af" font-weight="700">2 405,4</text>
+  <rect x="174" y="376" width="188.5" height="18" rx="4" fill="#f97316"/>
+  <text x="370.5" y="390" font-size="12" fill="#c2410c" font-weight="700">2 390,4</text>
+  <text x="48" y="440" font-size="14" fill="#0f172a" font-weight="700">stackgres</text>
+  <rect x="174" y="418" width="241.2" height="18" rx="4" fill="#2563eb"/>
+  <text x="423.2" y="432" font-size="12" fill="#1e40af" font-weight="700">3 058,3</text>
+  <rect x="174" y="446" width="224.3" height="18" rx="4" fill="#f97316"/>
+  <text x="406.3" y="460" font-size="12" fill="#c2410c" font-weight="700">2 843,9</text>
+  <rect x="610" y="96" width="566" height="420" rx="11" fill="#ffffff" stroke="#dbe3ee"/>
+  <text x="634" y="130" font-size="18" fill="#0f172a" font-weight="700">Хвост задержки p99.9, мс</text>
+  <text x="634" y="154" font-size="12" fill="#64748b">Худший генератор; меньше — лучше.</text>
+  <rect x="634" y="172" width="14" height="14" rx="3" fill="#2563eb"/>
+  <text x="656" y="184" font-size="12" fill="#475569">session</text>
+  <rect x="739" y="172" width="14" height="14" rx="3" fill="#f97316"/>
+  <text x="761" y="184" font-size="12" fill="#475569">transaction</text>
+  <g stroke="#e2e8f0" stroke-width="1">
+  <line x1="760" y1="196" x2="760" y2="480" stroke="#e2e8f0" stroke-width="1"/>
+  <line x1="839" y1="196" x2="839" y2="480" stroke="#e2e8f0" stroke-width="1"/>
+  <line x1="918" y1="196" x2="918" y2="480" stroke="#e2e8f0" stroke-width="1"/>
+  <line x1="996" y1="196" x2="996" y2="480" stroke="#e2e8f0" stroke-width="1"/>
+  </g>
+  <g font-size="11" fill="#64748b" text-anchor="middle">
+  <text x="760" y="506" font-size="11" fill="#64748b" text-anchor="middle">0</text>
+  <text x="839" y="506" font-size="11" fill="#64748b" text-anchor="middle">2 000</text>
+  <text x="918" y="506" font-size="11" fill="#64748b" text-anchor="middle">4 000</text>
+  <text x="996" y="506" font-size="11" fill="#64748b" text-anchor="middle">6 000</text>
+  </g>
+  <text x="634" y="230" font-size="14" fill="#0f172a" font-weight="700">cnpg</text>
+  <rect x="760" y="208" width="135.0" height="18" rx="4" fill="#2563eb"/>
+  <text x="903.0" y="222" font-size="12" fill="#1e40af" font-weight="700">3 423,5</text>
+  <rect x="760" y="236" width="13.4" height="18" rx="4" fill="#f97316"/>
+  <text x="781.4" y="250" font-size="12" fill="#c2410c" font-weight="700">340,3</text>
+  <text x="634" y="300" font-size="14" fill="#0f172a" font-weight="700">zalando</text>
+  <rect x="760" y="278" width="218.0" height="18" rx="4" fill="#2563eb"/>
+  <text x="986.0" y="292" font-size="12" fill="#1e40af" font-weight="700">5 528,4</text>
+  <rect x="760" y="306" width="13.4" height="18" rx="4" fill="#f97316"/>
+  <text x="781.4" y="320" font-size="12" fill="#c2410c" font-weight="700">341,1</text>
+  <text x="634" y="370" font-size="14" fill="#0f172a" font-weight="700">percona</text>
+  <rect x="760" y="348" width="261.0" height="18" rx="4" fill="#2563eb"/>
+  <text x="1029.0" y="362" font-size="12" fill="#1e40af" font-weight="700">6 620,1</text>
+  <rect x="760" y="376" width="15.5" height="18" rx="4" fill="#f97316"/>
+  <text x="783.5" y="390" font-size="12" fill="#c2410c" font-weight="700">393,4</text>
+  <text x="634" y="440" font-size="14" fill="#0f172a" font-weight="700">stackgres</text>
+  <rect x="760" y="418" width="144.1" height="18" rx="4" fill="#2563eb"/>
+  <text x="912.1" y="432" font-size="12" fill="#1e40af" font-weight="700">3 653,5</text>
+  <rect x="760" y="446" width="16.1" height="18" rx="4" fill="#f97316"/>
+  <text x="784.1" y="460" font-size="12" fill="#c2410c" font-weight="700">408,7</text>
+  <rect x="24" y="540" width="1152" height="40" rx="8" fill="#f0fdf4" stroke="#86efac"/>
+  <text x="600.0" y="566" font-size="14" fill="#166534" font-weight="700" text-anchor="middle">TPS: −7,0…+0,7% · failed = 0 · p99.9 в transaction 0,34–0,41 с против 3,4–6,6 с в session</text>
+  <text x="24" y="616" font-size="12" fill="#64748b">Источник: docs/benchmarks.md, «Бизнес-транзакции в session и transaction». В transaction состояние сессии может перейти другому клиенту.</text>
+</svg>

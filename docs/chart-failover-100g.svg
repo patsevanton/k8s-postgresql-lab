@@ -1,120 +1,102 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 760" width="1200" height="760" font-family="'Segoe UI', Roboto, Helvetica, Arial, sans-serif" role="img" aria-labelledby="title desc">
   <title id="title">Восстановление записи после отказа primary на БД 100 ГиБ</title>
-  <desc id="desc">Сравнение CloudNativePG, Zalando, Percona и StackGres в сценариях failover и pool-mode. Потери подтверждённых строк равны нулю.</desc>
+  <desc id="desc">Сравнение CloudNativePG, Zalando, Percona и StackGres: первая запись, готовность кластера и отказ через transaction-пулер. Потерь подтверждённых строк нет.</desc>
   <rect width="1200" height="760" fill="#f8fafc"/>
-
-  <text x="24" y="44" font-size="29" font-weight="700" fill="#0f172a">Отказ primary: когда запись возвращается</text>
+  <text x="24" y="44" font-size="29" fill="#0f172a" font-weight="700">Отказ primary: когда запись возвращается</text>
   <text x="24" y="72" font-size="15" fill="#475569">БД 100 ГиБ, секунды от удаления пода primary. Меньше — лучше.</text>
-
-  <!-- failover panel -->
   <rect x="24" y="96" width="566" height="566" rx="11" fill="#ffffff" stroke="#dbe3ee"/>
-  <text x="48" y="130" font-size="18" font-weight="700" fill="#0f172a">run.py failover</text>
-  <text x="48" y="154" font-size="12" fill="#64748b">Первая подтверждённая запись через сервис и pgBouncer.</text>
+  <text x="48" y="130" font-size="18" fill="#0f172a" font-weight="700">run.py failover</text>
+  <text x="48" y="154" font-size="12" fill="#64748b">Первая запись и полная готовность кластера.</text>
   <rect x="48" y="172" width="14" height="14" rx="3" fill="#2563eb"/>
   <text x="70" y="184" font-size="12" fill="#475569">сервис primary</text>
-  <rect x="208" y="172" width="14" height="14" rx="3" fill="#f97316"/>
-  <text x="230" y="184" font-size="12" fill="#475569">pgBouncer</text>
-
-  <!-- grid -->
+  <rect x="202" y="172" width="14" height="14" rx="3" fill="#f97316"/>
+  <text x="224" y="184" font-size="12" fill="#475569">pgBouncer</text>
+  <rect x="321" y="172" width="14" height="14" rx="3" fill="#64748b"/>
+  <text x="343" y="184" font-size="12" fill="#475569">healthy</text>
   <g stroke="#e2e8f0" stroke-width="1">
-    <line x1="174" y1="196" x2="174" y2="548"/>
-    <line x1="266" y1="196" x2="266" y2="548"/>
-    <line x1="358" y1="196" x2="358" y2="548"/>
-    <line x1="450" y1="196" x2="450" y2="548"/>
+  <line x1="174" y1="196" x2="174" y2="560" stroke="#e2e8f0" stroke-width="1"/>
+  <line x1="266" y1="196" x2="266" y2="560" stroke="#e2e8f0" stroke-width="1"/>
+  <line x1="358" y1="196" x2="358" y2="560" stroke="#e2e8f0" stroke-width="1"/>
+  <line x1="450" y1="196" x2="450" y2="560" stroke="#e2e8f0" stroke-width="1"/>
   </g>
   <g font-size="11" fill="#64748b" text-anchor="middle">
-    <text x="174" y="574">0</text>
-    <text x="266" y="574">20</text>
-    <text x="358" y="574">40</text>
-    <text x="450" y="574">60 с</text>
+  <text x="174" y="586" font-size="11" fill="#64748b" text-anchor="middle">0</text>
+  <text x="266" y="586" font-size="11" fill="#64748b" text-anchor="middle">30</text>
+  <text x="358" y="586" font-size="11" fill="#64748b" text-anchor="middle">60</text>
+  <text x="450" y="586" font-size="11" fill="#64748b" text-anchor="middle">90 с</text>
   </g>
-
-  <!-- cnpg -->
-  <text x="48" y="236" font-size="14" font-weight="700" fill="#0f172a">cnpg</text>
-  <rect x="174" y="212" width="159.6" height="18" rx="4" fill="#2563eb"/>
-  <text x="341.6" y="226" font-size="12" font-weight="700" fill="#1e40af">34,7</text>
-  <rect x="174" y="240" width="181.7" height="18" rx="4" fill="#f97316"/>
-  <text x="363.7" y="254" font-size="12" font-weight="700" fill="#c2410c">39,5</text>
-
-  <!-- zalando -->
-  <text x="48" y="326" font-size="14" font-weight="700" fill="#0f172a">zalando</text>
-  <rect x="174" y="302" width="17.9" height="18" rx="4" fill="#2563eb"/>
-  <text x="199.9" y="316" font-size="12" font-weight="700" fill="#1e40af">3,9</text>
-  <rect x="174" y="330" width="36.3" height="18" rx="4" fill="#f97316"/>
-  <text x="218.3" y="344" font-size="12" font-weight="700" fill="#c2410c">7,9</text>
-
-  <!-- percona -->
-  <text x="48" y="416" font-size="14" font-weight="700" fill="#0f172a">percona</text>
-  <rect x="174" y="392" width="40.5" height="18" rx="4" fill="#2563eb"/>
-  <text x="222.5" y="406" font-size="12" font-weight="700" fill="#1e40af">8,8</text>
-  <rect x="174" y="420" width="63.0" height="18" rx="4" fill="#f97316"/>
-  <text x="245" y="434" font-size="12" font-weight="700" fill="#c2410c">13,7</text>
-
-  <!-- stackgres -->
-  <text x="48" y="506" font-size="14" font-weight="700" fill="#0f172a">stackgres</text>
-  <rect x="174" y="482" width="19.3" height="18" rx="4" fill="#2563eb"/>
-  <text x="201.3" y="496" font-size="12" font-weight="700" fill="#1e40af">4,2</text>
-  <rect x="174" y="510" width="38.2" height="18" rx="4" fill="#f97316"/>
-  <text x="220.2" y="524" font-size="12" font-weight="700" fill="#c2410c">8,3</text>
-
-  <text x="48" y="616" font-size="12" fill="#475569">Полная готовность кластера занимает больше времени:</text>
-  <text x="48" y="638" font-size="12" fill="#475569">17,9–85,8 с в зависимости от варианта.</text>
-
-  <!-- pool-mode panel -->
+  <text x="48" y="236" font-size="14" fill="#0f172a" font-weight="700">cnpg</text>
+  <rect x="174" y="212" width="106.4" height="18" rx="4" fill="#2563eb"/>
+  <text x="288.4" y="226" font-size="12" fill="#1e40af" font-weight="700">34,7</text>
+  <rect x="174" y="240" width="121.1" height="18" rx="4" fill="#f97316"/>
+  <text x="303.1" y="254" font-size="12" fill="#c2410c" font-weight="700">39,5</text>
+  <rect x="174" y="268" width="263.1" height="18" rx="4" fill="#64748b"/>
+  <text x="445.1" y="282" font-size="12" fill="#475569" font-weight="700">85,8</text>
+  <text x="48" y="326" font-size="14" fill="#0f172a" font-weight="700">zalando</text>
+  <rect x="174" y="302" width="12.0" height="18" rx="4" fill="#2563eb"/>
+  <text x="194.0" y="316" font-size="12" fill="#1e40af" font-weight="700">3,9</text>
+  <rect x="174" y="330" width="24.2" height="18" rx="4" fill="#f97316"/>
+  <text x="206.2" y="344" font-size="12" fill="#c2410c" font-weight="700">7,9</text>
+  <rect x="174" y="358" width="141.7" height="18" rx="4" fill="#64748b"/>
+  <text x="323.7" y="372" font-size="12" fill="#475569" font-weight="700">46,2</text>
+  <text x="48" y="416" font-size="14" fill="#0f172a" font-weight="700">percona</text>
+  <rect x="174" y="392" width="27.0" height="18" rx="4" fill="#2563eb"/>
+  <text x="209.0" y="406" font-size="12" fill="#1e40af" font-weight="700">8,8</text>
+  <rect x="174" y="420" width="42.0" height="18" rx="4" fill="#f97316"/>
+  <text x="224.0" y="434" font-size="12" fill="#c2410c" font-weight="700">13,7</text>
+  <rect x="174" y="448" width="161.9" height="18" rx="4" fill="#64748b"/>
+  <text x="343.9" y="462" font-size="12" fill="#475569" font-weight="700">52,8</text>
+  <text x="48" y="506" font-size="14" fill="#0f172a" font-weight="700">stackgres</text>
+  <rect x="174" y="482" width="12.9" height="18" rx="4" fill="#2563eb"/>
+  <text x="194.9" y="496" font-size="12" fill="#1e40af" font-weight="700">4,2</text>
+  <rect x="174" y="510" width="25.5" height="18" rx="4" fill="#f97316"/>
+  <text x="207.5" y="524" font-size="12" fill="#c2410c" font-weight="700">8,3</text>
+  <rect x="174" y="538" width="54.9" height="18" rx="4" fill="#64748b"/>
+  <text x="236.9" y="552" font-size="12" fill="#475569" font-weight="700">17,9</text>
+  <text x="48" y="620" font-size="12" fill="#475569">Первая запись через сервис: 3,9–34,7 с,</text>
+  <text x="48" y="642" font-size="12" fill="#475569">через pgBouncer: 7,9–39,5 с, healthy: 17,9–85,8 с.</text>
   <rect x="610" y="96" width="566" height="566" rx="11" fill="#ffffff" stroke="#dbe3ee"/>
-  <text x="634" y="130" font-size="18" font-weight="700" fill="#0f172a">run.py pool-mode --pool-mode transaction</text>
+  <text x="634" y="130" font-size="18" fill="#0f172a" font-weight="700">run.py pool-mode --pool-mode transaction</text>
   <text x="634" y="154" font-size="12" fill="#64748b">Запись через transaction-пулер, четыре потока.</text>
   <rect x="634" y="172" width="14" height="14" rx="3" fill="#7c3aed"/>
   <text x="656" y="184" font-size="12" fill="#475569">первая запись</text>
-  <rect x="786" y="172" width="14" height="14" rx="3" fill="#64748b"/>
-  <text x="808" y="184" font-size="12" fill="#475569">восстановление</text>
-
-  <!-- grid -->
+  <rect x="781" y="172" width="14" height="14" rx="3" fill="#64748b"/>
+  <text x="803" y="184" font-size="12" fill="#475569">восстановление</text>
   <g stroke="#e2e8f0" stroke-width="1">
-    <line x1="760" y1="196" x2="760" y2="548"/>
-    <line x1="852" y1="196" x2="852" y2="548"/>
-    <line x1="944" y1="196" x2="944" y2="548"/>
-    <line x1="1036" y1="196" x2="1036" y2="548"/>
+  <line x1="760" y1="196" x2="760" y2="560" stroke="#e2e8f0" stroke-width="1"/>
+  <line x1="852" y1="196" x2="852" y2="560" stroke="#e2e8f0" stroke-width="1"/>
+  <line x1="944" y1="196" x2="944" y2="560" stroke="#e2e8f0" stroke-width="1"/>
+  <line x1="1036" y1="196" x2="1036" y2="560" stroke="#e2e8f0" stroke-width="1"/>
   </g>
   <g font-size="11" fill="#64748b" text-anchor="middle">
-    <text x="760" y="574">0</text>
-    <text x="852" y="574">20</text>
-    <text x="944" y="574">40</text>
-    <text x="1036" y="574">60 с</text>
+  <text x="760" y="586" font-size="11" fill="#64748b" text-anchor="middle">0</text>
+  <text x="852" y="586" font-size="11" fill="#64748b" text-anchor="middle">20</text>
+  <text x="944" y="586" font-size="11" fill="#64748b" text-anchor="middle">40</text>
+  <text x="1036" y="586" font-size="11" fill="#64748b" text-anchor="middle">60 с</text>
   </g>
-
-  <!-- cnpg -->
-  <text x="634" y="236" font-size="14" font-weight="700" fill="#0f172a">cnpg</text>
-  <rect x="760" y="212" width="222.6" height="18" rx="4" fill="#7c3aed"/>
-  <text x="990.6" y="226" font-size="12" font-weight="700" fill="#6d28d9">48,4</text>
-  <rect x="760" y="240" width="282.4" height="18" rx="4" fill="#64748b"/>
-  <text x="1050.4" y="254" font-size="12" font-weight="700" fill="#475569">61,4</text>
-
-  <!-- zalando -->
-  <text x="634" y="326" font-size="14" font-weight="700" fill="#0f172a">zalando</text>
-  <rect x="760" y="302" width="87.9" height="18" rx="4" fill="#7c3aed"/>
-  <text x="855.9" y="316" font-size="12" font-weight="700" fill="#6d28d9">19,1</text>
-  <rect x="760" y="330" width="112.2" height="18" rx="4" fill="#64748b"/>
-  <text x="880.2" y="344" font-size="12" font-weight="700" fill="#475569">24,4</text>
-
-  <!-- percona -->
-  <text x="634" y="416" font-size="14" font-weight="700" fill="#0f172a">percona</text>
-  <rect x="760" y="392" width="18.4" height="18" rx="4" fill="#7c3aed"/>
-  <text x="786.4" y="406" font-size="12" font-weight="700" fill="#6d28d9">4,0</text>
-  <rect x="760" y="420" width="94.8" height="18" rx="4" fill="#64748b"/>
-  <text x="862.8" y="434" font-size="12" font-weight="700" fill="#475569">20,6</text>
-
-  <!-- stackgres -->
-  <text x="634" y="506" font-size="14" font-weight="700" fill="#0f172a">stackgres</text>
-  <rect x="760" y="482" width="41.9" height="18" rx="4" fill="#7c3aed"/>
-  <text x="810" y="496" font-size="12" font-weight="700" fill="#6d28d9">9,1</text>
-  <rect x="760" y="510" width="89.2" height="18" rx="4" fill="#64748b"/>
-  <text x="857.2" y="524" font-size="12" font-weight="700" fill="#475569">19,4</text>
-
-  <text x="634" y="616" font-size="12" fill="#475569">Сценарии используют разное число писателей.</text>
-  <text x="634" y="638" font-size="12" fill="#475569">Это не замер накладных расходов пулера.</text>
-
+  <text x="634" y="236" font-size="14" fill="#0f172a" font-weight="700">cnpg</text>
+  <rect x="760" y="222" width="222.6" height="18" rx="4" fill="#7c3aed"/>
+  <text x="990.6" y="236" font-size="12" fill="#6d28d9" font-weight="700">48,4</text>
+  <rect x="760" y="254" width="282.4" height="18" rx="4" fill="#64748b"/>
+  <text x="1050.4" y="268" font-size="12" fill="#475569" font-weight="700">61,4</text>
+  <text x="634" y="326" font-size="14" fill="#0f172a" font-weight="700">zalando</text>
+  <rect x="760" y="312" width="87.9" height="18" rx="4" fill="#7c3aed"/>
+  <text x="855.9" y="326" font-size="12" fill="#6d28d9" font-weight="700">19,1</text>
+  <rect x="760" y="344" width="112.2" height="18" rx="4" fill="#64748b"/>
+  <text x="880.2" y="358" font-size="12" fill="#475569" font-weight="700">24,4</text>
+  <text x="634" y="416" font-size="14" fill="#0f172a" font-weight="700">percona</text>
+  <rect x="760" y="402" width="18.4" height="18" rx="4" fill="#7c3aed"/>
+  <text x="786.4" y="416" font-size="12" fill="#6d28d9" font-weight="700">4,0</text>
+  <rect x="760" y="434" width="94.8" height="18" rx="4" fill="#64748b"/>
+  <text x="862.8" y="448" font-size="12" fill="#475569" font-weight="700">20,6</text>
+  <text x="634" y="506" font-size="14" fill="#0f172a" font-weight="700">stackgres</text>
+  <rect x="760" y="492" width="41.9" height="18" rx="4" fill="#7c3aed"/>
+  <text x="809.9" y="506" font-size="12" fill="#6d28d9" font-weight="700">9,1</text>
+  <rect x="760" y="524" width="89.2" height="18" rx="4" fill="#64748b"/>
+  <text x="857.2" y="538" font-size="12" fill="#475569" font-weight="700">19,4</text>
+  <text x="634" y="620" font-size="12" fill="#475569">Сценарии используют разное число писателей.</text>
+  <text x="634" y="642" font-size="12" fill="#475569">Это не замер накладных расходов пулера.</text>
   <rect x="24" y="680" width="1152" height="40" rx="8" fill="#f0fdf4" stroke="#86efac"/>
-  <text x="600" y="706" font-size="14" font-weight="700" fill="#166534" text-anchor="middle">Во всех прогонах: lost_total = 0 · окно двух primary = 0 с</text>
+  <text x="600.0" y="706" font-size="14" fill="#166534" font-weight="700" text-anchor="middle">Во всех прогонах: lost_total = 0 · окно двух primary = 0 с</text>
   <text x="24" y="746" font-size="12" fill="#64748b">Источник: docs/failover.md, разделы «Результаты прогона» и «Отказ primary через transaction-пулер на БД 100 ГиБ».</text>
 </svg>

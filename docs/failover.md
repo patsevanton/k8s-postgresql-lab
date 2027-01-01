@@ -358,79 +358,11 @@ python3 run.py all         # install + collect + failover + sync-failover
 
 В режиме `session` 240 клиентов нагрузочного профиля требуют не меньше 240 серверных соединений; во всех вариантах в PgBouncer пул задан про запас — 270.
 
-Схема для `cnpg`, `zalando` и `percona`:
-
-```mermaid
-flowchart TD
-    C["240 клиентов"] --> S["Service пулера :5432<br/>трафик делится между подами"]
-
-    subgraph D["Deployment пулера — три отдельных пода"]
-        direction LR
-        P1["pod PgBouncer<br/>пул 90"]
-        P2["pod PgBouncer<br/>пул 90"]
-        P3["pod PgBouncer<br/>пул 90"]
-    end
-
-    subgraph PG["Поды PostgreSQL — три пода"]
-        direction LR
-        L["pod PostgreSQL<br/>leader (primary)<br/>max_connections = 400"]
-        R1["pod PostgreSQL<br/>replica (sync)"]
-        R2["pod PostgreSQL<br/>replica (async)"]
-    end
-
-    S --> P1
-    S --> P2
-    S --> P3
-    P1 --> L
-    P2 --> L
-    P3 --> L
-    L -.->|sync| R1
-    L -.->|async| R2
-
-    classDef pool fill:#dbeafe,stroke:#2563eb,color:#1e3a8a
-    classDef leader fill:#dcfce7,stroke:#16a34a,color:#14532d
-    classDef replica fill:#f3f4f6,stroke:#9ca3af,color:#374151
-    class P1,P2,P3 pool
-    class L leader
-    class R1,R2 replica
-```
+Схема для `cnpg`, `zalando` и `percona` — 240 клиентов, сервис пулера, три отдельных пода PgBouncer с пулом по 90 и три пода PostgreSQL: [Расположение подов](pods-separate-pooler.svg) и раздел [«Что сравнивается»](../README.md#что-сравнивается).
 
 Итог: `3 пула × 90 = 270` серверных соединений.
 
-Схема для `stackgres`:
-
-```mermaid
-flowchart TD
-    C["240 клиентов"] --> S["Service stackgres:5432"]
-
-    subgraph P1["pod PostgreSQL — leader (primary)"]
-        direction LR
-        E["Envoy"] --> B1["PgBouncer<br/>пул 270"] --> PG1["PostgreSQL<br/>leader"]
-    end
-
-    subgraph P2["pod PostgreSQL — replica (sync)"]
-        direction LR
-        B2["PgBouncer sidecar<br/>не в клиентском пути"] --- PG2["PostgreSQL<br/>replica"]
-    end
-
-    subgraph P3["pod PostgreSQL — replica (async)"]
-        direction LR
-        B3["PgBouncer sidecar<br/>не в клиентском пути"] --- PG3["PostgreSQL<br/>replica"]
-    end
-
-    S --> E
-    PG1 -.->|sync| PG2
-    PG1 -.->|async| PG3
-
-    classDef pool fill:#dbeafe,stroke:#2563eb,color:#1e3a8a
-    classDef leader fill:#dcfce7,stroke:#16a34a,color:#14532d
-    classDef replica fill:#f3f4f6,stroke:#9ca3af,color:#374151
-    classDef inactive fill:#ffffff,stroke:#9ca3af,stroke-dasharray:4 3,color:#6b7280
-    class E,B1 pool
-    class PG1 leader
-    class PG2,PG3 replica
-    class B2,B3 inactive
-```
+Схема для `stackgres` — три пода PostgreSQL, PgBouncer и Envoy как sidecar внутри пода: [Расположение подов для StackGres](pods-stackgres.svg) и раздел [«Что сравнивается»](../README.md#что-сравнивается).
 
 Итог: `1 пул × 270 = 270` серверных соединений.
 
