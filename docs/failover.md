@@ -114,9 +114,9 @@ kubectl get pods -n postgresql-lab-a -w
 
 **Отказ зоны.** Есть два разных сценария, и их нельзя смешивать. Сетевой — это `NetworkChaos` `partition` для подов зоны: они теряют связь с остальными, но узлы, kubelet, API server и диски остаются живы. Это **не отказ зоны**, а проверка потери связи primary с репликами: кворум, окно записи и возврат после `duration`; лидерства кластер от одной изоляции не теряет, потому что Lease и лидерский ключ продлеваются через доступный API server. Отказ железа — это `yc compute instance stop` с выключенным `auto_repair`: уходят узел, kubelet и доступ к диску, под с зональным PVC остаётся `Pending`, пока зона не вернётся. Ни один из сценариев не проверяет потерю самого диска.
 
-Control plane Kubernetes (мастер) зональный: падение зоны с мастером уносит API server, поэтому автоматического повышения не будет ни у одного варианта. Отказ зоны проверяется на зонах без мастера; отказ зоны с мастером — отдельный сценарий, который стенд не покрывает. Автоматический прогон — `python3 e2e/run.py zone-outage --zone ru-central1-a --variants cnpg`: он выключает `auto_repair`, останавливает ВМ узлов зоны через `yc compute instance stop`, пишет через пулер, считает окно записи и RPO, фиксирует `Pending` у подов с зональными PVC, возвращает узлы и проверяет вход реплик в кластер без ручного удаления PVC. Мастер в отказывающей зоне сценарий отвергает на preflight. Node group Managed Kubernetes возвращает остановленную ВМ сама (instance group считает её сломанной), поэтому сценарий проверяет статус и останавливает узлы повторно, пока не истечёт окно отказа: число таких возвратов пишется в `platform_restarts`. Пока реплика из упавшей зоны отсутствует, Patroni-варианты удерживают для неё WAL через replication slots (`use_slots: true` у Zalando, Percona и StackGres). Без слота WAL старше `wal_keep_size` (128 МиБ) удаляется: вернувшаяся реплика не находит нужный сегмент, остаётся в состоянии `running` без потока репликации, и кластер не становится здоровым без пересоздания её PVC.
+Control plane Kubernetes (мастер) зональный: падение зоны с мастером уносит API server, поэтому автоматического повышения не будет ни у одного варианта, и отказ зоны проверяется только на зонах без мастера. Автоматический прогон — `python3 e2e/run.py zone-outage --zone ru-central1-a --variants cnpg`: он выключает `auto_repair`, останавливает ВМ узлов зоны через `yc compute instance stop`, пишет через пулер, считает окно записи и RPO, фиксирует `Pending` у подов с зональными PVC, возвращает узлы и проверяет вход реплик в кластер без ручного удаления PVC. Мастер в отказывающей зоне сценарий отвергает на preflight. Node group Managed Kubernetes возвращает остановленную ВМ сама (instance group считает её сломанной), поэтому сценарий проверяет статус и останавливает узлы повторно, пока не истечёт окно отказа: число таких возвратов пишется в `platform_restarts`. Пока реплика из упавшей зоны отсутствует, Patroni-варианты удерживают для неё WAL через replication slots (`use_slots: true` у Zalando, Percona и StackGres). Без слота WAL старше `wal_keep_size` (128 МиБ) удаляется: вернувшаяся реплика не находит нужный сегмент, остаётся в состоянии `running` без потока репликации, и кластер не становится здоровым без пересоздания её PVC.
 
-**Плановое обслуживание.** `kubectl drain` узла: проверьте PDB, время переезда и потерю данных. У [CloudNativePG](https://github.com/cloudnative-pg/cloudnative-pg), [Zalando](https://github.com/zalando/postgres-operator) и [Percona](https://github.com/percona/percona-postgresql-operator) PDB создаёт оператор. У CloudNativePG и Zalando PDB primary запрещает eviction (`disruptionsAllowed: 0`), поэтому drain узла с лидером сначала требует switchover; у Percona eviction разрешён, лидера переключает Patroni. У пулеров бюджет `maxUnavailable: 1` у всех четырёх вариантов: у CloudNativePG и Zalando он добавлен отдельными манифестами, у Percona оператор берёт `minAvailable: 2` из CR, у StackGres PgBouncer — sidecar в подах, покрытых общим PDB. Из трёх реплик пулера вытесняется только одна. PDB не участвует в отказе зоны: он ограничивает только добровольное вытеснение.
+**Плановое обслуживание.** `kubectl drain` узла: проверьте PDB, время переезда и потерю данных. У [CloudNativePG](https://github.com/cloudnative-pg/cloudnative-pg) и [Zalando](https://github.com/zalando/postgres-operator) PDB primary запрещает eviction (`disruptionsAllowed: 0`), поэтому drain узла с лидером сначала требует switchover; у Percona и StackGres eviction разрешён, лидера переключает Patroni. Состав PDB и бюджеты пулеров — в таблицах раздела [«Состав подов»](#состав-подов). PDB не участвует в отказе зоны: он ограничивает только добровольное вытеснение.
 
 ## Деградация сети и отставание реплик
 
@@ -175,7 +175,7 @@ python3 run.py pool-mode --variants cnpg --pool-mode transaction
 
 `python3 run.py pool-mode` проверяет поведение из таблицы двумя соединениями через один и тот же под пулера: setup создаёт состояние, check смотрит, видит ли его следующий клиент. В `session` ни одна проба не переходит к следующему клиенту: серверное соединение закрывается вместе с клиентским. В `transaction` у CloudNativePG, Zalando, Percona и StackGres следующий клиент видит временную таблицу, курсор `WITH HOLD`, подготовленный запрос и `LISTEN`-канал; `application_name` не утекает, потому что PgBouncer передаёт его в стартовом пакете. Причина — `server_reset_query_always = 0`: `DISCARD ALL` выполняется только в session-режиме, поэтому состояние остаётся на серверном соединении, которое возвращается в пул. Это и есть цена `transaction`: состояние не просто «теряется», а может достаться чужому клиенту. В `transaction` команда дополнительно удаляет primary под записью через пулер и пишет `first_write_s`, `recovery_s` и ошибки клиента по классам: видно, что незавершённая транзакция рвётся, а следующая уходит на новый primary. `transaction` уместен для stateless-нагрузки без временных таблиц, `SET` на сессию и advisory locks; если приложение этим пользуется, остаётся `session` и пул по числу клиентов.
 
-Измеренные TPS, перцентили, число серверных соединений, `query_wait_timeout`, подбор `default_pool_size` и отказ primary через пулер — в [benchmarks.md](benchmarks.md#бизнес-транзакции-в-session-и-transaction). Коротко: на БД 100 ГиБ в профиле бизнес-транзакций через пулер `transaction` даёт практически тот же TPS, что `session` (от −4,3 % у CloudNativePG до +0,7 % у Zalando), при 90 серверных соединениях на под вместо 240; при `default_pool_size` 30 TPS составляет 92–93 % от пула 40, а при 20 проседает на 24–26 % из-за очереди за серверными соединениями.
+Измеренные TPS, перцентили, число серверных соединений, `query_wait_timeout`, подбор `default_pool_size` и отказ primary через пулер — в [benchmarks.md](benchmarks.md#бизнес-транзакции-в-session-и-transaction); сводные числа — в [README.md](../README.md#что-меняет-transaction).
 
 
 ## Ожидаемое поведение при отказе
@@ -187,15 +187,11 @@ python3 run.py pool-mode --variants cnpg --pool-mode transaction
 | `percona` | Patroni | новый лидер; RPO 0 | то же, плюс нужен API server |
 | `stackgres` | Patroni | новый primary; RPO 0 | то же, плюс нужен API server |
 
-RPO 0 в таблице относится к отказу пода: подтверждённый коммит есть на primary и sync-реплике. При отказе железа зоны этого достаточно, если жива хотя бы одна реплика: строгий режим переводит sync-роль на неё, и запись продолжается после паузы. Если живых реплик не осталось, запись стоит до возврата зоны, поэтому потери подтверждённого нет, но есть простой. Строгий spread не позволяет primary и sync-реплике делить зону. Поэтому RPO при отказе зоны измеряется в составе `zone-outage` при остановке ВМ зоны, а не отдельной командой `rpo` и не остановкой одного узла, и не выводится из отказа пода. `zone-partition` в этой таблице не участвует: это сетевой сценарий, а не отказ зоны.
+RPO 0 в таблице относится к отказу пода. При отказе железа зоны подтверждённые данные сохраняются, пока жива хотя бы одна реплика; без живых реплик запись стоит до возврата зоны. RPO при отказе зоны измеряется в составе `zone-outage`, а `zone-partition` — сетевой сценарий, а не отказ зоны.
 
 ## Результаты прогона
 
-**Замеры ниже относятся ко всем четырём вариантам:** `cnpg`, `zalando`, `percona` и `stackgres`. Каждый вариант прогоняется отдельно на одном и том же стенде, чтобы варианты не делили процессор.
-
-Замеры идут при включённой строгой синхронной репликации у всех четырёх вариантов и профиле на 240 клиентов.
-
-Кластер `postgres-lab-e2e`, Kubernetes 1.35.1. Три варианта с отдельными пулерами занимают по 6 подов, [StackGres](https://github.com/ongres/stackgres) — по 3: 21 под с данными и пулерами вместе. Замеры идут при включённых пулерах: у CloudNativePG, Zalando и Percona три реплики pgBouncer, у StackGres — sidecar в поде с базой; клиентский путь через пулер используется во всех сценариях, включая `functional`, `failover`, `rpo` и `load`.
+**Замеры относятся ко всем четырём вариантам:** `cnpg`, `zalando`, `percona` и `stackgres`. Каждый вариант прогоняется отдельно на одном стенде, при строгой синхронной репликации и профиле на 240 клиентов; клиентский путь во всех сценариях идёт через пулер. Кластер `postgres-lab-e2e`, Kubernetes 1.35.1.
 
 **Память.** Requests подов данных — 1 ГиБ у CloudNativePG, Zalando и Percona и 1,34 ГиБ у StackGres (сумма шести контейнеров); лимит контейнера с PostgreSQL — 4 ГиБ у всех. Пулеры запрашивают 128 МиБ при лимите 512 МиБ; у StackGres PgBouncer — sidecar с 128 МиБ запроса и 512 МиБ лимита. Запас нужен на `shared_buffers = 1GB` и 400 соединений: профиль на 240 клиентов работает при 1 ГиБ буферов и 4 ГиБ лимита.
 
@@ -236,13 +232,13 @@ python3 run.py load --variants cnpg --pool-mode transaction  # TPS в transactio
 
 У CloudNativePG `ALTER SYSTEM` запрещён (`allow_alter_system = off`), поэтому для него сценарий переходит в слабый режим: проверяется, что при кластерном `on` сессия принимает `local` и коммитит, но остановку записи без правки конфигурации оператора показать нельзя. Это ограничение проверки, а не отсутствие обхода: `SET synchronous_commit = local` доступен клиенту в любом варианте.
 
-**Проверка `sync-commit`:** у Zalando, Percona и StackGres подмена применяется (`sync_check_scope = cluster`), сессия с `local` коммитит за 1,9 с, дефолтная сессия висит в `wait_event = SyncRep` и снимается через `pg_terminate_backend`, после чего `postgresql.auto.conf` очищается и sync-реплика снова одна (Patroni может выбрать другую, чем до проверки), обычная запись проходит. У CloudNativePG `local_accepted = true`: сессия принимает `local` и коммитит, но без правки конфигурации оператора остановку записи показать нельзя.
+**Результат проверки `sync-commit`:** у Zalando, Percona и StackGres (`sync_check_scope = cluster`) сессия с `local` коммитит за 1,9 с, дефолтная висит в `wait_event = SyncRep` и снимается через `pg_terminate_backend`; после `ALTER SYSTEM RESET` sync-реплика снова одна (Patroni может выбрать другую), обычная запись проходит. У CloudNativePG `local_accepted = true`: сессия принимает `local` и коммитит, но без правки конфигурации оператора остановку записи показать нельзя.
 
 `rpo` держит постоянное соединение на поток (по умолчанию 16 потоков, 180 секунд), поэтому подтверждённых коммитов на порядки больше 4–7 в секунду, которые даёт подключение на каждый INSERT. Отдельно считается `in_doubt_total`: записи, на которые клиент получил ошибку, но строка всё-таки оказалась в таблице.
 
-Профиль рассчитан на один вариант за прогон: четыре варианта одновременно на стенде делят процессор и искажают сравнение. PVC в манифестах — 20 ГиБ, `shared_buffers` — 1 ГБ, `max_connections` — 400.
+PVC в манифестах — 20 ГиБ.
 
-**PDB и `drain`.** У пулеров бюджет `maxUnavailable: 1`: у CloudNativePG и Zalando он задан отдельными манифестами, у Percona в CR стоит `minAvailable: 2`, у StackGres PgBouncer — sidecar в подах, покрытых общим PDB. Из трёх подов пулера вытесняется только один. PDB `cnpg-primary` (`minAvailable: 1` на одном поде) и PDB мастера [Zalando](https://github.com/zalando/postgres-operator) (`disruptionsAllowed: 0`) не дают выселить лидера, поэтому `drain` узла с primary встаёт. PDB `postgres-zalando-critical-op-pdb` (`maxUnavailable: 0`) у Zalando не матчит селектором `critical-operation: "true"` ни одного пода и на `drain` не влияет.
+**PDB и `drain`.** PDB `cnpg-primary` (`minAvailable: 1` на одном поде) и PDB мастера [Zalando](https://github.com/zalando/postgres-operator) (`disruptionsAllowed: 0`) не дают выселить лидера, поэтому `drain` узла с primary встаёт. PDB `postgres-zalando-critical-op-pdb` (`maxUnavailable: 0`) у Zalando не матчит селектором `critical-operation: "true"` ни одного пода и на `drain` не влияет.
 
 **Живой прогон на БД 100 ГиБ: отказ primary и sync-реплики (issue #162).** Сценарии `failover` и `sync-failover` повторены на базе 100,47–101,17 ГиБ с предусловием `e2e.dataset` и `database_size_gib` в каждом отчёте. T0 — удаление пода без grace-периода; времена отказа через пулер — на [графике отказа primary](../README.md#отказ-primary-данные-сохраняются-простой-различается) в README (CloudNativePG, Zalando и Percona; для StackGres нужен новый прогон по [issue #171](https://github.com/patsevanton/k8s-postgresql-lab/issues/171)). Числовые результаты `sync-failover` через сервис primary удалены; новые прогоны через пулер нужны по [issue #171](https://github.com/patsevanton/k8s-postgresql-lab/issues/171). Primary сменился у `cnpg` (`cnpg-1` → `cnpg-2`), `zalando` (`zalando-1` → `zalando-0`), `percona` (`percona-instance1-4hs8-0` → `percona-instance1-lzz2-0`), `stackgres` (`stackgres-1` → `stackgres-0`).
 
@@ -250,7 +246,7 @@ python3 run.py load --variants cnpg --pool-mode transaction  # TPS в transactio
 
 **RPO под нагрузкой на БД 100 ГиБ.** `run.py rpo` пишет через пулер: 16 постоянных потоков, payload 1024 байта, запись 180 секунд, удаление пода primary и сверка подтверждённых `seq` с таблицей. Новых прогонов через пулер пока нет — они нужны по [issue #171](https://github.com/patsevanton/k8s-postgresql-lab/issues/171).
 
-**Отказ primary через `transaction`-пулер на БД 100 ГиБ.** `run.py pool-mode --pool-mode transaction` на тех же заполненных базах: пробы поведения пулера и удаление primary под записью через пулер (4 потока, payload 1024 байта). В `transaction` у всех четырёх клиенты видят `temp_table`, `cursor_with_hold`, `prepared_statement` и `listen_channels`, но не `application_name`; в `session` утечек нет. Результаты — на [графике отказа через transaction-пулер](../README.md#что-меняет-transaction) в README.
+**Отказ primary через `transaction`-пулер на БД 100 ГиБ.** `run.py pool-mode --pool-mode transaction` на тех же заполненных базах: те же пробы пулера и удаление primary под записью через пулер (4 потока, payload 1024 байта). Результаты — на [графике отказа через transaction-пулер](../README.md#что-меняет-transaction).
 
 Во всех прогонах `lost_total = 0`, `in_doubt_total = 0`, окно двух primary нулевое. До начала сценария `database_size_gib` проверялся предусловием `e2e.dataset` и попал в отчёт каждого сценария; отчёты лежат в `e2e/artifacts/162-*100*/`.
 
@@ -266,7 +262,7 @@ python3 run.py load --variants cnpg --pool-mode transaction  # TPS в transactio
 | [Percona Operator for PostgreSQL](https://github.com/percona/percona-postgresql-operator) | 3.1.1, образ 18.7.1-3, pgBouncer 1.26.1-5 | 3.1.1 | релиз 2026-12-01; исправление pause/resume pgBouncer 1.26 |
 | [StackGres](https://github.com/ongres/stackgres) | 1.19.8, образ `patroni` 4.1.5-pg18.7-build-6.60 | 1.19.8 | релиз 2026-12-17; PostgreSQL 18.7 доступен с 1.19.6 |
 
-У всех вариантов, кроме Zalando, PostgreSQL 18.7; у Zalando 18.3. Расхождение по вине вендора одно: у [Zalando](https://github.com/zalando/postgres-operator) точный минор задаёт сборка [Spilo](https://github.com/zalando/spilo), а не тег оператора. `spilo-18:4.1-p2` — это 18.3, хотя версия PostgreSQL в CR указывается мажором `18`; отдельного тега на 18.7 нет. У вендора открыты запросы на новые образы: [#1244](https://github.com/zalando/spilo/issues/1244) (CVE-2026-116304, исправлен в 18.7) и [#1215](https://github.com/zalando/spilo/issues/1215) (CVE-2026-15742). [Percona](https://github.com/percona/percona-postgresql-operator) 3.1.1 работает на upstream 18.7, у [StackGres](https://github.com/ongres/stackgres) 1.19.8 тоже 18.7.
+Расхождение по вине вендора одно: у [Zalando](https://github.com/zalando/postgres-operator) точный минор задаёт сборка [Spilo](https://github.com/zalando/spilo), а не тег оператора. `spilo-18:4.1-p2` — это 18.3, хотя версия PostgreSQL в CR указывается мажором `18`; отдельного тега на 18.7 нет. У вендора открыты запросы на новые образы: [#1244](https://github.com/zalando/spilo/issues/1244) (CVE-2026-116304, исправлен в 18.7) и [#1215](https://github.com/zalando/spilo/issues/1215) (CVE-2026-15742).
 
 ## E2E-прогон
 
@@ -304,13 +300,7 @@ python3 run.py all         # install + collect + failover + sync-failover
 | [`percona`](https://github.com/percona/percona-postgresql-operator) — оператор Percona 3.1.1, PGO-форк + Patroni | 3 | 6 (3 PostgreSQL + 3 pgBouncer) |
 | [`stackgres`](https://github.com/ongres/stackgres) — оператор StackGres 1.19.8, Patroni + sidecar-контейнеры | 3 | 3 (PgBouncer и служебные контейнеры в поде с базой) |
 
-Версии PostgreSQL в стенде: у `cnpg` — 18.7, у `zalando` — 18.3 (Spilo 18:4.1-p2; у вендора открыт [запрос на обновление образа](https://github.com/zalando/spilo/issues/1244)), у `percona` — 18.7.1, у `stackgres` — 18.7.
-
-У всех четырёх вариантов три пода с данными (primary и две реплики), автоfailover и pgBouncer. Три варианта с отдельными пулерами занимают по 6 подов (18 вместе), [StackGres](https://github.com/ongres/stackgres) — 3, где PgBouncer работает sidecar (всего 21 под, плюс по одному поду каждого оператора в своих namespace).
-
-Строгий зональный spread для подов с данными задан в CR у всех четырёх вариантов: у [CloudNativePG](https://github.com/cloudnative-pg/cloudnative-pg), [Percona](https://github.com/percona/percona-postgresql-operator), [StackGres](https://github.com/ongres/stackgres) и [Zalando](https://github.com/zalando/postgres-operator) (`topologySpreadConstraints`).
-
-Режим `session` выбран для одинаковых условий замера. `transaction` даёт настоящее мультиплексирование, но ломает состояние сессии и подготовленные выражения — это отдельный сценарий.
+Всего 21 под с данными и пулерами плюс по одному поду каждого оператора в своих namespace.
 
 В режиме `session` 240 клиентов нагрузочного профиля требуют не меньше 240 серверных соединений; во всех вариантах в PgBouncer пул задан про запас — 270.
 
@@ -328,8 +318,6 @@ python3 run.py all         # install + collect + failover + sync-failover
 
 Результаты отдельного прогона в этом режиме — в разделе [«Режим пулера: session и transaction»](#режим-пулера-session-и-transaction).
 
-Для сравнения выбран PostgreSQL 18.7 — последний минор ветки 18 (релиз 2026-11-12): в стенде образ [CloudNativePG](https://github.com/cloudnative-pg/cloudnative-pg) 1.31 закреплён на 18.7, [Spilo](https://github.com/zalando/spilo) собран с 18.3, у [Percona](https://github.com/percona/percona-postgresql-operator) 3.1.1 запущен 18.7 (образ 18.7.1-3), а [StackGres](https://github.com/ongres/stackgres) 1.19.6+ поставляет 18.7. Сравнение версий в стенде и актуального upstream вынесено в раздел «Актуальность версий».
-
 ## Состав подов
 
 Поды с данными и поды пулера — разные уровни: у CloudNativePG, Zalando и Percona пулер это отдельные поды, у StackGres — sidecar в поде с базой. Поэтому spread и PDB ниже разведены по двум таблицам: одна описывает поды PostgreSQL, вторая — пулер.
@@ -343,7 +331,7 @@ python3 run.py all         # install + collect + failover + sync-failover
 | `percona` | `topologySpreadConstraints`, две записи | `topology.kubernetes.io/zone`, `kubernetes.io/hostname` |
 | `stackgres` | `topologySpreadConstraints` по зоне; anti-affinity по хосту даёт профиль `production` (значение по умолчанию, в CR не задано) | `topology.kubernetes.io/zone` |
 
-Строгий spread (`whenUnsatisfiable: DoNotSchedule`, `maxSkew: 1`) запрещает сажать больше одного пода данных в одну из трёх зон кластера, поэтому три пода ложатся по одному в зоне; при отказе зоны под остаётся `Pending`, потому что его зональный PVC привязан к той же зоне и не монтируется в других. Подробнее — в разделе «Отказ пода, узла и зоны».
+При отказе зоны под остаётся `Pending`: зональный PVC не монтируется в других зонах. Подробнее — в разделе [«Отказ пода, узла и зоны»](#отказ-пода-узла-и-зоны).
 
 **Разложение по зонам — пулер.**
 
@@ -365,7 +353,7 @@ python3 run.py all         # install + collect + failover + sync-failover
 | `percona` | PGO | `minAvailable` | 1 | `postgres-operator.crunchydata.com/cluster: percona`, `postgres-operator.crunchydata.com/data: postgres` |
 | `stackgres` | отдельный манифест | `maxUnavailable` | 1 | `app: StackGresCluster`, `stackgres.io/cluster-name: stackgres`, `stackgres.io/cluster: "true"` |
 
-**PDB — пулер.** Бюджет ограничивает только добровольное вытеснение при `drain`; к отказу зоны он не относится.
+**PDB — пулер.**
 
 | Вариант | Кто создаёт | Поле | Значение |
 |---|---|---|---|
@@ -379,48 +367,3 @@ python3 run.py all         # install + collect + failover + sync-failover
 Образы закреплены тегом или digest — плавающих `latest` нет. [CloudNativePG](https://github.com/cloudnative-pg/cloudnative-pg), [Zalando](https://github.com/zalando/postgres-operator) и [Percona](https://github.com/percona/percona-postgresql-operator) фиксируют тег или тег сборки Spilo, [StackGres](https://github.com/ongres/stackgres) — тегом сборки `patroni` (`v4.1.5-pg18.7-build-6.60`), внутри которой лежат PostgreSQL и Patroni.
 
 [Bitnami-чарты](https://github.com/bitnami/charts/tree/main/bitnami/postgresql) в стенд сознательно не входят: их образы публикуются только как `latest`, без неизменяемых версий в основном репозитории. [CloudPirates](https://github.com/CloudPirates-io/helm-charts/tree/main/charts/postgres) не форк [Bitnami](https://github.com/bitnami/charts/tree/main/bitnami/postgresql) и работает на официальном образе `docker.io/postgres` — он исключён по другой причине: повторяет профиль `bitnami/postgresql` без failover (см. «Какие проекты не тестируются и почему»).
-
-**Отличительные функции.** Часть возможностей в стенде есть только у одного варианта:
-
-- `zalando` — PDB `maxUnavailable: 0` для критических операций (`postgres-zalando-critical-op-pdb`);
-- `percona` — PDB пулера оператор создаёт сам из `proxy.pgBouncer.minAvailable` в CR, у остальных бюджет пулера задан отдельным манифестом или покрыт общим PDB;
-- `stackgres` — PgBouncer работает sidecar в поде с базой, отдельных подов пулера нет; PVC удаляются вместе с CR.
-
-## Сводка по операторам в Kubernetes
-
-Числовые сравнения вынесены в графики README: [производительность](../README.md#производительность-пулер-не-ускоряет-postgresql), [отказ primary](../README.md#отказ-primary-данные-сохраняются-простой-различается), [transaction-пулер](../README.md#что-меняет-transaction), [бэкап и PITR](../README.md#бэкап-и-pitr-готовый-primary-ещё-не-готовый-кластер).
-
-- **`cnpg`** — если нужен нативный контроллер без Patroni, предсказуемое обновление миноров PostgreSQL и строгий запрет `ALTER SYSTEM`.
-- **`zalando`** — если уже используется Patroni/Spilo и важна скорость переключения, но нужен ручной PDB для пулера и не критичен один под пулера без зонального spread.
-- **`percona`** — если приоритетны инкрементальные бэкапы pgBackRest и встроенный PDB пулера, с учётом настройки `server_login_retry: "1"`.
-- **`stackgres`** — если удобен единый под с sidecar PgBouncer/Envoy без отдельного Deployment пулера и требуется явное управление жизненным циклом PVC.
-
-## Ответы на вопросы стенда
-
-**1. Переживают ли все четыре варианта отказ primary, и с каким окном записи?**  
-Да, все четыре восстанавливают запись сами. Через `transaction`-пулер (`run.py pool-mode`) первая запись после удаления primary проходит за 4,7–40,7 с (`percona` 4,7 с, `zalando` 8,5 с, `stackgres` 32,5 с, `cnpg` 40,7 с). Под нагрузкой на БД 50 ГиБ новые прогоны через пулер нужны по [issue #171](https://github.com/patsevanton/k8s-postgresql-lab/issues/171). Числовые результаты `sync-failover` старого прогона через сервис primary удалены; новые прогоны через пулер нужны по [issue #171](https://github.com/patsevanton/k8s-postgresql-lab/issues/171). На БД 100 ГиБ через `transaction`-пулер первая запись проходит за 4,0–48,4 с, recovery — за 19,4–61,4 с; результаты `sync-failover` через пулер также ждут нового прогона ([issue #171](https://github.com/patsevanton/k8s-postgresql-lab/issues/171)). Во всех прогонах `pool-mode` и `node-fence` окно двух primary нулевое (`0 с`, `acked_on_old_after_promotion = 0`); при изоляции primary от API server (`./chaos/run.sh node-fence cnpg primary`) старый primary отказывает в записи через 97 с, а запись через пулер восстанавливается через 1 с после снятия правил.
-
-**2. Теряются ли подтверждённые записи при отказе primary под нагрузкой?**  
-Нет. Подтверждённые записи при отказе primary в прогонах `pool-mode` не теряются (`lost_total = 0`, `in_doubt_total = 0`); новые прогоны `run.py rpo` через пулер нужны по [issue #171](https://github.com/patsevanton/k8s-postgresql-lab/issues/171). `run.py rpo` держит постоянные соединения и сверяет подтверждённый `seq` с фактически записанным, а строгая синхронная репликация останавливает запись без sync-реплики. RPO 0 при этом — контракт клиента, а не свойство кластера: `SET synchronous_commit = local` или `off` позволяет сессии закоммитить, не дождавшись sync-реплики. Проверка `run.py sync-commit` показывает границу: у Zalando, Percona и StackGres сессия с `local` коммитит за 1,9 с, а сессия с дефолтным `on` висит в `wait_event = SyncRep`; у CloudNativePG `local` тоже принимается, но `ALTER SYSTEM` запрещён, поэтому остановку записи там показать нельзя.
-
-**3. Переживает ли кластер отказ узла и отказ зоны и возвращается ли в норму сам?**  
-Да, пока доступен control plane. Отказ одного узла — это не отказ зоны: зона остаётся живой, и поды переезжают на другой узел той же зоны. При отказе железа зоны под с зональным PVC остаётся `Pending` до возврата зоны: `run.py zone-outage` выключает `auto_repair`, останавливает ВМ зоны, фиксирует `Pending`, возвращает узлы и проверяет вход реплик в кластер без ручного удаления PVC. Отказ зоны с мастером стенд не покрывает — API server уходит вместе с зоной, и автоматического повышения не будет ни у одного варианта. Сетевой `zone-partition` — отдельный сценарий и отказом зоны не считается.
-
-**4. Не становится ли пулер узким местом, и что меняет режим `transaction`?**  
-Пропускной способности пулер не добавляет: на БД 100 ГиБ одиночные INSERT через pgBouncer дали 10 806,0 TPS у CloudNativePG, 9 226,1 у Zalando и 8 763,2 у Percona; новых прогонов для StackGres через пулер пока нет — [issue #171](https://github.com/patsevanton/k8s-postgresql-lab/issues/171). В режиме `session` пул обязан покрывать всех клиентов — 90 серверных соединений на под (270 у StackGres); в `transaction` бизнес-транзакции дают практически тот же TPS (от −4,3 % у CloudNativePG до +0,7 % у Zalando), а пул 30–40 серверных соединений на под обслуживает 240 клиентов (при 20 TPS падает на 24–26 %). Отдельная цена — окно восстановления: у Percona с `server_login_retry: "1"` запись через пулер восстанавливается с задержкой; настройка сокращает её примерно до секунды, но не убирает, пока upstream не заменит ретрай на `RECONNECT` по колбэку Patroni. `transaction` даёт мультиплексирование, но состояние остаётся на серверном соединении: на стенде в `pool-mode` следующий клиент видит временную таблицу, курсор `WITH HOLD`, подготовленный запрос и `LISTEN`-канал (`server_reset_query_always = 0`).
-
-**5. Какой вариант быстрее на одинаковом профиле и где упирается стенд?**  
-Через пулер на БД 100 ГиБ TPS 8 763,2–10 806,0: быстрее всех CloudNativePG (10 806,0), затем Zalando (9 226,1) и Percona (8 763,2); новых прогонов для StackGres через пулер пока нет — [issue #171](https://github.com/patsevanton/k8s-postgresql-lab/issues/171). Исторические 600-секундные замеры через пулер на пустой БД (7 943,8–8 926,2) лежат в отдельном разделе [benchmarks.md](benchmarks.md#замеры-до-issue-162-декабрь-2026-без-фиксации-размера-бд). Разница отражает не только движок: у всех четырёх включена строгая синхронная репликация, а настройки WAL и checkpoint операторы задают сами. Узкое место — процессор пода с primary: 89 % лимита у CloudNativePG, 73 % у Zalando и 60 % у Percona, а `client_side_limited` равен `False` — генераторы в свой лимит не упираются.
-
-**6. Как операторы ведут себя при плановом `kubectl drain` и что защищает PDB?**  
-У [CloudNativePG](https://github.com/cloudnative-pg/cloudnative-pg) и [Zalando](https://github.com/zalando/postgres-operator) PDB лидера запрещает выселение (`disruptionsAllowed: 0`), поэтому `drain` узла с primary встаёт и требует предварительного switchover; у [Percona](https://github.com/percona/percona-postgresql-operator) (`minAvailable: 1` на три пода) и [StackGres](https://github.com/ongres/stackgres) (`maxUnavailable: 1` отдельным манифестом) eviction разрешён и лидера переключает Patroni. У пулеров бюджет `maxUnavailable: 1` во всех четырёх вариантах: у CloudNativePG и Zalando он добавлен отдельными манифестами, у Percona оператор ставит `minAvailable: 2` из CR, у StackGres PgBouncer работает sidecar под общим PDB. PDB ограничивает только добровольное вытеснение и не участвует в отказе зоны.
-
-**7. Сколько занимают бэкап, PITR-восстановление и расширение PVC на реальном объёме (50 и 100 ГиБ)?**
-
-Расширение PVC до 80 ГиБ проходит онлайн без потери данных и обрыва записи (`probe_failures = 0`): 57,7–113,8 с у CloudNativePG, Zalando и StackGres и 350,2 с со сменой primary у Percona; до 110 ГиБ на БД 100 ГиБ — 51,6–117,3 с без перезапусков, смены primary и неудачных проб. На БД ~50,1 ГиБ полный бэкап в Yandex Object Storage занимает 20–26 мин (у Percona и StackGres повторный бэкап в тот же префикс инкрементальный, +0,002 ГиБ), восстановление primary по PITR — 21–24 мин, готовность реплики клона — 43–62 мин суммарно (22–38 мин после масштабирования). На БД 100,1 ГиБ бэкап занимает 31,5–46,3 мин, primary клона готов через 29,9–36,8 мин, реплика — через 64,8–94,1 мин суммарно, потерь подтверждённых строк нет (`lost_total = 0`, `in_doubt_total = 0`). Ограничения: расширение PVC необратимо, 12 дисков по 80 или 110 ГиБ упираются в квоту зоны и требуют последовательного клонирования, а откат патчей бэкапа пересоздаёт поды данных.
-
-**8. Насколько актуальны версии PostgreSQL и операторов в стенде?**  
-В стенде закреплён PostgreSQL 18.7. CloudNativePG 1.31.0, Percona 3.1.1 и StackGres 1.19.8 работают на 18.7. Отстаёт только Zalando 2.0.3: образ [Spilo](https://github.com/zalando/spilo) (`spilo-18:4.1-p2`) собран с PostgreSQL 18.3, и отдельного тега на 18.7 у вендора нет.
-
-**9. Какие гарантии стенд не проверяет?**  
-Потерю региона и самого диска: бэкап, PITR и восстановление клона на БД 50 ГиБ проверены на живом стенде, но переключение на бэкап в другом регионе и восстановление после отказа диска в живом сценарии не выполнялись. Также не проверяются отказ зоны с control plane и длительная деградация на многочасовом профиле. RPO при отказе железа зоны измеряется в составе `zone-outage` при остановке ВМ зоны. Отказ сети зоны (`zone-partition`) — это проверка потери связи primary с репликами, а не отказ зоны.
