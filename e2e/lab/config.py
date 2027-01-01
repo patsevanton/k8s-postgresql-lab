@@ -119,9 +119,8 @@ class Config:
         "/tmp/k8s-postgresql-lab-node-failure.state"
     )
     # Наполнение БД — предусловие сценариев (issue #162): целевой объём
-    # детерминированного набора e2e.dataset. 50 ГиБ по умолчанию, для #157
-    # передаётся --target-gib 100.
-    database_target_gib: float = 50.0
+    # детерминированного набора e2e.dataset. По умолчанию 100 ГиБ (issue #157).
+    database_target_gib: float = 100.0
     # Проверять предусловие наполненной БД перед сценариями. Pvc-expand и
     # data-prep исключены: диск расширяют до заливки, а data-prep её и делает.
     dataset_check: bool = True

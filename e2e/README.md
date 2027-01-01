@@ -67,7 +67,7 @@ current-context` заканчивается на `-e2e` и что стенд п�
 Перед сценариями (кроме `install`, `data-prep` и `pvc-expand`) `run.py`
 проверяет предусловие наполненной БД (issue #162): в базе должна быть таблица
 `e2e.dataset` с ненулевым числом строк, а `pg_database_size` — не меньше
-`0,95 × --target-gib` (по умолчанию 50 ГиБ, для #157 — 100 ГиБ; переменная
+`0,95 × --target-gib` (по умолчанию 100 ГиБ; переменная
 `E2E_TARGET_GIB`). Фактический размер БД измеряется до сценария и попадает
 в метрики каждого сценария как `database_size_gib` вместе с `threads_configured`,
 `payload_bytes` и `target_gib`. Если предусловие не выполнено, вариант
@@ -310,10 +310,10 @@ primary, чтобы клиент не делил CPU с PostgreSQL. Профил
   `--size 80Gi` или через CR оператора). Результаты живых прогонов — в
   [docs/backups.md](../docs/backups.md).
 - `data-prep` — наполняет `e2e.dataset` детерминированными строками до
-  `--target-gib` (по умолчанию 50 ГиБ): `id bigint primary key` и
+  `--target-gib` (по умолчанию 100 ГиБ): `id bigint primary key` и
   `payload text STORAGE EXTERNAL` из `repeat(md5(id::text), 250)` (8000 байт
   на строку). Вставка идёт батчами по 32 768 строк на primary, затем
-  `ANALYZE` и `CHECKPOINT`. Чтобы 50 ГиБ на сетевом SSD не наполнялись часами,
+  `ANALYZE` и `CHECKPOINT`. Чтобы заливка на сетевом SSD не шла часами,
   таблица создаётся с `autovacuum_enabled = false`, а батчи идут с
   `synchronous_commit = off` и `wal_compression = zstd`. После каждого батча
   сценарий ждёт, пока все реплики применят WAL с лагом не больше 8 МиБ, а
