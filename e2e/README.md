@@ -222,7 +222,7 @@ primary, чтобы клиент не делил CPU с PostgreSQL. Профил
   `inet_server_addr()`, `pg_postmaster_start_time()` и timeline, поэтому в
   отчёт попадают `overlap_seconds` и `acked_on_old_after_promotion` — окно,
   в котором старый primary ещё подтверждал записи после повышения нового.
-  Новых прогонов на БД 50 и 100 ГиБ через пулер пока нет — они нужны по
+  Новых прогонов на БД 100 ГиБ через пулер пока нет — они нужны по
   [issue #171](https://github.com/patsevanton/k8s-postgresql-lab/issues/171).
 - `lag-failover` — ставит `NetworkChaos` `delay` между primary и репликами,
   пишет под нагрузкой, снимает `write_lag`/`flush_lag`/`replay_lag`, затем
@@ -330,8 +330,8 @@ primary, чтобы клиент не делил CPU с PostgreSQL. Профил
   `E2E_DATA_PREP_RESUME=1` прерванная заливка продолжается с `max(id) + 1`,
   если в таблице нет пропусков id, и довыполняет `ANALYZE`/`CHECKPOINT` и
   сбор метрик. На 20 ГиБ данные не помещаются, диск нужен 80–100 ГиБ.
-  Результаты живых прогонов на 50 и 100 ГиБ — в
-  [docs/backups.md](../docs/backups.md#прогон-на-бд-50-гиб).
+  Результаты живого прогона на 100 ГиБ — в
+  [docs/backups.md](../docs/backups.md#прогон-на-бд-100-гиб).
 - `load` — pgbench через пулер: суммарный TPS флота генераторов,
   средняя задержка, p50/p95/p99/p99.9 (худший генератор), число
   failed-транзакций, максимальный лаг репликации за прогон, пики подов и
@@ -382,7 +382,7 @@ primary, чтобы клиент не делил CPU с PostgreSQL. Профил
   `backups.enabled: false` оператор не ставил реконсиляцию на паузу
   (`Progressing=False`), на исходном кластере стоит
   `postgres-operator.crunchydata.com/authorizeBackupRemoval: "true"`.
-  Результаты живых прогонов на 50 и 100 ГиБ — в
+  Результаты живого прогона на 100 ГиБ — в
   [docs/backups.md](../docs/backups.md#прогон-на-бд-100-гиб). Прогоны шли
   строго по одному из-за квоты дисков ([ограничения](../docs/limitations.md));
   после удаления PVC клона CSI-драйвер может оставить unattached-диск на
