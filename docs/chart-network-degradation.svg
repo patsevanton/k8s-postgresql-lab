@@ -1,0 +1,72 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 580" width="1200" height="580" font-family="'Segoe UI', Roboto, Helvetica, Arial, sans-serif" role="img" aria-labelledby="title desc">
+  <title id="title">Деградация сети между primary и репликами</title>
+  <desc id="desc">При задержке 300 мс сравниваются replay lag, окно записи и восстановление CloudNativePG и Zalando. Потерь подтверждённых строк нет.</desc>
+  <rect width="1200" height="580" fill="#f8fafc"/>
+
+  <text x="24" y="44" font-size="29" font-weight="700" fill="#0f172a">Задержка 300 мс между primary и репликами</text>
+  <text x="24" y="72" font-size="15" fill="#475569">NetworkChaos delay, затем удаление primary. Клиентский путь не замедляется.</text>
+
+  <!-- lag panel -->
+  <rect x="24" y="96" width="360" height="390" rx="11" fill="#ffffff" stroke="#dbe3ee"/>
+  <text x="48" y="130" font-size="18" font-weight="700" fill="#0f172a">Максимальный replay_lag</text>
+  <text x="48" y="154" font-size="12" fill="#64748b">Секунды; меньше — лучше.</text>
+
+  <g stroke="#e2e8f0" stroke-width="1">
+    <line x1="150" y1="184" x2="150" y2="390"/>
+    <line x1="220" y1="184" x2="220" y2="390"/>
+    <line x1="290" y1="184" x2="290" y2="390"/>
+  </g>
+  <g font-size="11" fill="#64748b" text-anchor="middle">
+    <text x="150" y="416">0</text>
+    <text x="220" y="416">0,5</text>
+    <text x="290" y="416">1,0 с</text>
+  </g>
+
+  <text x="48" y="236" font-size="14" font-weight="700" fill="#0f172a">cnpg</text>
+  <rect x="150" y="214" width="137.2" height="24" rx="4" fill="#2563eb"/>
+  <text x="295.2" y="232" font-size="13" font-weight="700" fill="#1e40af">0,98</text>
+
+  <text x="48" y="336" font-size="14" font-weight="700" fill="#0f172a">zalando</text>
+  <rect x="150" y="314" width="170.8" height="24" rx="4" fill="#16a34a"/>
+  <text x="328.8" y="332" font-size="13" font-weight="700" fill="#166534">1,22</text>
+
+  <!-- recovery panel -->
+  <rect x="408" y="96" width="768" height="390" rx="11" fill="#ffffff" stroke="#dbe3ee"/>
+  <text x="432" y="130" font-size="18" font-weight="700" fill="#0f172a">Окно записи и восстановление</text>
+  <text x="432" y="154" font-size="12" fill="#64748b">Секунды; меньше — лучше.</text>
+  <rect x="432" y="172" width="14" height="14" rx="3" fill="#f97316"/>
+  <text x="454" y="184" font-size="12" fill="#475569">окно записи</text>
+  <rect x="584" y="172" width="14" height="14" rx="3" fill="#64748b"/>
+  <text x="606" y="184" font-size="12" fill="#475569">восстановление</text>
+
+  <g stroke="#e2e8f0" stroke-width="1">
+    <line x1="620" y1="196" x2="620" y2="390"/>
+    <line x1="686" y1="196" x2="686" y2="390"/>
+    <line x1="752" y1="196" x2="752" y2="390"/>
+    <line x1="818" y1="196" x2="818" y2="390"/>
+    <line x1="884" y1="196" x2="884" y2="390"/>
+  </g>
+  <g font-size="11" fill="#64748b" text-anchor="middle">
+    <text x="620" y="416">0</text>
+    <text x="686" y="416">30</text>
+    <text x="752" y="416">60</text>
+    <text x="818" y="416">90</text>
+    <text x="884" y="416">120 с</text>
+  </g>
+
+  <text x="432" y="236" font-size="14" font-weight="700" fill="#0f172a">cnpg</text>
+  <rect x="620" y="212" width="112.9" height="20" rx="4" fill="#f97316"/>
+  <text x="740.9" y="228" font-size="12.5" font-weight="700" fill="#c2410c">51,3</text>
+  <rect x="620" y="240" width="279.6" height="20" rx="4" fill="#64748b"/>
+  <text x="907.6" y="256" font-size="12.5" font-weight="700" fill="#475569">127,1</text>
+
+  <text x="432" y="336" font-size="14" font-weight="700" fill="#0f172a">zalando</text>
+  <rect x="620" y="312" width="55" height="20" rx="4" fill="#f97316"/>
+  <text x="683" y="328" font-size="12.5" font-weight="700" fill="#c2410c">25,0</text>
+  <rect x="620" y="340" width="105.8" height="20" rx="4" fill="#64748b"/>
+  <text x="733.8" y="356" font-size="12.5" font-weight="700" fill="#475569">48,1</text>
+
+  <rect x="24" y="502" width="1152" height="38" rx="8" fill="#f0fdf4" stroke="#86efac"/>
+  <text x="600" y="527" font-size="14" font-weight="700" fill="#166534" text-anchor="middle">Потерь подтверждённых строк нет · у zalando 41 ошибка read_only · порог Patroni 1 MiB не превышен</text>
+  <text x="24" y="566" font-size="12" fill="#64748b">Источник: docs/failover.md, «Деградация сети и отставание реплик». Для отказа повышения Patroni нужен больший лаг или потери пакетов.</text>
+</svg>
