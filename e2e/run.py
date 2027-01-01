@@ -37,7 +37,6 @@ from __future__ import annotations
 
 import argparse
 import json
-import os
 import sys
 import threading
 import time
@@ -51,7 +50,7 @@ sys.path.insert(0, str(E2E_DIR))
 from lab.backup import BackupError, BackupScenario  # noqa: E402
 from lab.cluster import Kubectl, KubectlError  # noqa: E402
 from lab.config import Config  # noqa: E402
-from lab.dataset import DEFAULT_TARGET_GIB, DatasetScenario  # noqa: E402
+from lab.dataset import DatasetScenario  # noqa: E402
 from lab.load import LoadClient, resolved_protocol  # noqa: E402
 from lab.pg import (  # noqa: E402
     CONNECTIONS_SQL,
@@ -112,6 +111,110 @@ def preflight_stand(config: Config) -> None:
     assert_e2e_context(config.kubeconfig)
 
 
+def database_size_bytes(variant) -> int:
+    """Фактический размер текущей БД PostgreSQL в байтах (issue #162)."""
+
+    raw = variant.psql(
+        "SELECT pg_database_size(current_database())",
+        database=variant.database,
+    ).strip()
+    return int(raw or 0)
+
+
+def database_size_gib(variant) -> float | None:
+    try:
+        return round(database_size_bytes(variant) / 1024**3, 2)
+    except (KubectlError, TimeoutError, ValueError):
+        return None
+
+
+def dataset_preflight(variant, config: Config) -> tuple[bool, dict[str, Any]]:
+    """Проверяет, что сценарий запускается на наполненной e2e.dataset БД.
+
+    Объём параметризуется `--target-gib` (по умолчанию 50 ГиБ, для issue
+    #157 — 100 ГиБ). Пустая или недонаполненная база — причина не запускать
+    сценарий: иначе замеры несравнимы и отчёт смешивает разные условия.
+    """
+
+    metrics: dict[str, Any] = {
+        "target_gib": config.database_target_gib,
+        "database_size_gib": None,
+        "dataset_present": False,
+    }
+    try:
+        size_bytes = database_size_bytes(variant)
+        size_gib = round(size_bytes / 1024**3, 2)
+        metrics["database_size_bytes"] = size_bytes
+        metrics["database_size_gib"] = size_gib
+        raw = variant.psql(
+            "SELECT CASE WHEN to_regclass('e2e.dataset') IS NULL THEN '{}' "
+            "ELSE (SELECT CAST(json_build_object("
+            "'rows', GREATEST(CAST(reltuples AS bigint), 0), "
+            "'bytes', pg_total_relation_size(oid)) AS text) "
+            "FROM pg_class WHERE oid = to_regclass('e2e.dataset')) END",
+            database=variant.database,
+        ).strip()
+        info = json.loads(raw or "{}")
+        present = bool(info)
+        metrics["dataset_present"] = present
+        metrics["dataset_estimated_rows"] = int(info.get("rows") or 0)
+        metrics["dataset_total_gib"] = round(
+            int(info.get("bytes") or 0) / 1024**3, 2
+        )
+    except (KubectlError, TimeoutError, ValueError, json.JSONDecodeError) as exc:
+        metrics["error"] = str(exc)[:300]
+        return False, metrics
+    threshold = config.database_target_gib * 0.95
+    metrics["threshold_gib"] = round(threshold, 2)
+    ok = (
+        present
+        and size_gib >= threshold
+        and metrics["dataset_estimated_rows"] > 0
+    )
+    return ok, metrics
+
+
+def enforce_dataset_precondition(
+    variants: list, config: Config, report: RunReport
+) -> set[str]:
+    """Записывает размер БД в отчёт и отсекает сценарии на пустой базе (#162)."""
+
+    blocked: set[str] = set()
+    if not config.dataset_check:
+        return blocked
+    for variant in variants:
+        ok, metrics = dataset_preflight(variant, config)
+        report.set_database_size(variant.key, metrics.get("database_size_gib"))
+        if ok:
+            print(
+                f"[{variant.key}] база наполнена: "
+                f"{metrics['database_size_gib']} ГиБ "
+                f"(цель {config.database_target_gib:g})",
+                flush=True,
+            )
+            continue
+        blocked.add(variant.key)
+        report.add_scenario(
+            variant.key,
+            "dataset",
+            "fail",
+            metrics=metrics,
+            note=(
+                "предусловие не выполнено: e2e.dataset отсутствует или БД "
+                f"меньше {config.database_target_gib * 0.95:.2f} ГиБ; выполните "
+                f"run.py data-prep --variants {variant.name} "
+                f"--target-gib {config.database_target_gib:g} (issue #162)"
+            ),
+        )
+        print(
+            f"[{variant.key}] предусловие БД не выполнено: "
+            f"{metrics.get('database_size_gib')} ГиБ, "
+            f"dataset_present={metrics.get('dataset_present')}",
+            file=sys.stderr,
+        )
+    return blocked
+
+
 def zone_outage_state(config: Config) -> dict[str, Any] | None:
     path = config.zone_outage_state_file
     if not path.exists():
@@ -135,6 +238,72 @@ def clear_zone_outage_state(config: Config) -> None:
         config.zone_outage_state_file.unlink()
     except FileNotFoundError:
         pass
+
+
+def node_failure_state(config: Config) -> dict[str, Any] | None:
+    path = config.node_failure_state_file
+    if not path.exists():
+        return None
+    try:
+        return json.loads(path.read_text())
+    except (OSError, json.JSONDecodeError) as exc:
+        raise StandError(f"не удалось прочитать {path}: {exc}") from exc
+
+
+def write_node_failure_state(config: Config, state: dict[str, Any]) -> None:
+    path = config.node_failure_state_file
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_name(f"{path.name}.tmp")
+    tmp.write_text(json.dumps(state, ensure_ascii=False, indent=2))
+    tmp.replace(path)
+
+
+def clear_node_failure_state(config: Config) -> None:
+    try:
+        config.node_failure_state_file.unlink()
+    except FileNotFoundError:
+        pass
+
+
+def recover_node_failure(config: Config) -> int:
+    """Возвращает остановленный в node-failure узел после прерванного прогона."""
+
+    try:
+        state = node_failure_state(config)
+    except StandError as exc:
+        print(f"[recover] {exc}", file=sys.stderr)
+        return 1
+    if state is None:
+        return 0
+    if state.get("cluster_name") != config.cluster_name:
+        print(
+            f"[recover] state относится к кластеру {state.get('cluster_name')!r}, "
+            f"а не {config.cluster_name!r}: проверьте файл "
+            f"{config.node_failure_state_file}",
+            file=sys.stderr,
+        )
+        return 1
+    instance = str(state.get("instance_id") or "")
+    yc_profile = config.yc_profile or state.get("yc_profile")
+    stand = Stand(cluster_name=config.cluster_name, yc_profile=yc_profile)
+    try:
+        if instance:
+            print(f"[recover] start instance {instance}", flush=True)
+            stand.node_start(instance)
+        if state.get("auto_repair_disabled"):
+            stand.set_auto_repair(True)
+    except StandError as exc:
+        print(
+            f"[recover] узел не вернулся, state оставлен для повтора: {exc}",
+            file=sys.stderr,
+        )
+        return 1
+    clear_node_failure_state(config)
+    print(
+        f"[recover] узел {state.get('node')}: ВМ запущена, state удалён",
+        flush=True,
+    )
+    return 0
 
 
 def recover_zone_outage(config: Config) -> int:
@@ -1046,7 +1215,13 @@ def _zone_outage(variant, report: RunReport, config: Config, zone: str) -> None:
     """
 
     name = variant.name
-    metrics: dict[str, Any] = {"zone": zone}
+    metrics: dict[str, Any] = {
+        "zone": zone,
+        "threads_configured": config.threads,
+        "payload_bytes": config.payload_bytes,
+        "client_path": "service",
+        "target_gib": config.database_target_gib,
+    }
     invariants: dict[str, bool] = {}
     kubectl = variant.kubectl
 
@@ -1425,6 +1600,7 @@ def _zone_outage(variant, report: RunReport, config: Config, zone: str) -> None:
         healthy = False
     invariants["cluster_healthy"] = healthy
     metrics["t_healthy_s"] = round(time.monotonic() - returned, 2)
+    metrics["t_healthy_from_stop_s"] = round(time.monotonic() - started, 2)
     metrics["pending_after"] = pending_pods(kubectl, name)
     invariants["pods_not_pending"] = not metrics["pending_after"]
     metrics["spread_after"] = spread_rows(kubectl, variant)
@@ -1472,6 +1648,547 @@ def _zone_outage(variant, report: RunReport, config: Config, zone: str) -> None:
         metrics=metrics,
         invariants=invariants,
         note=note,
+    )
+
+
+def _node_conditions(kubectl: Kubectl, node_name: str) -> dict[str, str]:
+    try:
+        node = kubectl.node(node_name)
+    except (KubectlError, TimeoutError):
+        return {}
+    conditions: dict[str, str] = {}
+    for item in (node.raw.get("status") or {}).get("conditions") or []:
+        conditions[str(item.get("type") or "")] = str(item.get("status") or "")
+    return conditions
+
+
+def _unknown_container_pods(kubectl: Kubectl, prefix: str) -> list[str]:
+    """Поды варианта с ContainerStatusUnknown/Unknown после возврата узла."""
+
+    result: list[str] = []
+    try:
+        pods = kubectl.pods()
+    except (KubectlError, TimeoutError):
+        return result
+    for pod in pods:
+        if not pod.name.startswith(prefix):
+            continue
+        status = pod.raw.get("status") or {}
+        phase = str(status.get("phase") or "")
+        unknown = phase == "Unknown"
+        for container in (status.get("containerStatuses") or []) + (
+            status.get("initContainerStatuses") or []
+        ):
+            waiting = (container.get("state") or {}).get("waiting") or {}
+            if waiting.get("reason") == "ContainerStatusUnknown":
+                unknown = True
+        if unknown:
+            result.append(pod.name)
+    return sorted(result)
+
+
+def _cleanup_node_failure(
+    variant, node_name: str, metrics: dict[str, Any]
+) -> None:
+    """Чистит ContainerStatusUnknown-поды и зависшие taint-и, фиксируя в отчёте."""
+
+    kubectl = variant.kubectl
+    unknown_before = _unknown_container_pods(kubectl, variant.name)
+    deleted: list[str] = []
+    for pod in unknown_before:
+        try:
+            kubectl.delete_pod(pod, wait=False)
+            deleted.append(pod)
+        except (KubectlError, TimeoutError):
+            pass
+    taints = []
+    try:
+        node = kubectl.node(node_name)
+        taints = list((node.raw.get("spec") or {}).get("taints") or [])
+    except (KubectlError, TimeoutError):
+        pass
+    stuck_taints = [
+        f"{item.get('key')}:{item.get('effect')}"
+        for item in taints
+        if str(item.get("key") or "").startswith("node.kubernetes.io/")
+    ]
+    removed_taints: list[str] = []
+    for item in taints:
+        key = str(item.get("key") or "")
+        effect = str(item.get("effect") or "")
+        if not key.startswith("node.kubernetes.io/"):
+            continue
+        try:
+            kubectl.run(
+                ["taint", "nodes", node_name, f"{key}:{effect}-"],
+                check=False,
+                timeout=30,
+            )
+            removed_taints.append(f"{key}:{effect}")
+        except (KubectlError, TimeoutError):
+            pass
+    time.sleep(2)
+    unknown_after = _unknown_container_pods(kubectl, variant.name)
+    metrics["manual_cleanup"] = {
+        "unknown_pods_before": unknown_before,
+        "unknown_pods_deleted": deleted,
+        "unknown_pods_after": unknown_after,
+        "stuck_taints_before": stuck_taints,
+        "taints_removed": removed_taints,
+    }
+
+
+def node_failure(
+    variant, report: RunReport, config: Config, zone: str = "", node: str = ""
+) -> None:
+    """Обёртка: сбой сценария попадает в отчёт, а не роняет прогон."""
+
+    try:
+        _node_failure(variant, report, config, zone=zone, node=node)
+    except Exception as exc:  # noqa: BLE001 - отчёт важнее трейса
+        report.add_scenario(
+            variant.key,
+            "node_failure",
+            "fail",
+            metrics={
+                "zone": zone,
+                "node": node,
+                "error": f"{type(exc).__name__}: {exc}"[:500],
+            },
+        )
+
+
+def _node_failure(
+    variant, report: RunReport, config: Config, *, zone: str, node: str
+) -> None:
+    """Отказ одного узла через yc compute instance stop (issue #164).
+
+    В отличие от zone-outage останавливается одна ВМ, а второй узел той же
+    зоны остаётся жив: поды с зональными PVC могут переехать на него. ВМ
+    удерживается выключенной окно `node_failure_seconds`; если платформа
+    Managed Kubernetes поднимает её сама, это считается `platform_restarts` и
+    `t_vm_return_s`, а не «возвратом того же узла». Сценарий измеряет
+    STOPPED/NotReady/Unknown/Ready, переезд подов внутри зоны, Multi-Attach,
+    смену primary/sync, кворум, RPO под нагрузкой и ручную чистку.
+    """
+
+    name = variant.name
+    kubectl = variant.kubectl
+    metrics: dict[str, Any] = {
+        "zone": zone,
+        "node": node,
+        "threads_configured": config.threads,
+        "payload_bytes": config.payload_bytes,
+        "client_path": "service",
+        "target_gib": config.database_target_gib,
+    }
+    invariants: dict[str, bool] = {}
+
+    try:
+        assert_owned(config.cluster_name)
+        leftover = node_failure_state(config)
+    except StandError as exc:
+        report.add_scenario(
+            variant.key, "node_failure", "invalid", metrics={"error": str(exc)[:300]}
+        )
+        return
+    if leftover is not None:
+        report.add_scenario(
+            variant.key,
+            "node_failure",
+            "invalid",
+            metrics={
+                **metrics,
+                "state_file": str(config.node_failure_state_file),
+                "leftover_node": leftover.get("node"),
+                "leftover_instance": leftover.get("instance_id"),
+            },
+            note="есть состояние прерванного node-failure: сначала выполните python3 run.py recover",
+        )
+        return
+
+    nodes = kubectl.nodes()
+    by_name = {item.name: item for item in nodes}
+    spread = spread_rows(kubectl, variant)
+    metrics["spread_before"] = spread
+    pod_nodes = {row["pod"]: row for row in spread}
+    primary = variant.primary_pod()
+    metrics["old_primary"] = primary
+    target_node = node
+    if not target_node:
+        if zone:
+            candidates = [
+                item.name for item in nodes if kubectl.node_zone(item) == zone
+            ]
+        else:
+            candidates = [item.name for item in nodes]
+        if not candidates:
+            report.add_scenario(
+                variant.key,
+                "node_failure",
+                "invalid",
+                metrics={**metrics, "error": f"нет узлов для zone={zone or 'any'}"},
+            )
+            return
+        # По умолчанию — узел с primary варианта: тогда проверяется и
+        # переезд пода с зональным PVC, и смена primary. Если primary в зоне
+        # не входит в кандидаты, берём любой узел с подом варианта.
+        primary_row = pod_nodes.get(primary) or {}
+        primary_node = primary_row.get("node") or ""
+        if primary_node in candidates:
+            target_node = primary_node
+        else:
+            with_pod = [
+                item for item in candidates
+                if any(row.get("node") == item for row in spread)
+            ]
+            target_node = (with_pod or candidates)[0]
+    if target_node not in by_name:
+        report.add_scenario(
+            variant.key,
+            "node_failure",
+            "invalid",
+            metrics={**metrics, "error": f"узел {target_node} не найден"},
+        )
+        return
+    target_zone = kubectl.node_zone(target_node)
+    metrics["node"] = target_node
+    metrics["zone"] = target_zone
+    zone_nodes = [
+        item.name for item in nodes if kubectl.node_zone(item) == target_zone
+    ]
+    metrics["zone_nodes"] = zone_nodes
+    invariants["second_node_in_zone"] = len(zone_nodes) >= 2
+    if not invariants["second_node_in_zone"]:
+        report.add_scenario(
+            variant.key,
+            "node_failure",
+            "invalid",
+            metrics=metrics,
+            invariants=invariants,
+            note="в зоне нет второго узла: отказ узла не отличить от отказа зоны",
+        )
+        return
+    try:
+        instance_id = kubectl.node_instance_id(target_node)
+    except (KubectlError, TimeoutError) as exc:
+        report.add_scenario(
+            variant.key,
+            "node_failure",
+            "invalid",
+            metrics={**metrics, "error": str(exc)[:300]},
+        )
+        return
+    metrics["instance_id"] = instance_id
+    pods_on_node_before = kubectl.pods_on_node(target_node)
+    metrics["pods_on_node_before"] = pods_on_node_before
+    separation = variant.sync_zone_report()
+    metrics["sync_before"] = separation
+    invariants["preflight_sync"] = bool(separation.get("separated"))
+    metrics["quorum_before"] = variant.health().to_dict()
+
+    stand = Stand(cluster_name=config.cluster_name, yc_profile=config.yc_profile)
+    try:
+        variant.psql("CREATE SCHEMA IF NOT EXISTS e2e", database=variant.database)
+        variant.psql(
+            "CREATE TABLE IF NOT EXISTS e2e.writer ("
+            "thread int not null, seq bigint not null, payload text, "
+            "ts timestamptz default now(), primary key (thread, seq))",
+            database=variant.database,
+        )
+        variant.psql("TRUNCATE e2e.writer", database=variant.database)
+        variant.psql(
+            "CREATE TABLE IF NOT EXISTS e2e.node_probe ("
+            "ts timestamptz not null default clock_timestamp())",
+            database=variant.database,
+        )
+        for table in ("e2e.writer", "e2e.node_probe"):
+            variant.psql(
+                f"GRANT ALL ON TABLE {table} TO {variant.user}",
+                database=variant.database,
+            )
+        variant.psql(
+            f"GRANT USAGE, CREATE ON SCHEMA e2e TO {variant.user}",
+            database=variant.database,
+        )
+    except (KubectlError, TimeoutError) as exc:
+        metrics["probe_error"] = str(exc)[:300]
+
+    other_nodes = [item.name for item in nodes if item.name != target_node]
+    writer_node = next(
+        (item for item in other_nodes if kubectl.node_zone(item) != target_zone),
+        other_nodes[0] if other_nodes else None,
+    )
+    metrics["writer_node"] = writer_node
+    workload = ClientWorkload(
+        kubectl,
+        variant.client_config(
+            threads=config.threads,
+            payload_bytes=config.payload_bytes,
+            write_seconds=int(
+                config.node_failure_seconds + config.recovery_timeout + 300
+            ),
+            node_name=writer_node,
+        ),
+    )
+    workload.create()
+    time.sleep(config.warmup_seconds)
+    metrics["lag_before"] = lag_snapshot(variant)
+
+    state = {
+        "cluster_name": config.cluster_name,
+        "yc_profile": config.yc_profile,
+        "namespace": config.namespace,
+        "node": target_node,
+        "zone": target_zone,
+        "instance_id": instance_id,
+        "auto_repair_disabled": False,
+        "started_at": utc_now(),
+    }
+    try:
+        write_node_failure_state(config, state)
+    except OSError as exc:
+        workload.stop()
+        workload.delete()
+        report.add_scenario(
+            variant.key,
+            "node_failure",
+            "invalid",
+            metrics={**metrics, "state_error": str(exc)[:300]},
+            note="не удалось записать state node-failure",
+        )
+        return
+
+    started = time.monotonic()
+    t_stopped: float | None = None
+    t_not_ready: float | None = None
+    t_unknown: float | None = None
+    t_vm_return: float | None = None
+    t_write_failure: float | None = None
+    t_write_recovered: float | None = None
+    platform_restarts = 0
+    write_errors = 0
+    pending_seen: set[str] = set()
+    last_write_error = ""
+
+    def sample_conditions() -> None:
+        nonlocal t_not_ready, t_unknown
+        conditions = _node_conditions(kubectl, target_node)
+        ready = conditions.get("Ready")
+        elapsed = round(time.monotonic() - started, 2)
+        if ready == "False" and t_not_ready is None:
+            t_not_ready = elapsed
+        if ready == "Unknown" and t_unknown is None:
+            t_unknown = elapsed
+
+    last_hold_stop = 0.0
+
+    def stop_if_platform_returned() -> None:
+        nonlocal platform_restarts, t_vm_return, last_hold_stop
+        try:
+            status = stand.node_status(instance_id)
+        except StandError as exc:
+            metrics.setdefault("hold_errors", []).append(str(exc)[:200])
+            return
+        if status not in {"RUNNING", "STARTING"}:
+            return
+        # stop асинхронный: статус ещё несколько секунд остаётся RUNNING,
+        # поэтому повторяем stop и считаем возврат не чаще раза в 20 с.
+        if time.monotonic() - last_hold_stop < 20:
+            return
+        last_hold_stop = time.monotonic()
+        if t_vm_return is None:
+            t_vm_return = round(time.monotonic() - started, 2)
+        platform_restarts += 1
+        print(
+            f"[{name}] node-failure: платформа подняла {instance_id} ({status}), "
+            "останавливаю снова для удержания окна",
+            flush=True,
+        )
+        try:
+            stand.node_stop(instance_id, wait=False)
+        except StandError as exc:
+            metrics.setdefault("hold_errors", []).append(str(exc)[:200])
+
+    try:
+        print(
+            f"[{name}] node-failure: stop {target_node} ({instance_id}) в зоне "
+            f"{target_zone}, окно {config.node_failure_seconds:.0f}с",
+            flush=True,
+        )
+        stand.node_stop(instance_id, wait=False)
+        deadline = started + config.node_failure_seconds
+        while time.monotonic() < deadline:
+            sample_conditions()
+            if t_stopped is None:
+                try:
+                    if stand.node_status(instance_id) == "STOPPED":
+                        t_stopped = round(time.monotonic() - started, 2)
+                except StandError as exc:
+                    metrics.setdefault("hold_errors", []).append(str(exc)[:200])
+            else:
+                stop_if_platform_returned()
+            try:
+                service_probe(
+                    variant, sql="INSERT INTO e2e.node_probe DEFAULT VALUES", timeout=10
+                )
+            except (KubectlError, TimeoutError) as exc:
+                write_errors += 1
+                last_write_error = str(exc)[:300]
+                if t_write_failure is None:
+                    t_write_failure = round(time.monotonic() - started, 2)
+            else:
+                if t_write_failure is not None and t_write_recovered is None:
+                    t_write_recovered = round(time.monotonic() - started, 2)
+            for pod_name in pending_pods(kubectl, name):
+                pending_seen.add(pod_name)
+            time.sleep(2)
+        metrics["t_nodes_stopped_s"] = t_stopped
+        metrics["t_not_ready_s"] = t_not_ready
+        metrics["t_unknown_s"] = t_unknown
+        metrics["t_vm_return_s"] = t_vm_return
+        metrics["platform_restarts"] = platform_restarts
+        metrics["pending_during"] = sorted(pending_seen)
+    finally:
+        # Возврат узла обязателен при любой ошибке или Ctrl-C.
+        try:
+            print(f"[{name}] node-failure: start instance {instance_id}", flush=True)
+            stand.node_start(instance_id)
+        except StandError as exc:
+            metrics.setdefault("start_errors", []).append(str(exc)[:200])
+        if not metrics.get("start_errors"):
+            clear_node_failure_state(config)
+        else:
+            metrics["recover_required"] = str(config.node_failure_state_file)
+
+    returned = time.monotonic()
+    metrics["t_write_failed_s"] = t_write_failure
+    metrics["t_write_resumed_s"] = t_write_recovered
+    metrics["write_errors"] = write_errors
+    if last_write_error:
+        metrics["write_error"] = last_write_error
+    invariants["write_resumed"] = (
+        t_write_failure is None or t_write_recovered is not None
+    )
+
+    nodes_returned = True
+    try:
+        kubectl.wait_node_ready(target_node, timeout=config.recovery_timeout * 2)
+    except TimeoutError:
+        nodes_returned = False
+    invariants["nodes_returned"] = nodes_returned
+    metrics["t_ready_s"] = round(time.monotonic() - started, 2)
+    metrics["t_ready_after_return_s"] = round(time.monotonic() - returned, 2)
+
+    healthy = True
+    try:
+        variant.wait_healthy(timeout=config.recovery_timeout * 3)
+    except TimeoutError:
+        healthy = False
+    invariants["cluster_healthy"] = healthy
+    metrics["t_healthy_s"] = round(time.monotonic() - returned, 2)
+    metrics["t_healthy_from_stop_s"] = round(time.monotonic() - started, 2)
+
+    # Чистим ContainerStatusUnknown-поды и зависшие taint-и после возврата.
+    _cleanup_node_failure(variant, target_node, metrics)
+    pods_not_pending = True
+    try:
+        variant.wait_healthy(timeout=config.recovery_timeout)
+    except TimeoutError:
+        pods_not_pending = False
+    metrics["pending_after"] = pending_pods(kubectl, name)
+    invariants["pods_not_pending"] = pods_not_pending and not metrics["pending_after"]
+    metrics["t_pods_ready_s"] = round(time.monotonic() - returned, 2)
+    metrics["t_pods_ready_from_stop_s"] = round(time.monotonic() - started, 2)
+
+    try:
+        new_primary = variant.primary_pod()
+    except (KubectlError, TimeoutError):
+        new_primary = None
+    metrics["new_primary"] = new_primary
+    metrics["primary_changed"] = new_primary is not None and new_primary != primary
+    invariants["single_primary"] = not variant.split_brain()
+    after_report = variant.sync_zone_report()
+    metrics["sync_after"] = after_report
+    invariants["sync_quorum"] = len(after_report.get("sync_pods") or []) == (
+        variant.expected_synchronous
+    )
+    invariants["sync_separated"] = bool(after_report.get("separated"))
+    try:
+        health = variant.health().to_dict()
+    except (KubectlError, TimeoutError):
+        health = {}
+    metrics["health_after"] = health
+    invariants["replicas_rejoined"] = (
+        int((health or {}).get("streaming_replicas") or 0)
+        >= variant.expected_replicas
+    )
+
+    spread_after = spread_rows(kubectl, variant)
+    metrics["spread_after"] = spread_after
+    moved = []
+    for row in spread_after:
+        before = pod_nodes.get(row["pod"])
+        if before and before.get("node") != row.get("node"):
+            moved.append(
+                {
+                    "pod": row["pod"],
+                    "from_node": before.get("node"),
+                    "to_node": row.get("node"),
+                    "from_zone": before.get("zone"),
+                    "to_zone": row.get("zone"),
+                    "same_zone": before.get("zone") == row.get("zone"),
+                }
+            )
+    metrics["pods_moved"] = moved
+    metrics["pods_moved_within_zone"] = [
+        item for item in moved if item["same_zone"]
+    ]
+
+    from lab.events import scenario_events
+
+    events_after = scenario_events(
+        kubectl,
+        [name],
+        since_epoch=time.time() - (time.monotonic() - started) - 5,
+    )
+    metrics["events"] = events_after
+    multi_attach = [
+        item for item in events_after
+        if "multi-attach" in json.dumps(item, ensure_ascii=False).lower()
+    ]
+    metrics["multi_attach_events"] = multi_attach
+
+    workload.stop()
+    try:
+        workload.wait_finished(timeout=config.recovery_timeout)
+    except TimeoutError:
+        pass
+    summary = workload.summary()
+    workload.delete()
+    present, present_error = read_present_seqs(variant)
+    from lab.rpo import compute_loss
+
+    loss = compute_loss(summary.confirmed, present, summary.errors)
+    metrics["rpo"] = loss.to_dict()
+    invariants["present_read"] = bool(present)
+    if present_error:
+        metrics["present_error"] = present_error
+    invariants["rpo_zero"] = loss.confirmed_total > 0 and loss.lost_total == 0
+    metrics["duration_s"] = round(time.monotonic() - started, 1)
+
+    report.add_scenario(
+        variant.key,
+        "node_failure",
+        "pass" if all(invariants.values()) else "fail",
+        metrics=metrics,
+        invariants=invariants,
+        note=(
+            "ВМ узла удерживалась выключенной окно node-failure; "
+            f"платформа поднимала её {platform_restarts} раз"
+            if platform_restarts
+            else "ВМ узла вернулась после возврата сценарием"
+        ),
     )
 
 
@@ -2246,6 +2963,7 @@ def backup(variant, report: RunReport, config: Config) -> None:
         return
     if error:
         metrics["error"] = error[:500]
+    metrics.setdefault("target_gib", config.database_target_gib)
     report.add_scenario(
         variant.key,
         "backup",
@@ -2495,6 +3213,8 @@ def rpo(variant, report: RunReport, config: Config) -> None:
             "writer_markers": "ok" if markers_ok else "missing",
             "threads_configured": config.threads,
             "payload_bytes": config.payload_bytes,
+            "client_path": "service",
+            "target_gib": config.database_target_gib,
             "confirmed_per_s": (
                 round(confirmed_total / write_duration, 1)
                 if write_duration and write_duration > 0
@@ -2666,7 +3386,14 @@ def pool_failover(variant, report: RunReport, config: Config, mode: str) -> None
     workload.create()
     time.sleep(config.warmup_seconds)
 
-    metrics: dict[str, Any] = {"mode": mode, "host": host}
+    metrics: dict[str, Any] = {
+        "mode": mode,
+        "host": host,
+        "threads_configured": min(4, config.threads),
+        "payload_bytes": config.payload_bytes,
+        "client_path": "pgbouncer",
+        "target_gib": config.database_target_gib,
+    }
     invariants: dict[str, bool] = {}
     old = variant.primary_pod()
     started = time.monotonic()
@@ -3163,6 +3890,8 @@ def main() -> int:
             "sync-commit",
             "rpo",
             "zone-outage",
+            "node-failure",
+            "node-stop",
             "recover",
             "lag-failover",
             "soak",
@@ -3183,7 +3912,12 @@ def main() -> int:
     parser.add_argument(
         "--zone",
         default="",
-        help="зона для zone-outage, например ru-central1-a",
+        help="зона для zone-outage или node-failure, например ru-central1-a",
+    )
+    parser.add_argument(
+        "--node",
+        default="",
+        help="узел Kubernetes для node-failure (по умолчанию узел с primary варианта)",
     )
     parser.add_argument(
         "--pool-mode",
@@ -3279,8 +4013,8 @@ def main() -> int:
     parser.add_argument(
         "--target-gib",
         type=float,
-        default=DEFAULT_TARGET_GIB,
-        help="объём БД для data-prep в ГиБ (issue #123, по умолчанию 50)",
+        default=0.0,
+        help="целевой объём e2e.dataset в ГиБ (по умолчанию E2E_TARGET_GIB или 50)",
     )
     parser.add_argument(
         "--restore-size",
@@ -3296,6 +4030,8 @@ def main() -> int:
     args = parser.parse_args()
 
     config = Config.from_env()
+    if args.target_gib > 0:
+        config = replace(config, database_target_gib=args.target_gib)
     if args.cnpg_plugin:
         config = replace(config, cnpg_plugin=args.cnpg_plugin)
     if args.restore_size:
@@ -3348,7 +4084,14 @@ def main() -> int:
         parser.error(str(exc))
 
     if args.command == "recover":
-        return recover_zone_outage(config)
+        zone_rc = recover_zone_outage(config)
+        node_rc = recover_node_failure(config)
+        if zone_rc == 0 and node_rc == 0 and not (
+            config.zone_outage_state_file.exists()
+            or config.node_failure_state_file.exists()
+        ):
+            print("[recover] состояний нет: возвращать нечего", flush=True)
+        return max(zone_rc, node_rc)
 
     selected_variants = tuple(selected or config.variants)
     if (
@@ -3374,7 +4117,15 @@ def main() -> int:
             "cluster_name": config.cluster_name,
             "variants": list(selected or config.variants),
             "copies": list(copy_names),
+            "target_gib": config.database_target_gib,
+            "threads_configured": config.threads,
+            "payload_bytes": config.payload_bytes,
         }
+    )
+    report.set_conditions(
+        threads_configured=config.threads,
+        payload_bytes=config.payload_bytes,
+        target_gib=config.database_target_gib,
     )
     kubectls = {name: kube(cfg) for name, cfg in configs.items()}
     variants_by_copy = {
@@ -3435,6 +4186,16 @@ def main() -> int:
                 print(f"[{variant.key}] wait ready")
                 variant.wait_ready()
 
+    dataset_exempt = {"install", "data-prep", "pvc-expand"}
+    if args.command not in dataset_exempt:
+        blocked = enforce_dataset_precondition(variants, config, report)
+        if blocked:
+            for group in variants_by_copy.values():
+                for key in list(group):
+                    if group[key].key in blocked:
+                        del group[key]
+            variants = [variant for variant in variants if variant.key not in blocked]
+
     if args.command in {"collect", "all", "coexistence"}:
         for copy in copy_names:
             for variant in variants_by_copy[copy].values():
@@ -3471,6 +4232,16 @@ def main() -> int:
             parser.error("zone-outage: укажите --zone, например ru-central1-a")
         for variant in variants:
             zone_outage(variant, report, config, args.zone)
+
+    if args.command in {"node-failure", "node-stop"}:
+        for variant in variants:
+            node_failure(
+                variant,
+                report,
+                config,
+                zone=args.zone,
+                node=args.node,
+            )
 
     if args.command == "lag-failover":
         for variant in variants:
@@ -3554,6 +4325,10 @@ def main() -> int:
             ).run()
             if error:
                 metrics["error"] = error[:500]
+            metrics.setdefault("target_gib", config.database_target_gib)
+            size_gib = database_size_gib(variant)
+            if size_gib is not None:
+                metrics.setdefault("database_size_gib", size_gib)
             report.add_scenario(
                 variant.key,
                 "pvc_expand",
@@ -3570,14 +4345,15 @@ def main() -> int:
         for variant in variants:
             print(
                 f"[{variant.key}] data-prep: наполняю e2e.dataset до "
-                f"{args.target_gib:g} ГиБ",
+                f"{config.database_target_gib:g} ГиБ",
                 flush=True,
             )
             metrics, invariants, error = DatasetScenario(
-                variant, config, target_gib=args.target_gib
+                variant, config, target_gib=config.database_target_gib
             ).run()
             if error:
                 metrics["error"] = error[:500]
+            metrics.setdefault("target_gib", config.database_target_gib)
             report.add_scenario(
                 variant.key,
                 "data_prep",

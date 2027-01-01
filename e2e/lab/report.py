@@ -48,9 +48,22 @@ class VariantReport:
 class RunReport:
     run: dict[str, Any] = field(default_factory=dict)
     variants: dict[str, VariantReport] = field(default_factory=dict)
+    # Фактический размер БД по варианту: подставляется в метрики каждого
+    # сценария (issue #162), чтобы сравнивать замеры на одной базе.
+    database_sizes_gib: dict[str, float] = field(default_factory=dict)
+    # Общие условия прогона (потоки, payload, целевой объём БД): попадают в
+    # метрики каждого сценария, если сценарий не задал своё значение.
+    conditions: dict[str, Any] = field(default_factory=dict)
 
     def variant(self, name: str) -> VariantReport:
         return self.variants.setdefault(name, VariantReport(name=name))
+
+    def set_database_size(self, name: str, size_gib: float | None) -> None:
+        if size_gib is not None and size_gib >= 0:
+            self.database_sizes_gib[name] = round(float(size_gib), 2)
+
+    def set_conditions(self, **conditions: Any) -> None:
+        self.conditions.update(conditions)
 
     def add_description(self, name: str, description: dict[str, Any]) -> None:
         self.variant(name).description.update(description)
@@ -65,9 +78,16 @@ class RunReport:
         artifacts: list[str] | None = None,
         note: str = "",
     ) -> ScenarioResult:
+        scenario_metrics = dict(metrics or {})
+        for key, value in self.conditions.items():
+            scenario_metrics.setdefault(key, value)
+        if variant in self.database_sizes_gib:
+            scenario_metrics.setdefault(
+                "database_size_gib", self.database_sizes_gib[variant]
+            )
         result = ScenarioResult(
             status=status,
-            metrics=metrics or {},
+            metrics=scenario_metrics,
             invariants=invariants or {},
             artifacts=artifacts or [],
             note=note,
