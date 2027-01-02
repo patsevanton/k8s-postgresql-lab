@@ -1,0 +1,71 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 700" width="1200" height="700" font-family="'Segoe UI', Roboto, Helvetica, Arial, sans-serif" role="img" aria-labelledby="title desc">
+  <title id="title">RPO под нагрузкой после отказа primary на БД 100 ГиБ</title>
+  <desc id="desc">Сравнение CloudNativePG, Zalando, Percona и StackGres: время первой записи и полной готовности через пулер при 16 постоянных потоках. Подтверждённые строки не потеряны ни в одном прогоне.</desc>
+  <g id="background">
+    <rect width="1200" height="700" fill="#f8fafc"/>
+  </g>
+  <g id="containers">
+    <rect x="24" y="96" width="724" height="510" rx="11" fill="#ffffff" stroke="#dbe3ee"/>
+    <rect x="772" y="96" width="404" height="510" rx="11" fill="#ffffff" stroke="#dbe3ee"/>
+    <rect x="796" y="392" width="356" height="80" rx="8" fill="#f0fdf4" stroke="#86efac"/>
+  </g>
+  <g id="nodes">
+    <rect x="48" y="174" width="14" height="14" rx="3" fill="#f97316"/>
+    <rect x="192" y="174" width="14" height="14" rx="3" fill="#64748b"/>
+    <path d="M224 204V500 M292 204V500 M360 204V500 M428 204V500 M496 204V500 M564 204V500 M632 204V500 M700 204V500" fill="#e2e8f0" stroke="#e2e8f0" stroke-width="1"/>
+    <rect x="224" y="230" width="339.2" height="18" rx="4" fill="#f97316"/>
+    <rect x="224" y="258" width="436.2" height="18" rx="4" fill="#64748b"/>
+    <rect x="224" y="308" width="57.1" height="18" rx="4" fill="#f97316"/>
+    <rect x="224" y="336" width="153.9" height="18" rx="4" fill="#64748b"/>
+    <rect x="224" y="386" width="59.6" height="18" rx="4" fill="#f97316"/>
+    <rect x="224" y="414" width="209.2" height="18" rx="4" fill="#64748b"/>
+    <rect x="224" y="464" width="60.5" height="18" rx="4" fill="#f97316"/>
+    <rect x="224" y="492" width="186.9" height="18" rx="4" fill="#64748b"/>
+  </g>
+  <g id="labels">
+    <text x="24" y="44" font-size="29" fill="#0f172a" font-weight="700">RPO под нагрузкой: запись после отказа primary</text>
+    <text x="24" y="72" font-size="15" fill="#475569">БД 100 ГиБ, 16 постоянных потоков, payload 1024 байта, запись через пулер. Меньше — лучше.</text>
+    <text x="48" y="130" font-size="18" fill="#0f172a" font-weight="700">Первая запись и полная готовность</text>
+    <text x="48" y="154" font-size="12" fill="#64748b">Секунды от удаления пода primary.</text>
+    <text x="70" y="186" font-size="12" fill="#475569">первая запись</text>
+    <text x="214" y="186" font-size="12" fill="#475569">healthy</text>
+    <g font-size="11" fill="#64748b">
+      <text x="224" y="530" text-anchor="middle">0</text>
+      <text x="292" y="530" text-anchor="middle">10</text>
+      <text x="360" y="530" text-anchor="middle">20</text>
+      <text x="428" y="530" text-anchor="middle">30</text>
+      <text x="496" y="530" text-anchor="middle">40</text>
+      <text x="564" y="530" text-anchor="middle">50</text>
+      <text x="632" y="530" text-anchor="middle">60</text>
+      <text x="700" y="530" text-anchor="middle">70 с</text>
+    </g>
+    <text x="48" y="244" font-size="14" fill="#0f172a" font-weight="700">cnpg</text>
+    <text x="571.2" y="244" font-size="12" fill="#c2410c" font-weight="700">49,88</text>
+    <text x="668.2" y="272" font-size="12" fill="#475569" font-weight="700">64,14</text>
+    <text x="48" y="322" font-size="14" fill="#0f172a" font-weight="700">zalando</text>
+    <text x="289.1" y="322" font-size="12" fill="#c2410c" font-weight="700">8,39</text>
+    <text x="385.9" y="350" font-size="12" fill="#475569" font-weight="700">22,63</text>
+    <text x="48" y="400" font-size="14" fill="#0f172a" font-weight="700">percona</text>
+    <text x="291.6" y="400" font-size="12" fill="#c2410c" font-weight="700">8,76</text>
+    <text x="441.2" y="428" font-size="12" fill="#475569" font-weight="700">30,77</text>
+    <text x="48" y="478" font-size="14" fill="#0f172a" font-weight="700">stackgres</text>
+    <text x="292.5" y="478" font-size="12" fill="#c2410c" font-weight="700">8,89</text>
+    <text x="418.9" y="506" font-size="12" fill="#475569" font-weight="700">27,49</text>
+    <text x="48" y="574" font-size="12" fill="#475569">Первая запись: 8,39–49,88 с · healthy: 22,63–64,14 с.</text>
+    <text x="796" y="130" font-size="18" fill="#0f172a" font-weight="700">Инварианты и нагрузка</text>
+    <text x="796" y="154" font-size="12" fill="#64748b">Писатель останавливается после восстановления кластера.</text>
+    <text x="796" y="204" font-size="14" fill="#0f172a" font-weight="700">Подтверждённые строки</text>
+    <text x="796" y="236" font-size="26" fill="#0f172a" font-weight="700">52 277–65 827</text>
+    <text x="796" y="262" font-size="12" fill="#475569">скорость 583,1–1 212,3 строки/с</text>
+    <text x="796" y="306" font-size="14" fill="#0f172a" font-weight="700">Ошибки клиента за переключение</text>
+    <text x="796" y="338" font-size="26" fill="#0f172a" font-weight="700">51–1 141</text>
+    <text x="796" y="364" font-size="12" fill="#475569">connection · timeout · read_only</text>
+    <text x="812" y="426" font-size="14" fill="#166534" font-weight="700">lost_total = 0 · in_doubt_total = 0</text>
+    <text x="812" y="452" font-size="13" fill="#166534">acked_on_old_after_promotion = 0</text>
+    <text x="796" y="514" font-size="14" fill="#0f172a" font-weight="700">Макс. лаг до отказа: 0,0044–0,0087 с</text>
+    <text x="796" y="542" font-size="12" fill="#475569">Окно двух primary: 0 с · оба primary не пишут.</text>
+    <rect x="24" y="624" width="1152" height="36" rx="8" fill="#f0fdf4" stroke="#86efac"/>
+    <text x="600" y="648" font-size="14" fill="#166534" font-weight="700" text-anchor="middle">Все четыре прогона прошли: подтверждённые строки сохранились, двух primary не появилось.</text>
+    <text x="24" y="686" font-size="12" fill="#64748b">Источник: docs/failover.md, «RPO под нагрузкой на БД 100 ГиБ (2027-01-02)».</text>
+  </g>
+</svg>
