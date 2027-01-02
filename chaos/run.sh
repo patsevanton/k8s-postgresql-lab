@@ -320,19 +320,36 @@ preflight_spread() {
 
 wait_finished() {
     local kind="$1" name="$2" timeout="$3"
-    local deadline=$(( SECONDS + timeout )) phase=""
+    local deadline=$(( SECONDS + timeout )) injected="" recovered=""
     while (( SECONDS < deadline )); do
-        phase="$(kubectl -n "$NAMESPACE" get "$kind" "$name" \
-            -o jsonpath='{.status.experiment.phase}' 2>/dev/null || true)"
-        case "$phase" in
-            Finished | Failed)
-                info "$kind/$name: $phase"
-                return 0
-                ;;
-        esac
+        read -r injected recovered < <(kubectl -n "$NAMESPACE" get "$kind" "$name" \
+            -o jsonpath='{.status.conditions[?(@.type=="AllInjected")].status} {.status.conditions[?(@.type=="AllRecovered")].status}' \
+            2>/dev/null || true)
+        if [[ "$injected" == "True" && "$recovered" == "True" ]]; then
+            info "$kind/$name: AllInjected=True, AllRecovered=True"
+            return 0
+        fi
         sleep 5
     done
-    echo "эксперимент $kind/$name не завершился за ${timeout}s (phase='$phase')" >&2
+    echo "эксперимент $kind/$name не завершился за ${timeout}s (injected='$injected', recovered='$recovered')" >&2
+    echo "посмотрите: kubectl -n $NAMESPACE describe $kind $name" >&2
+    return 1
+}
+
+wait_condition() {
+    local kind="$1" name="$2" condition="$3" timeout="$4"
+    local deadline=$(( SECONDS + timeout )) status=""
+    while (( SECONDS < deadline )); do
+        status="$(kubectl -n "$NAMESPACE" get "$kind" "$name" \
+            -o jsonpath="{.status.conditions[?(@.type==\"$condition\")].status}" \
+            2>/dev/null || true)"
+        if [[ "$status" == "True" ]]; then
+            info "$kind/$name: $condition=True"
+            return 0
+        fi
+        sleep 2
+    done
+    echo "условие $condition у $kind/$name не наступило за ${timeout}s (status='$status')" >&2
     echo "посмотрите: kubectl -n $NAMESPACE describe $kind $name" >&2
     return 1
 }
@@ -344,14 +361,103 @@ apply_and_wait() {
 }
 
 cmd_pod_kill() {
-    local variant="${1:-}" pod name
+    local variant="${1:-}" pod name node secret key user db container pooler password probe
+    local create_sql start_epoch wait_deadline now first_err first_ok resumed_s failed_s
+    local errors confirmed max_writable writable data_pod value tick
+    # Переменные для cleanup_pod_kill не local: EXIT-trap вызывается уже после
+    # выхода из функции, и локальные имена там были бы unset.
+    ledger=""
+    roles=""
+    stopfile=""
+    writer_pid=""
+    role_pid=""
     [[ -n "$variant" ]] || die "pod-kill: нужен вариант"
     check_variant "$variant"
     preflight_spread "$variant"
     pod="$(primary_pod "$variant")"
+    node="$(kubectl -n "$NAMESPACE" get pod "$pod" \
+        -o jsonpath='{.spec.nodeName}')"
+    secret="$(variant_secret "$variant")"
+    key="$(variant_secret_key "$variant")"
+    user="$(variant_db_user "$variant")"
+    db="$(variant_db_name "$variant")"
+    container="$(variant_container "$variant")"
+    pooler="$(variant_pooler "$variant")"
+    password="$(kubectl -n "$NAMESPACE" get secret "$secret" \
+        -o go-template="{{ index .data \"$key\" }}" 2>/dev/null | base64 -d || true)"
+    [[ -n "$password" ]] || die "$variant: не прочитать пароль из секрета $secret"
+    probe="$(probe_pod_for "$variant" "$node")" ||
+        die "$variant: нет пода вне узла $node для проверки записи через пулер"
+
+    psql_sql() {
+        local host="$1" sql="$2"
+        kubectl -n "$NAMESPACE" exec "$probe" -c "$container" -- \
+            env PGPASSWORD="$password" PGSSLMODE=require PGCONNECT_TIMEOUT=3 \
+            PGOPTIONS='-c statement_timeout=5000' \
+            psql -X -q -A -t -v ON_ERROR_STOP=1 \
+            -h "$host" -U "$user" -d "$db" -c "$sql" 2>&1
+    }
+    psql_write() {
+        psql_sql "$pooler" "insert into pod_kill_probe(note) values ('pod-kill')"
+    }
+
+    info "$variant: готовлю таблицу pod_kill_probe через пулер $pooler"
+    create_sql="create table if not exists pod_kill_probe (id bigserial primary key, ts timestamptz default now(), note text)"
+    psql_sql "$pooler" "$create_sql" >/dev/null ||
+        die "$variant: не удалось создать pod_kill_probe через $pooler"
+    psql_write >/dev/null ||
+        die "$variant: не удалось писать в $pooler до эксперимента"
+
+    ledger="$(mktemp "${TMPDIR:-/tmp}/pod-kill-writer.XXXXXX")"
+    roles="$(mktemp "${TMPDIR:-/tmp}/pod-kill-roles.XXXXXX")"
+    stopfile="$(mktemp -u "${TMPDIR:-/tmp}/pod-kill-stop.XXXXXX")"
+    # shellcheck disable=SC2329  # вызывается через trap EXIT ниже
+    cleanup_pod_kill() {
+        touch "$stopfile" 2>/dev/null || true
+        [[ -n "$writer_pid" ]] && kill "$writer_pid" 2>/dev/null || true
+        [[ -n "$role_pid" ]] && kill "$role_pid" 2>/dev/null || true
+        [[ -n "$writer_pid" ]] && wait "$writer_pid" 2>/dev/null || true
+        [[ -n "$role_pid" ]] && wait "$role_pid" 2>/dev/null || true
+        rm -f "$ledger" "$roles" "$stopfile"
+    }
+    trap cleanup_pod_kill EXIT
+
+    (
+        while [[ ! -f "$stopfile" ]]; do
+            now="$(date +%s.%N)"
+            if out="$(psql_write 2>&1)"; then
+                printf 'ok|%s\n' "$now" >> "$ledger"
+            else
+                printf 'err|%s|%s\n' "$now" "$(tr '\n' ' ' <<< "$out" | head -c 200)" >> "$ledger"
+            fi
+            sleep 0.2
+        done
+    ) &
+    writer_pid=$!
+
+    (
+        tick=0
+        while [[ ! -f "$stopfile" ]]; do
+            tick=$(( tick + 1 ))
+            writable=0
+            for data_pod in $(data_pods "$variant"); do
+                value="$(kubectl -n "$NAMESPACE" exec "$data_pod" -c "$container" -- \
+                    psql -X -q -A -t -U postgres -d postgres \
+                    -c "select pg_is_in_recovery()" 2>/dev/null || true)"
+                [[ "$(tr -d '[:space:]' <<< "$value")" == "f" ]] &&
+                    writable=$(( writable + 1 ))
+            done
+            printf '%s|%s\n' "$(date +%s.%N)" "$writable" >> "$roles"
+            sleep 2
+        done
+    ) &
+    role_pid=$!
+
+    sleep 2
+    start_epoch="$(date +%s.%N)"
     name="$(unique_name pod-kill "$variant")"
     info "$variant: pod-kill $pod"
-    apply_and_wait podchaos "$name" 120 <<EOF
+    kubectl apply -f - <<EOF
 apiVersion: chaos-mesh.org/v1alpha1
 kind: PodChaos
 metadata:
@@ -365,6 +471,89 @@ spec:
     pods:
       $NAMESPACE: ["$pod"]
 EOF
+    # У pod-kill без duration в статусе нет общей phase: в CRD есть только
+    # условия и фаза containerRecords. Ждём AllInjected=True, а снятие
+    # последствий проверяем по writer/roles ledger.
+    wait_condition podchaos "$name" AllInjected 120
+
+    wait_deadline=$(( SECONDS + 180 ))
+    while (( SECONDS < wait_deadline )); do
+        read -r first_err first_ok < <(awk -F'|' -v t0="$start_epoch" '
+            {
+                if ($1 == "err" && $2 + 0 >= t0 + 0 && first_err == "") first_err = $2 + 0;
+                if ($1 == "ok" && $2 + 0 >= t0 + 0 && first_err != "" && first_ok == "" && $2 + 0 > first_err + 0)
+                    first_ok = $2 + 0;
+            }
+            END { printf "%s %s\n", (first_err == "" ? "none" : sprintf("%.3f", first_err)), (first_ok == "" ? "none" : sprintf("%.3f", first_ok)) }
+        ' "$ledger")
+        if [[ "$first_err" != "none" && "$first_ok" != "none" ]]; then
+            now="$(date +%s.%N)"
+            awk -v now="$now" -v ok="$first_ok" 'BEGIN { exit !(now + 0 >= ok + 3) }' && break
+        elif [[ "$first_err" == "none" ]]; then
+            now="$(date +%s.%N)"
+            awk -v now="$now" -v t0="$start_epoch" 'BEGIN { exit !(now + 0 >= t0 + 10) }' && break
+        fi
+        sleep 0.5
+    done
+
+    touch "$stopfile"
+    kill "$writer_pid" "$role_pid" 2>/dev/null || true
+    wait "$writer_pid" 2>/dev/null || true
+    wait "$role_pid" 2>/dev/null || true
+    writer_pid=""
+    role_pid=""
+
+    read -r failed_s resumed_s errors confirmed < <(awk -F'|' -v t0="$start_epoch" '
+        $1 == "err" && $2 + 0 >= t0 + 0 {
+            if (first_err == "") {
+                first_err = $2 + 0;
+                first_ok = "";
+            }
+            errors++;
+        }
+        $1 == "ok" && $2 + 0 >= t0 + 0 {
+            confirmed++;
+            if (first_ok == "" && (first_err == "" || $2 + 0 > first_err + 0))
+                first_ok = $2 + 0;
+        }
+        END {
+            printf "%s %s %d %d\n", \
+                (first_err == "" ? "none" : sprintf("%.2f", first_err - t0)), \
+                (first_ok == "" ? "none" : sprintf("%.2f", first_ok - t0)), \
+                errors + 0, confirmed + 0;
+        }
+    ' "$ledger")
+
+    # Кластер должен сойтись к одному пишущему primary после pod-kill.
+    local converge_deadline=$(( SECONDS + 120 ))
+    while :; do
+        writable=0
+        for data_pod in $(data_pods "$variant"); do
+            value="$(kubectl -n "$NAMESPACE" exec "$data_pod" -c "$container" -- \
+                psql -X -q -A -t -U postgres -d postgres \
+                -c "select pg_is_in_recovery()" 2>/dev/null || true)"
+            [[ "$(tr -d '[:space:]' <<< "$value")" == "f" ]] &&
+                writable=$(( writable + 1 ))
+        done
+        (( writable <= 1 )) && break
+        (( SECONDS >= converge_deadline )) && break
+        sleep 2
+    done
+    max_writable="$(awk -F'|' '$2 + 0 > m { m = $2 + 0 } END { print m + 0 }' "$roles")"
+
+    echo "==> pod-kill: итог"
+    printf 'variant: %s\n' "$variant"
+    printf 'killed_primary: %s\n' "$pod"
+    printf 'node: %s\n' "$node"
+    printf 'write_failed_after_s: %s\n' "$failed_s"
+    printf 'write_resumed_after_s: %s\n' "$resumed_s"
+    printf 'write_errors: %s\n' "$errors"
+    printf 'confirmed_writes: %s\n' "$confirmed"
+    printf 'writable_primaries: %s\n' "$writable"
+    printf 'max_writable_primaries: %s\n' "$max_writable"
+
+    (( writable <= 1 )) ||
+        die "$variant: пишущих primary $writable после pod-kill, ожидался один"
 }
 
 cmd_pod_failure() {
@@ -659,9 +848,6 @@ cmd_node_fence() {
     password="$(kubectl -n "$NAMESPACE" get secret "$secret" \
         -o go-template="{{ index .data \"$key\" }}" 2>/dev/null | base64 -d || true)"
     [[ -n "$password" ]] || die "$variant: не прочитать пароль из секрета $secret"
-    probe="$(probe_pod_for "$variant" "$node")" ||
-        die "$variant: нет пода вне узла $node для проверки записи"
-
     psql_sql() {
         local host="$1" sql="$2"
         kubectl -n "$NAMESPACE" exec "$probe" -c "$container" -- \
@@ -670,6 +856,26 @@ cmd_node_fence() {
             psql -X -q -A -t -v ON_ERROR_STOP=1 \
             -h "$host" -U "$user" -d "$db" -c "$sql" 2>&1
     }
+
+    # Проверяющий под должен быть вне изолируемого узла и реально ходить
+    # через пулер: после пересоздания подов на узле Cilium может оставить
+    # у старого пода залипшую трансляцию ClusterIP, и psql виснет по
+    # таймауту, хотя прямой IP пода отвечает.
+    probe=""
+    local candidate candidate_node
+    while IFS= read -r candidate; do
+        [[ -z "$candidate" ]] && continue
+        candidate_node="$(kubectl -n "$NAMESPACE" get pod "$candidate" \
+            -o jsonpath='{.spec.nodeName}' 2>/dev/null || true)"
+        [[ -n "$candidate_node" && "$candidate_node" != "$node" ]] || continue
+        probe="$candidate"
+        if psql_sql "$pooler" "select 1" >/dev/null 2>&1; then
+            break
+        fi
+        probe=""
+    done < <(data_pods "$variant")
+    [[ -n "$probe" ]] ||
+        die "$variant: нет пода вне узла $node, который ходит через пулер $pooler"
 
     # Каждая подтверждённая запись несёт идентичность сервера: адрес, время
     # старта postmaster и timeline (issue #63). По ledger'у видно, принимал ли

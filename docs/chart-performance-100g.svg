@@ -1,102 +1,105 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 760" width="1200" height="760" font-family="'Segoe UI', Roboto, Helvetica, Arial, sans-serif" role="img" aria-labelledby="title desc">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 880" width="1200" height="880" font-family="'Segoe UI', Roboto, Helvetica, Arial, sans-serif" role="img" aria-labelledby="title desc">
   <title id="title">Производительность PostgreSQL на БД 100 ГиБ</title>
-  <desc id="desc">TPS одиночных INSERT через pgBouncer, задержка p99.9 и пиковая загрузка CPU пода primary для CloudNativePG, Zalando и Percona. У StackGres нового прогона через пулер нет — issue #171.</desc>
-  <rect width="1200" height="760" fill="#f8fafc"/>
-
+  <desc id="desc">TPS одиночных INSERT через pgBouncer, задержка p99.9 и пиковая загрузка CPU пода primary для CloudNativePG, Zalando, Percona и StackGres. Потери подтверждённых строк и failed-транзакций нет.</desc>
+  <rect width="1200" height="880" fill="#f8fafc"/>
   <text x="24" y="44" font-size="29" font-weight="700" fill="#0f172a">Нагрузка на БД 100 ГиБ: TPS, хвост задержки и CPU</text>
   <text x="24" y="72" font-size="15" fill="#475569">Одиночные INSERT: 240 клиентов, пять генераторов, 60 секунд, payload 4096 байт, failed = 0.</text>
 
-  <!-- TPS panel -->
-  <rect x="24" y="96" width="720" height="590" rx="11" fill="#ffffff" stroke="#dbe3ee"/>
+  <rect x="24" y="96" width="720" height="700" rx="11" fill="#ffffff" stroke="#dbe3ee"/>
   <text x="48" y="130" font-size="18" font-weight="700" fill="#0f172a">Пропускная способность, TPS</text>
   <rect x="48" y="150" width="14" height="14" rx="3" fill="#f97316"/>
   <text x="70" y="162" font-size="12" fill="#475569">pgBouncer</text>
-  <text x="686" y="162" font-size="12" fill="#64748b" text-anchor="end">больше — лучше</text>
-
-  <!-- grid -->
+  <text x="712" y="162" font-size="12" fill="#64748b" text-anchor="end">больше — лучше</text>
   <g stroke="#e2e8f0" stroke-width="1">
-    <line x1="180" y1="184" x2="180" y2="552"/>
-    <line x1="294" y1="184" x2="294" y2="552"/>
-    <line x1="408" y1="184" x2="408" y2="552"/>
-    <line x1="522" y1="184" x2="522" y2="552"/>
-    <line x1="636" y1="184" x2="636" y2="552"/>
+    <line x1="180.0" y1="184" x2="180.0" y2="610"/>
+    <line x1="313.0" y1="184" x2="313.0" y2="610"/>
+    <line x1="446.0" y1="184" x2="446.0" y2="610"/>
+    <line x1="579.0" y1="184" x2="579.0" y2="610"/>
+    <line x1="712.0" y1="184" x2="712.0" y2="610"/>
   </g>
   <g font-size="11" fill="#64748b" text-anchor="middle">
-    <text x="180" y="578">0</text>
-    <text x="294" y="578">3 000</text>
-    <text x="408" y="578">6 000</text>
-    <text x="522" y="578">9 000</text>
-    <text x="636" y="578">12 000</text>
+    <text x="180.0" y="636">0</text>
+    <text x="313.0" y="636">5 000</text>
+    <text x="446.0" y="636">10 000</text>
+    <text x="579.0" y="636">15 000</text>
+    <text x="712.0" y="636">20 000</text>
   </g>
+  <text x="48" y="234" font-size="14" font-weight="700" fill="#0f172a">CloudNativePG</text>
+  <rect x="180" y="218" width="285.7" height="24" rx="4" fill="#f97316"/>
+  <text x="473.7" y="235" font-size="12" font-weight="700" fill="#c2410c">10 739,6</text>
+  <text x="48" y="328" font-size="14" font-weight="700" fill="#0f172a">Zalando</text>
+  <rect x="180" y="312" width="314.1" height="24" rx="4" fill="#f97316"/>
+  <text x="502.1" y="329" font-size="12" font-weight="700" fill="#c2410c">11 809,5</text>
+  <text x="48" y="422" font-size="14" font-weight="700" fill="#0f172a">Percona</text>
+  <rect x="180" y="406" width="255.0" height="24" rx="4" fill="#f97316"/>
+  <text x="443.0" y="423" font-size="12" font-weight="700" fill="#c2410c">9 587,5</text>
+  <text x="48" y="516" font-size="14" font-weight="700" fill="#0f172a">StackGres</text>
+  <rect x="180" y="500" width="361.6" height="24" rx="4" fill="#f97316"/>
+  <text x="549.6" y="517" font-size="12" font-weight="700" fill="#c2410c">13 592,2</text>
+  <text x="48" y="690" font-size="12.5" fill="#475569">Все четыре варианта — путь через pgBouncer, БД 100 ГиБ, target_gib = 100.</text>
+  <text x="48" y="716" font-size="12.5" fill="#475569">client_side_limited = false: генераторы в лимит не упираются.</text>
+  <text x="48" y="742" font-size="12.5" fill="#475569">TPS и число транзакций — сумма пяти генераторов, перцентили — худший генератор.</text>
 
-  <!-- cnpg -->
-  <text x="48" y="226" font-size="14" font-weight="700" fill="#0f172a">cnpg</text>
-  <rect x="180" y="204" width="410.6" height="18" rx="4" fill="#f97316"/>
-  <text x="598.6" y="218" font-size="12" font-weight="700" fill="#c2410c">10 806,0</text>
-
-  <!-- zalando -->
-  <text x="48" y="316" font-size="14" font-weight="700" fill="#0f172a">zalando</text>
-  <rect x="180" y="294" width="350.6" height="18" rx="4" fill="#f97316"/>
-  <text x="538.6" y="308" font-size="12" font-weight="700" fill="#c2410c">9 226,1</text>
-
-  <!-- percona -->
-  <text x="48" y="406" font-size="14" font-weight="700" fill="#0f172a">percona</text>
-  <rect x="180" y="384" width="333.0" height="18" rx="4" fill="#f97316"/>
-  <text x="521" y="398" font-size="12" font-weight="700" fill="#c2410c">8 763,2</text>
-
-  <text x="48" y="624" font-size="12.5" fill="#475569">Путь через pgBouncer: CloudNativePG, Zalando и Percona.</text>
-  <text x="48" y="650" font-size="12.5" fill="#475569">У StackGres нового прогона через пулер нет — нужен прогон по issue #171.</text>
-
-  <!-- latency panel -->
-  <rect x="768" y="96" width="408" height="294" rx="11" fill="#ffffff" stroke="#dbe3ee"/>
+  <rect x="768" y="96" width="408" height="360" rx="11" fill="#ffffff" stroke="#dbe3ee"/>
   <text x="792" y="128" font-size="18" font-weight="700" fill="#0f172a">Хвост задержки p99.9, мс</text>
   <text x="792" y="150" font-size="11.5" fill="#64748b">Худший из пяти генераторов; меньше — лучше.</text>
   <rect x="792" y="166" width="12" height="12" rx="3" fill="#f97316"/>
   <text x="812" y="177" font-size="11" fill="#475569">пулер</text>
-
   <g stroke="#e2e8f0" stroke-width="1">
-    <line x1="920" y1="190" x2="920" y2="344"/>
-    <line x1="1000" y1="190" x2="1000" y2="344"/>
-    <line x1="1080" y1="190" x2="1080" y2="344"/>
+    <line x1="920.0" y1="190" x2="920.0" y2="420"/>
+    <line x1="986.7" y1="190" x2="986.7" y2="420"/>
+    <line x1="1053.3" y1="190" x2="1053.3" y2="420"/>
+    <line x1="1120.0" y1="190" x2="1120.0" y2="420"/>
   </g>
   <g font-size="10" fill="#64748b" text-anchor="middle">
-    <text x="920" y="362">0</text>
-    <text x="1000" y="362">50</text>
-    <text x="1080" y="362">100</text>
+    <text x="920.0" y="438">0</text>
+    <text x="986.7" y="438">200</text>
+    <text x="1053.3" y="438">400</text>
+    <text x="1120.0" y="438">600</text>
   </g>
-
-  <text x="792" y="218" font-size="12" font-weight="700" fill="#0f172a">cnpg</text>
-  <rect x="920" y="196" width="138.9" height="12" rx="3" fill="#f97316"/>
-  <text x="1066.9" y="207" font-size="10.5" font-weight="700" fill="#c2410c">86,8</text>
-
-  <text x="792" y="262" font-size="12" font-weight="700" fill="#0f172a">zalando</text>
-  <rect x="920" y="240" width="161.8" height="12" rx="3" fill="#f97316"/>
-  <text x="1089.8" y="251" font-size="10.5" font-weight="700" fill="#c2410c">101,1</text>
-
-  <text x="792" y="306" font-size="12" font-weight="700" fill="#0f172a">percona</text>
-  <rect x="920" y="284" width="161.1" height="12" rx="3" fill="#f97316"/>
-  <text x="1089.1" y="295" font-size="10.5" font-weight="700" fill="#c2410c">100,7</text>
-
-  <!-- CPU panel -->
-  <rect x="768" y="414" width="408" height="272" rx="11" fill="#ffffff" stroke="#dbe3ee"/>
-  <text x="792" y="446" font-size="18" font-weight="700" fill="#0f172a">Пик CPU primary, % лимита</text>
-  <text x="792" y="468" font-size="11.5" fill="#64748b">kubectl top во время нагрузочного прогона.</text>
-
-  <line x1="1056" y1="486" x2="1056" y2="620" stroke="#dc2626" stroke-width="1.5" stroke-dasharray="5 4"/>
-  <text x="1056" y="640" font-size="10.5" fill="#b91c1c" text-anchor="middle">порог 85 %</text>
-
-  <text x="792" y="510" font-size="12" font-weight="700" fill="#0f172a">cnpg</text>
-  <rect x="920" y="494" width="142.4" height="18" rx="4" fill="#dc2626"/>
-  <text x="1070.4" y="508" font-size="11" font-weight="700" fill="#b91c1c">89 %</text>
-
-  <text x="792" y="554" font-size="12" font-weight="700" fill="#0f172a">zalando</text>
-  <rect x="920" y="538" width="116.8" height="18" rx="4" fill="#2563eb"/>
-  <text x="1044.8" y="552" font-size="11" font-weight="700" fill="#1e40af">73 %</text>
-
-  <text x="792" y="598" font-size="12" font-weight="700" fill="#0f172a">percona</text>
-  <rect x="920" y="582" width="96" height="18" rx="4" fill="#2563eb"/>
-  <text x="1024" y="596" font-size="11" font-weight="700" fill="#1e40af">60 %</text>
-
-  <text x="24" y="724" font-size="12" fill="#64748b">Источник: docs/benchmarks.md, «Прогон на БД 100 ГиБ»; новые прогоны для StackGres — issue #171. client_side_limited = false.</text>
-  <text x="24" y="746" font-size="12" fill="#64748b">TPS и число транзакций — сумма пяти генераторов, перцентили — худший генератор. Настройки WAL и checkpoint остаются операторскими.</text>
+  <text x="792" y="235" font-size="12" font-weight="700" fill="#0f172a">CloudNativePG</text>
+  <rect x="920" y="224" width="157.6" height="14" rx="3" fill="#f97316"/>
+  <text x="1084.6" y="235" font-size="10.5" font-weight="700" fill="#c2410c">630,4</text>
+  <text x="792" y="289" font-size="12" font-weight="700" fill="#0f172a">Zalando</text>
+  <rect x="920" y="278" width="15.7" height="14" rx="3" fill="#f97316"/>
+  <text x="942.7" y="289" font-size="10.5" font-weight="700" fill="#c2410c">62,6</text>
+  <text x="792" y="343" font-size="12" font-weight="700" fill="#0f172a">Percona</text>
+  <rect x="920" y="332" width="22.1" height="14" rx="3" fill="#f97316"/>
+  <text x="949.1" y="343" font-size="10.5" font-weight="700" fill="#c2410c">88,4</text>
+  <text x="792" y="397" font-size="12" font-weight="700" fill="#0f172a">StackGres</text>
+  <rect x="920" y="386" width="14.3" height="14" rx="3" fill="#f97316"/>
+  <text x="941.3" y="397" font-size="10.5" font-weight="700" fill="#c2410c">57,4</text>
+  <rect x="768" y="480" width="408" height="316" rx="11" fill="#ffffff" stroke="#dbe3ee"/>
+  <text x="792" y="512" font-size="18" font-weight="700" fill="#0f172a">Пик CPU primary, % лимита</text>
+  <text x="792" y="534" font-size="11.5" fill="#64748b">kubectl top во время нагрузочного прогона.</text>
+  <g stroke="#e2e8f0" stroke-width="1">
+    <line x1="920.0" y1="550" x2="920.0" y2="720"/>
+    <line x1="970.0" y1="550" x2="970.0" y2="720"/>
+    <line x1="1020.0" y1="550" x2="1020.0" y2="720"/>
+    <line x1="1070.0" y1="550" x2="1070.0" y2="720"/>
+    <line x1="1120.0" y1="550" x2="1120.0" y2="720"/>
+  </g>
+  <g font-size="10" fill="#64748b" text-anchor="middle">
+    <text x="920.0" y="738">0</text>
+    <text x="970.0" y="738">25</text>
+    <text x="1020.0" y="738">50</text>
+    <text x="1070.0" y="738">75</text>
+    <text x="1120.0" y="738">100</text>
+  </g>
+  <line x1="1090.0" y1="558" x2="1090.0" y2="710" stroke="#dc2626" stroke-width="1.5" stroke-dasharray="5 4"/>
+  <text x="1090.0" y="766" font-size="10.5" fill="#b91c1c" text-anchor="middle">порог 85 %</text>
+  <text x="792" y="580" font-size="12" font-weight="700" fill="#0f172a">CloudNativePG</text>
+  <rect x="920" y="568" width="77.1" height="16" rx="4" fill="#2563eb"/>
+  <text x="1004.1" y="580" font-size="10.5" font-weight="700" fill="#1e40af">39 %</text>
+  <text x="792" y="622" font-size="12" font-weight="700" fill="#0f172a">Zalando</text>
+  <rect x="920" y="610" width="163.0" height="16" rx="4" fill="#2563eb"/>
+  <text x="1090.0" y="622" font-size="10.5" font-weight="700" fill="#1e40af">81 %</text>
+  <text x="792" y="664" font-size="12" font-weight="700" fill="#0f172a">Percona</text>
+  <rect x="920" y="652" width="80.5" height="16" rx="4" fill="#2563eb"/>
+  <text x="1007.5" y="664" font-size="10.5" font-weight="700" fill="#1e40af">40 %</text>
+  <text x="792" y="706" font-size="12" font-weight="700" fill="#0f172a">StackGres</text>
+  <rect x="920" y="694" width="93.2" height="16" rx="4" fill="#2563eb"/>
+  <text x="1020.2" y="706" font-size="10.5" font-weight="700" fill="#1e40af">47 %</text>
+  <text x="24" y="832" font-size="12" fill="#64748b">Источник: docs/benchmarks.md, «Прогон на БД 100 ГиБ (2027-01-02, issues #171/#177)»; отчёты e2e/artifacts/171-load-single-*.</text>
+  <text x="24" y="854" font-size="12" fill="#64748b">Настройки WAL и checkpoint остаются операторскими; TPS — сумма пяти генераторов, перцентили — худший генератор.</text>
 </svg>

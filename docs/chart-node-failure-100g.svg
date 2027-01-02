@@ -14,45 +14,44 @@
   <text x="212" y="184" font-size="12" fill="#475569">запись идёт снова</text>
   <g stroke="#e2e8f0" stroke-width="1">
     <line x1="174" y1="196" x2="174" y2="500"/>
-    <line x1="256.5" y1="196" x2="256.5" y2="500"/>
-    <line x1="339" y1="196" x2="339" y2="500"/>
-    <line x1="421.5" y1="196" x2="421.5" y2="500"/>
+    <line x1="240" y1="196" x2="240" y2="500"/>
+    <line x1="306" y1="196" x2="306" y2="500"/>
+    <line x1="372" y1="196" x2="372" y2="500"/>
+    <line x1="438" y1="196" x2="438" y2="500"/>
     <line x1="504" y1="196" x2="504" y2="500"/>
   </g>
   <g font-size="11" fill="#64748b" text-anchor="middle">
     <text x="174" y="526">0</text>
-    <text x="256.5" y="526">15</text>
-    <text x="339" y="526">30</text>
-    <text x="421.5" y="526">45</text>
-    <text x="504" y="526">60 с</text>
+    <text x="240" y="526">15</text>
+    <text x="306" y="526">30</text>
+    <text x="372" y="526">45</text>
+    <text x="438" y="526">60</text>
+    <text x="504" y="526">75 с</text>
   </g>
 
   <text x="48" y="236" font-size="14" fill="#0f172a" font-weight="700">cnpg</text>
-  <rect x="174" y="214" width="79.2" height="18" rx="4" fill="#f97316"/>
-  <text x="259.2" y="228" font-size="12" fill="#c2410c" font-weight="700">14,4</text>
-  <rect x="174" y="240" width="292.1" height="18" rx="4" fill="#2563eb"/>
-  <text x="474.1" y="254" font-size="12" fill="#1e40af" font-weight="700">53,1</text>
+  <rect x="174" y="214" width="29.1" height="18" rx="4" fill="#f97316"/>
+  <text x="211.1" y="228" font-size="12" fill="#c2410c" font-weight="700">6,6</text>
+  <rect x="174" y="240" width="304.5" height="18" rx="4" fill="#2563eb"/>
+  <text x="486.5" y="254" font-size="12" fill="#1e40af" font-weight="700">69,2</text>
 
   <text x="48" y="316" font-size="14" fill="#0f172a" font-weight="700">zalando</text>
-  <rect x="174" y="294" width="79.8" height="18" rx="4" fill="#f97316"/>
-  <text x="259.8" y="308" font-size="12" fill="#c2410c" font-weight="700">14,5</text>
-  <rect x="174" y="320" width="125.4" height="18" rx="4" fill="#2563eb"/>
-  <text x="307.4" y="334" font-size="12" fill="#1e40af" font-weight="700">22,8</text>
+  <text x="174" y="314" font-size="12" fill="#475569">ошибок клиента 0 — запись не прерывалась</text>
 
   <text x="48" y="396" font-size="14" fill="#0f172a" font-weight="700">percona</text>
-  <rect x="174" y="374" width="32.5" height="18" rx="4" fill="#f97316"/>
-  <text x="212.5" y="388" font-size="12" fill="#c2410c" font-weight="700">5,9</text>
-  <rect x="174" y="400" width="79.2" height="18" rx="4" fill="#2563eb"/>
-  <text x="261.2" y="414" font-size="12" fill="#1e40af" font-weight="700">14,4</text>
+  <rect x="174" y="374" width="26.7" height="18" rx="4" fill="#f97316"/>
+  <text x="208.7" y="388" font-size="12" fill="#c2410c" font-weight="700">6,1</text>
+  <rect x="174" y="400" width="61.0" height="18" rx="4" fill="#2563eb"/>
+  <text x="243.0" y="414" font-size="12" fill="#1e40af" font-weight="700">13,9</text>
 
   <text x="48" y="476" font-size="14" fill="#0f172a" font-weight="700">stackgres</text>
-  <rect x="174" y="454" width="74.8" height="18" rx="4" fill="#f97316"/>
-  <text x="254.8" y="468" font-size="12" fill="#c2410c" font-weight="700">13,6</text>
-  <rect x="174" y="480" width="124.3" height="18" rx="4" fill="#2563eb"/>
-  <text x="306.3" y="494" font-size="12" fill="#1e40af" font-weight="700">22,6</text>
+  <rect x="174" y="454" width="30.6" height="18" rx="4" fill="#f97316"/>
+  <text x="212.6" y="468" font-size="12" fill="#c2410c" font-weight="700">7,0</text>
+  <rect x="174" y="480" width="68.3" height="18" rx="4" fill="#2563eb"/>
+  <text x="250.3" y="494" font-size="12" fill="#1e40af" font-weight="700">15,5</text>
 
-  <text x="48" y="560" font-size="12" fill="#475569">STOPPED 35,7–44,9 с · NotReady 9,6–10,6 с</text>
-  <text x="48" y="582" font-size="12" fill="#475569">Unknown 76,9–81,9 с · ошибок клиентов 1–10</text>
+  <text x="48" y="560" font-size="12" fill="#475569">STOPPED 26,6–46,0 с · NotReady 9,6–10,6 с</text>
+  <text x="48" y="582" font-size="12" fill="#475569">Unknown 71,8–80,4 с · ошибок клиентов 0–10</text>
 
   <rect x="610" y="96" width="566" height="500" rx="11" fill="#ffffff" stroke="#dbe3ee"/>
   <text x="634" y="130" font-size="18" fill="#0f172a" font-weight="700">Поды и кластер снова готовы</text>
@@ -75,33 +74,33 @@
   </g>
 
   <text x="634" y="236" font-size="14" fill="#0f172a" font-weight="700">cnpg</text>
-  <rect x="760" y="214" width="152.3" height="18" rx="4" fill="#2563eb"/>
-  <text x="920.3" y="228" font-size="12" fill="#1e40af" font-weight="700">190,4</text>
+  <rect x="760" y="214" width="139.6" height="18" rx="4" fill="#2563eb"/>
+  <text x="907.6" y="228" font-size="12" fill="#1e40af" font-weight="700">174,6</text>
   <rect x="760" y="240" width="229.0" height="18" rx="4" fill="#f97316"/>
   <text x="997.0" y="254" font-size="12" fill="#c2410c" font-weight="700">286,3</text>
 
   <text x="634" y="316" font-size="14" fill="#0f172a" font-weight="700">zalando</text>
-  <rect x="760" y="294" width="155.8" height="18" rx="4" fill="#2563eb"/>
-  <text x="923.8" y="308" font-size="12" fill="#1e40af" font-weight="700">194,7</text>
-  <rect x="760" y="320" width="329.0" height="18" rx="4" fill="#f97316"/>
-  <text x="1097.0" y="334" font-size="12" fill="#c2410c" font-weight="700">411,2</text>
+  <rect x="760" y="294" width="186.8" height="18" rx="4" fill="#2563eb"/>
+  <text x="954.8" y="308" font-size="12" fill="#1e40af" font-weight="700">233,6</text>
+  <rect x="760" y="320" width="327.0" height="18" rx="4" fill="#f97316"/>
+  <text x="1095.0" y="334" font-size="12" fill="#c2410c" font-weight="700">408,7</text>
 
   <text x="634" y="396" font-size="14" fill="#0f172a" font-weight="700">percona</text>
-  <rect x="760" y="374" width="73.8" height="18" rx="4" fill="#2563eb"/>
-  <text x="841.8" y="388" font-size="12" fill="#1e40af" font-weight="700">92,2</text>
-  <rect x="760" y="400" width="229.0" height="18" rx="4" fill="#f97316"/>
-  <text x="997.0" y="414" font-size="12" fill="#c2410c" font-weight="700">286,2</text>
+  <rect x="760" y="374" width="74.6" height="18" rx="4" fill="#2563eb"/>
+  <text x="842.6" y="388" font-size="12" fill="#1e40af" font-weight="700">93,2</text>
+  <rect x="760" y="400" width="231.1" height="18" rx="4" fill="#f97316"/>
+  <text x="999.1" y="414" font-size="12" fill="#c2410c" font-weight="700">288,8</text>
 
   <text x="634" y="476" font-size="14" fill="#0f172a" font-weight="700">stackgres</text>
-  <rect x="760" y="454" width="77.3" height="18" rx="4" fill="#2563eb"/>
-  <text x="845.3" y="468" font-size="12" fill="#1e40af" font-weight="700">96,6</text>
-  <rect x="760" y="480" width="229.6" height="18" rx="4" fill="#f97316"/>
-  <text x="997.6" y="494" font-size="12" fill="#c2410c" font-weight="700">287,0</text>
+  <rect x="760" y="454" width="74.2" height="18" rx="4" fill="#2563eb"/>
+  <text x="842.2" y="468" font-size="12" fill="#1e40af" font-weight="700">92,8</text>
+  <rect x="760" y="480" width="230.2" height="18" rx="4" fill="#f97316"/>
+  <text x="998.2" y="494" font-size="12" fill="#c2410c" font-weight="700">287,8</text>
 
-  <text x="634" y="560" font-size="12" fill="#475569">У cnpg под не переехал на второй узел зоны и</text>
-  <text x="634" y="582" font-size="12" fill="#475569">дождался возврата; у остальных — переезд с одним Multi-Attach.</text>
+  <text x="634" y="560" font-size="12" fill="#475569">У cnpg под остался Pending до возврата узла;</text>
+  <text x="634" y="582" font-size="12" fill="#475569">у zalando, percona и stackgres — переезд с одним Multi-Attach.</text>
 
   <rect x="24" y="616" width="1152" height="40" rx="8" fill="#f0fdf4" stroke="#86efac"/>
   <text x="600" y="642" font-size="14" fill="#166534" font-weight="700" text-anchor="middle">Потери подтверждённых строк: 0 · ручная чистка не требовалась · после возврата все healthy</text>
-  <text x="24" y="686" font-size="12" fill="#64748b">Источник: docs/failover.md, «Живой прогон на БД 100 ГиБ». У Zalando — повторный прогон с окном 300 с.</text>
+  <text x="24" y="686" font-size="12" fill="#64748b">Источник: docs/failover.md, «Живой прогон на БД 100 ГиБ (2027-01-02)». У Zalando окно 300 с.</text>
 </svg>

@@ -22,17 +22,17 @@
   <text x="620" y="506" font-size="11" fill="#64748b" text-anchor="middle">120 с</text>
   </g>
   <text x="48" y="226" font-size="14" fill="#0f172a" font-weight="700">cnpg</text>
-  <rect x="174" y="212" width="410.7" height="18" rx="4" fill="#2563eb"/>
-  <text x="592.7" y="226" font-size="12" fill="#1e40af" font-weight="700">110,5</text>
+  <rect x="174" y="212" width="449.0" height="18" rx="4" fill="#2563eb"/>
+  <text x="631.0" y="226" font-size="12" fill="#1e40af" font-weight="700">120,8</text>
   <text x="48" y="296" font-size="14" fill="#0f172a" font-weight="700">zalando</text>
-  <rect x="174" y="282" width="191.8" height="18" rx="4" fill="#2563eb"/>
-  <text x="373.8" y="296" font-size="12" fill="#1e40af" font-weight="700">51,6</text>
+  <rect x="174" y="282" width="181.8" height="18" rx="4" fill="#2563eb"/>
+  <text x="363.8" y="296" font-size="12" fill="#1e40af" font-weight="700">48,9</text>
   <text x="48" y="366" font-size="14" fill="#0f172a" font-weight="700">percona</text>
-  <rect x="174" y="352" width="198.8" height="18" rx="4" fill="#2563eb"/>
-  <text x="380.8" y="366" font-size="12" fill="#1e40af" font-weight="700">53,5</text>
+  <rect x="174" y="352" width="188.7" height="18" rx="4" fill="#2563eb"/>
+  <text x="370.7" y="366" font-size="12" fill="#1e40af" font-weight="700">50,8</text>
   <text x="48" y="436" font-size="14" fill="#0f172a" font-weight="700">stackgres</text>
-  <rect x="174" y="422" width="436.0" height="18" rx="4" fill="#2563eb"/>
-  <text x="618.0" y="436" font-size="12" fill="#1e40af" font-weight="700">117,3</text>
+  <rect x="174" y="422" width="404.3" height="18" rx="4" fill="#2563eb"/>
+  <text x="586.3" y="436" font-size="12" fill="#1e40af" font-weight="700">108,8</text>
   <rect x="768" y="96" width="408" height="420" rx="11" fill="#ffffff" stroke="#dbe3ee"/>
   <text x="792" y="130" font-size="18" fill="#0f172a" font-weight="700">Что проверено</text>
   <text x="792" y="154" font-size="12" fill="#64748b">Инварианты сценария pvc-expand.</text>
@@ -44,6 +44,6 @@
   <text x="792" y="356" font-size="14" fill="#475569">12 PVC × 110 ГиБ = 1 320 ГиБ</text>
   <text x="792" y="392" font-size="14" fill="#475569">уменьшить PVC нельзя</text>
   <rect x="24" y="540" width="1152" height="40" rx="8" fill="#f0fdf4" stroke="#86efac"/>
-  <text x="600.0" y="566" font-size="14" fill="#166534" font-weight="700" text-anchor="middle">Расширение заняло 51,6–117,3 с · запись не прерывалась · restore-клоны из-за квоты зоны запускались по одному</text>
+  <text x="600.0" y="566" font-size="14" fill="#166534" font-weight="700" text-anchor="middle">Расширение заняло 48,9–120,8 с · запись не прерывалась · restore-клоны из-за квоты зоны запускались по одному</text>
   <text x="24" y="616" font-size="12" fill="#64748b">Источник: docs/backups.md, «Прогон на БД 100 ГиБ». Квота зоны: 12 дисков по 110 ГиБ, restore-клоны — последовательно.</text>
 </svg>
