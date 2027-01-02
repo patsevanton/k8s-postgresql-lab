@@ -1,0 +1,74 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 840" width="1200" height="840" font-family="'Segoe UI', Roboto, Helvetica, Arial, sans-serif" role="img" aria-labelledby="title desc">
+  <title id="title">Отказ sync-реплики: возврат записи и синхронной репликации</title>
+  <desc id="desc">Схема переноса sync-роли на оставшуюся реплику и диапазоны времени первой записи, готовности вернувшейся реплики, восстановления синхронности и полной готовности кластера. Все четыре варианта прошли без потери подтверждённых строк.</desc>
+  <defs>
+    <marker id="arrowhead" markerWidth="10" markerHeight="7" refX="9" refY="3.5" orient="auto">
+      <polygon points="0 0, 10 3.5, 0 7" fill="#475569"/>
+    </marker>
+  </defs>
+  <g id="background">
+    <rect width="1200" height="840" fill="#f8fafc"/>
+  </g>
+  <g id="containers">
+    <rect x="24" y="96" width="1152" height="196" rx="11" fill="#ffffff" stroke="#dbe3ee"/>
+    <rect x="24" y="316" width="1152" height="424" rx="11" fill="#ffffff" stroke="#dbe3ee"/>
+    <rect x="48" y="142" width="320" height="112" rx="9" fill="#eff6ff" stroke="#93c5fd"/>
+    <rect x="440" y="142" width="320" height="112" rx="9" fill="#fff7ed" stroke="#fdba74"/>
+    <rect x="832" y="142" width="320" height="112" rx="9" fill="#f0fdf4" stroke="#86efac"/>
+    <rect x="24" y="764" width="1152" height="36" rx="8" fill="#f0fdf4" stroke="#86efac"/>
+  </g>
+  <g id="nodes">
+    <path d="M384 390V656 M496 390V656 M608 390V656 M720 390V656 M832 390V656 M944 390V656 M1056 390V656" fill="#e2e8f0" stroke="#e2e8f0" stroke-width="1"/>
+    <rect x="411.2" y="434" width="30.6" height="8" rx="4" fill="#f97316"/>
+    <circle cx="411.2" cy="438" r="6" fill="#f97316"/>
+    <circle cx="441.8" cy="438" r="6" fill="#f97316"/>
+    <rect x="433.6" y="506" width="416.5" height="8" rx="4" fill="#7c3aed"/>
+    <circle cx="433.6" cy="510" r="6" fill="#7c3aed"/>
+    <circle cx="850.1" cy="510" r="6" fill="#7c3aed"/>
+    <rect x="452.7" y="578" width="417.3" height="8" rx="4" fill="#2563eb"/>
+    <circle cx="452.7" cy="582" r="6" fill="#2563eb"/>
+    <circle cx="870.0" cy="582" r="6" fill="#2563eb"/>
+    <rect x="512.2" y="650" width="414.9" height="8" rx="4" fill="#16a34a"/>
+    <circle cx="512.2" cy="654" r="6" fill="#16a34a"/>
+    <circle cx="927.1" cy="654" r="6" fill="#16a34a"/>
+  </g>
+  <g id="labels">
+    <text x="24" y="44" font-size="29" fill="#0f172a" font-weight="700">Отказ sync-реплики: когда возвращается синхронность</text>
+    <text x="24" y="72" font-size="15" fill="#475569">БД 100 ГиБ, удаление пода текущей sync-реплики под записью через пулер.</text>
+    <text x="48" y="130" font-size="18" fill="#0f172a" font-weight="700">Что происходит с sync-ролью</text>
+    <text x="64" y="174" font-size="14" fill="#1e40af" font-weight="700">T0 · удаляем sync</text>
+    <text x="64" y="204" font-size="13" fill="#1e3a8a">остаётся primary</text>
+    <text x="64" y="230" font-size="13" fill="#1e3a8a">и одна async-реплика</text>
+    <text x="456" y="174" font-size="14" fill="#9a3412" font-weight="700">Запись возобновляется</text>
+    <text x="456" y="204" font-size="13" fill="#7c2d12">выжившая реплика</text>
+    <text x="456" y="230" font-size="13" fill="#7c2d12">становится sync</text>
+    <text x="848" y="174" font-size="14" fill="#166534" font-weight="700">Возврат пода</text>
+    <text x="848" y="204" font-size="13" fill="#14532d">sync снова ровно одна,</text>
+    <text x="848" y="230" font-size="13" fill="#14532d">кластер healthy</text>
+    <text x="48" y="356" font-size="18" fill="#0f172a" font-weight="700">Окна восстановления</text>
+    <text x="48" y="380" font-size="12" fill="#64748b">Диапазон по четырём вариантам, секунды от удаления sync-реплики; максимум — у StackGres.</text>
+    <g font-size="11" fill="#64748b" text-anchor="middle">
+      <text x="384" y="690">0</text>
+      <text x="496" y="690">20</text>
+      <text x="608" y="690">40</text>
+      <text x="720" y="690">60</text>
+      <text x="832" y="690">80</text>
+      <text x="944" y="690">100</text>
+      <text x="1056" y="690">120 с</text>
+    </g>
+    <text x="48" y="444" font-size="14" fill="#0f172a" font-weight="700">первая запись</text>
+    <text x="451.8" y="426" font-size="12" fill="#c2410c" font-weight="700">4,86–10,33 с</text>
+    <text x="48" y="516" font-size="14" fill="#0f172a" font-weight="700">вернувшаяся реплика Ready</text>
+    <text x="860.1" y="498" font-size="12" fill="#6d28d9" font-weight="700">8,86–83,23 с</text>
+    <text x="48" y="588" font-size="14" fill="#0f172a" font-weight="700">sync снова одна</text>
+    <text x="880.0" y="570" font-size="12" fill="#1d4ed8" font-weight="700">12,27–86,78 с</text>
+    <text x="48" y="660" font-size="14" fill="#0f172a" font-weight="700">кластер healthy</text>
+    <text x="937.1" y="642" font-size="12" fill="#15803d" font-weight="700">22,90–96,98 с</text>
+    <text x="600" y="788" font-size="14" fill="#166534" font-weight="700" text-anchor="middle">Все четыре варианта прошли: запись возобновилась · lost_total = 0 · двух primary нет</text>
+    <text x="24" y="826" font-size="12" fill="#64748b">Источник: docs/failover.md, «Живой прогон на БД 100 ГиБ: отказ primary и sync-реплики (2027-01-02)».</text>
+  </g>
+  <g id="connections">
+    <line x1="368" y1="198" x2="432" y2="198" stroke="#475569" stroke-width="2" marker-end="url(#arrowhead)"/>
+    <line x1="760" y1="198" x2="824" y2="198" stroke="#475569" stroke-width="2" marker-end="url(#arrowhead)"/>
+  </g>
+</svg>
