@@ -356,6 +356,33 @@ def recover_zone_outage(config: Config) -> int:
     return 0
 
 
+def _data_pod_for_probe(variant) -> str:
+    """Готовый под с данными на живом узле для psql-клиента."""
+
+    node_ready: dict[str, bool] = {}
+    for name in variant.data_pods():
+        try:
+            pod = variant.kubectl.pod(name)
+            if not variant.kubectl.pod_is_ready(pod):
+                continue
+            node = (pod.raw.get("spec") or {}).get("nodeName") or ""
+            if node:
+                if node not in node_ready:
+                    try:
+                        node_ready[node] = variant.kubectl.node_is_ready(node)
+                    except (KubectlError, TimeoutError):
+                        node_ready[node] = False
+                # У подов на упавшем узле Ready остаётся True, пока узел не
+                # успел стать NotReady/Unknown: exec в такой под ломается, и
+                # проба писала бы ошибку клиента вместо проверки пулера.
+                if not node_ready[node]:
+                    continue
+            return name
+        except (KubectlError, TimeoutError):
+            continue
+    raise KubectlError(["get", "pods"], 1, "нет готового пода с данными")
+
+
 def pooler_probe(
     variant,
     *,
@@ -367,16 +394,7 @@ def pooler_probe(
 ) -> str:
     """psql из пода с данными через PgBouncer/pooler — настоящий клиентский путь."""
 
-    target = None
-    for name in variant.data_pods():
-        try:
-            if variant.kubectl.pod_is_ready(name):
-                target = name
-                break
-        except KubectlError:
-            continue
-    if target is None:
-        raise KubectlError(["get", "pods"], 1, "нет готового пода с данными")
+    target = _data_pod_for_probe(variant)
 
     password = variant.password()
     command = [
@@ -418,16 +436,7 @@ def pool_sql(variant, *, host: str, steps: list[str], timeout: float = 30.0) -> 
     сценарий `pool-mode` вызывает функцию дважды: setup и check.
     """
 
-    target = None
-    for name in variant.data_pods():
-        try:
-            if variant.kubectl.pod_is_ready(name):
-                target = name
-                break
-        except KubectlError:
-            continue
-    if target is None:
-        raise KubectlError(["get", "pods"], 1, "нет готового пода с данными")
+    target = _data_pod_for_probe(variant)
 
     password = variant.password()
     command = [
@@ -1535,17 +1544,26 @@ def _zone_outage(variant, report: RunReport, config: Config, zone: str) -> None:
         # Возврат зоны обязателен даже при ошибке: иначе стенд остаётся
         # без двух узлов и следующие сценарии бессмысленны.
         for instance in instances:
-            try:
-                print(f"[{name}] zone-outage: start instance {instance}", flush=True)
-                stand.node_start(instance)
-            except StandError as exc:
-                # Платформа могла поднять ВМ между проверкой статуса и start.
+            for attempt in range(3):
                 try:
-                    status = stand.node_status(instance)
-                except StandError:
-                    status = ""
-                if status not in {"RUNNING", "STARTING"}:
-                    metrics.setdefault("start_errors", []).append(str(exc)[:200])
+                    print(
+                        f"[{name}] zone-outage: start instance {instance}",
+                        flush=True,
+                    )
+                    stand.node_start(instance)
+                    break
+                except StandError as exc:
+                    # Платформа могла поднять ВМ между проверкой статуса и start.
+                    try:
+                        status = stand.node_status(instance)
+                    except StandError:
+                        status = ""
+                    if status in {"RUNNING", "STARTING"}:
+                        break
+                    if attempt == 2:
+                        metrics.setdefault("start_errors", []).append(str(exc)[:200])
+                    else:
+                        time.sleep(10)
         try:
             stand.set_auto_repair(True)
             print(f"[{name}] zone-outage: auto_repair возвращён", flush=True)

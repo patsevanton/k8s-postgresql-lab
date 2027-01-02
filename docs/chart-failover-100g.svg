@@ -1,6 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 760" width="1200" height="760" font-family="'Segoe UI', Roboto, Helvetica, Arial, sans-serif" role="img" aria-labelledby="title desc">
   <title id="title">Восстановление записи после отказа primary на БД 100 ГиБ</title>
-  <desc id="desc">Сравнение CloudNativePG, Zalando и Percona: первая запись и готовность кластера через pgBouncer, а также отказ primary через transaction-пулер у всех четырёх вариантов. Для StackGres нового прогона через пулер нет. Потерь подтверждённых строк нет.</desc>
+  <desc id="desc">Сравнение CloudNativePG, Zalando, Percona и StackGres: первая запись и готовность кластера через pgBouncer, а также отказ primary через transaction-пулер у всех четырёх вариантов. Потерь подтверждённых строк нет.</desc>
   <rect width="1200" height="760" fill="#f8fafc"/>
   <text x="24" y="44" font-size="29" fill="#0f172a" font-weight="700">Отказ primary: когда запись возвращается</text>
   <text x="24" y="72" font-size="15" fill="#475569">БД 100 ГиБ, секунды от удаления пода primary. Меньше — лучше.</text>
@@ -12,34 +12,45 @@
   <rect x="170" y="172" width="14" height="14" rx="3" fill="#64748b"/>
   <text x="192" y="184" font-size="12" fill="#475569">healthy</text>
   <g stroke="#e2e8f0" stroke-width="1">
-  <line x1="174" y1="196" x2="174" y2="560" stroke="#e2e8f0" stroke-width="1"/>
-  <line x1="266" y1="196" x2="266" y2="560" stroke="#e2e8f0" stroke-width="1"/>
-  <line x1="358" y1="196" x2="358" y2="560" stroke="#e2e8f0" stroke-width="1"/>
-  <line x1="450" y1="196" x2="450" y2="560" stroke="#e2e8f0" stroke-width="1"/>
+    <line x1="174" y1="196" x2="174" y2="540"/>
+    <line x1="240" y1="196" x2="240" y2="540"/>
+    <line x1="306" y1="196" x2="306" y2="540"/>
+    <line x1="372" y1="196" x2="372" y2="540"/>
+    <line x1="438" y1="196" x2="438" y2="540"/>
+    <line x1="504" y1="196" x2="504" y2="540"/>
+    <line x1="570" y1="196" x2="570" y2="540"/>
   </g>
   <g font-size="11" fill="#64748b" text-anchor="middle">
-  <text x="174" y="586" font-size="11" fill="#64748b" text-anchor="middle">0</text>
-  <text x="266" y="586" font-size="11" fill="#64748b" text-anchor="middle">30</text>
-  <text x="358" y="586" font-size="11" fill="#64748b" text-anchor="middle">60</text>
-  <text x="450" y="586" font-size="11" fill="#64748b" text-anchor="middle">90 с</text>
+    <text x="174" y="566">0</text>
+    <text x="240" y="566">30</text>
+    <text x="306" y="566">60</text>
+    <text x="372" y="566">90</text>
+    <text x="438" y="566">120</text>
+    <text x="504" y="566">150</text>
+    <text x="570" y="566">180 с</text>
   </g>
-  <text x="48" y="236" font-size="14" fill="#0f172a" font-weight="700">cnpg</text>
-  <rect x="174" y="220" width="121.1" height="18" rx="4" fill="#f97316"/>
-  <text x="303.1" y="234" font-size="12" fill="#c2410c" font-weight="700">39,5</text>
-  <rect x="174" y="248" width="263.1" height="18" rx="4" fill="#64748b"/>
-  <text x="445.1" y="262" font-size="12" fill="#475569" font-weight="700">85,8</text>
-  <text x="48" y="336" font-size="14" fill="#0f172a" font-weight="700">zalando</text>
-  <rect x="174" y="320" width="24.2" height="18" rx="4" fill="#f97316"/>
-  <text x="206.2" y="334" font-size="12" fill="#c2410c" font-weight="700">7,9</text>
-  <rect x="174" y="348" width="141.7" height="18" rx="4" fill="#64748b"/>
-  <text x="323.7" y="362" font-size="12" fill="#475569" font-weight="700">46,2</text>
-  <text x="48" y="436" font-size="14" fill="#0f172a" font-weight="700">percona</text>
-  <rect x="174" y="420" width="42.0" height="18" rx="4" fill="#f97316"/>
-  <text x="224.0" y="434" font-size="12" fill="#c2410c" font-weight="700">13,7</text>
-  <rect x="174" y="448" width="161.9" height="18" rx="4" fill="#64748b"/>
-  <text x="343.9" y="462" font-size="12" fill="#475569" font-weight="700">52,8</text>
-  <text x="48" y="620" font-size="12" fill="#475569">Через pgBouncer, первая запись: 7,9–39,5 с, healthy: 46,2–85,8 с.</text>
-  <text x="48" y="642" font-size="12" fill="#475569">StackGres через пулер не снят — нужен новый прогон (issue #171).</text>
+  <text x="48" y="228" font-size="14" fill="#0f172a" font-weight="700">cnpg</text>
+  <rect x="174" y="212" width="107.5" height="18" rx="4" fill="#f97316"/>
+  <text x="289.5" y="226" font-size="12" fill="#c2410c" font-weight="700">48,9</text>
+  <rect x="174" y="240" width="121.3" height="18" rx="4" fill="#64748b"/>
+  <text x="303.3" y="254" font-size="12" fill="#475569" font-weight="700">55,1</text>
+  <text x="48" y="310" font-size="14" fill="#0f172a" font-weight="700">zalando</text>
+  <rect x="174" y="294" width="38.4" height="18" rx="4" fill="#f97316"/>
+  <text x="220.4" y="308" font-size="12" fill="#c2410c" font-weight="700">17,5</text>
+  <rect x="174" y="322" width="84.9" height="18" rx="4" fill="#64748b"/>
+  <text x="266.9" y="336" font-size="12" fill="#475569" font-weight="700">38,6</text>
+  <text x="48" y="392" font-size="14" fill="#0f172a" font-weight="700">percona</text>
+  <rect x="174" y="376" width="76.9" height="18" rx="4" fill="#f97316"/>
+  <text x="258.9" y="390" font-size="12" fill="#c2410c" font-weight="700">35,0</text>
+  <rect x="174" y="404" width="352.8" height="18" rx="4" fill="#64748b"/>
+  <text x="534.8" y="418" font-size="12" fill="#475569" font-weight="700">160,4</text>
+  <text x="48" y="474" font-size="14" fill="#0f172a" font-weight="700">stackgres</text>
+  <rect x="174" y="458" width="76.9" height="18" rx="4" fill="#f97316"/>
+  <text x="258.9" y="472" font-size="12" fill="#c2410c" font-weight="700">34,9</text>
+  <rect x="174" y="486" width="127.0" height="18" rx="4" fill="#64748b"/>
+  <text x="309.0" y="500" font-size="12" fill="#475569" font-weight="700">57,7</text>
+  <text x="48" y="592" font-size="12" fill="#475569">Через pgBouncer, первая запись: 17,5–48,9 с, healthy: 38,6–160,4 с.</text>
+  <text x="48" y="614" font-size="12" fill="#475569">Все четыре варианта прошли: ровно один primary, потерянных строк нет.</text>
   <rect x="610" y="96" width="566" height="566" rx="11" fill="#ffffff" stroke="#dbe3ee"/>
   <text x="634" y="130" font-size="18" fill="#0f172a" font-weight="700">run.py pool-mode --pool-mode transaction</text>
   <text x="634" y="154" font-size="12" fill="#64748b">Запись через transaction-пулер, четыре потока.</text>
@@ -48,40 +59,40 @@
   <rect x="781" y="172" width="14" height="14" rx="3" fill="#64748b"/>
   <text x="803" y="184" font-size="12" fill="#475569">восстановление</text>
   <g stroke="#e2e8f0" stroke-width="1">
-  <line x1="760" y1="196" x2="760" y2="560" stroke="#e2e8f0" stroke-width="1"/>
-  <line x1="852" y1="196" x2="852" y2="560" stroke="#e2e8f0" stroke-width="1"/>
-  <line x1="944" y1="196" x2="944" y2="560" stroke="#e2e8f0" stroke-width="1"/>
-  <line x1="1036" y1="196" x2="1036" y2="560" stroke="#e2e8f0" stroke-width="1"/>
+    <line x1="760" y1="196" x2="760" y2="560" stroke="#e2e8f0" stroke-width="1"/>
+    <line x1="852" y1="196" x2="852" y2="560" stroke="#e2e8f0" stroke-width="1"/>
+    <line x1="944" y1="196" x2="944" y2="560" stroke="#e2e8f0" stroke-width="1"/>
+    <line x1="1036" y1="196" x2="1036" y2="560" stroke="#e2e8f0" stroke-width="1"/>
   </g>
   <g font-size="11" fill="#64748b" text-anchor="middle">
-  <text x="760" y="586" font-size="11" fill="#64748b" text-anchor="middle">0</text>
-  <text x="852" y="586" font-size="11" fill="#64748b" text-anchor="middle">20</text>
-  <text x="944" y="586" font-size="11" fill="#64748b" text-anchor="middle">40</text>
-  <text x="1036" y="586" font-size="11" fill="#64748b" text-anchor="middle">60 с</text>
+    <text x="760" y="586" font-size="11" fill="#64748b" text-anchor="middle">0</text>
+    <text x="852" y="586" font-size="11" fill="#64748b" text-anchor="middle">20</text>
+    <text x="944" y="586" font-size="11" fill="#64748b" text-anchor="middle">40</text>
+    <text x="1036" y="586" font-size="11" fill="#64748b" text-anchor="middle">60 с</text>
   </g>
   <text x="634" y="236" font-size="14" fill="#0f172a" font-weight="700">cnpg</text>
-  <rect x="760" y="222" width="222.6" height="18" rx="4" fill="#7c3aed"/>
-  <text x="990.6" y="236" font-size="12" fill="#6d28d9" font-weight="700">48,4</text>
-  <rect x="760" y="254" width="282.4" height="18" rx="4" fill="#64748b"/>
-  <text x="1050.4" y="268" font-size="12" fill="#475569" font-weight="700">61,4</text>
+  <rect x="760" y="222" width="225.4" height="18" rx="4" fill="#7c3aed"/>
+  <text x="993.4" y="236" font-size="12" fill="#6d28d9" font-weight="700">49,0</text>
+  <rect x="760" y="254" width="268.3" height="18" rx="4" fill="#64748b"/>
+  <text x="1036.3" y="268" font-size="12" fill="#475569" font-weight="700">58,3</text>
   <text x="634" y="326" font-size="14" fill="#0f172a" font-weight="700">zalando</text>
-  <rect x="760" y="312" width="87.9" height="18" rx="4" fill="#7c3aed"/>
-  <text x="855.9" y="326" font-size="12" fill="#6d28d9" font-weight="700">19,1</text>
-  <rect x="760" y="344" width="112.2" height="18" rx="4" fill="#64748b"/>
-  <text x="880.2" y="358" font-size="12" fill="#475569" font-weight="700">24,4</text>
+  <rect x="760" y="312" width="36.6" height="18" rx="4" fill="#7c3aed"/>
+  <text x="804.6" y="326" font-size="12" fill="#6d28d9" font-weight="700">8,0</text>
+  <rect x="760" y="344" width="78.4" height="18" rx="4" fill="#64748b"/>
+  <text x="846.4" y="358" font-size="12" fill="#475569" font-weight="700">17,0</text>
   <text x="634" y="416" font-size="14" fill="#0f172a" font-weight="700">percona</text>
-  <rect x="760" y="402" width="18.4" height="18" rx="4" fill="#7c3aed"/>
-  <text x="786.4" y="416" font-size="12" fill="#6d28d9" font-weight="700">4,0</text>
-  <rect x="760" y="434" width="94.8" height="18" rx="4" fill="#64748b"/>
-  <text x="862.8" y="448" font-size="12" fill="#475569" font-weight="700">20,6</text>
+  <rect x="760" y="402" width="19.2" height="18" rx="4" fill="#7c3aed"/>
+  <text x="787.2" y="416" font-size="12" fill="#6d28d9" font-weight="700">4,2</text>
+  <rect x="760" y="434" width="79.9" height="18" rx="4" fill="#64748b"/>
+  <text x="847.9" y="448" font-size="12" fill="#475569" font-weight="700">17,4</text>
   <text x="634" y="506" font-size="14" fill="#0f172a" font-weight="700">stackgres</text>
-  <rect x="760" y="492" width="41.9" height="18" rx="4" fill="#7c3aed"/>
-  <text x="809.9" y="506" font-size="12" fill="#6d28d9" font-weight="700">9,1</text>
-  <rect x="760" y="524" width="89.2" height="18" rx="4" fill="#64748b"/>
-  <text x="857.2" y="538" font-size="12" fill="#475569" font-weight="700">19,4</text>
-  <text x="634" y="620" font-size="12" fill="#475569">Сценарии используют разное число писателей.</text>
-  <text x="634" y="642" font-size="12" fill="#475569">Это не замер накладных расходов пулера.</text>
+  <rect x="760" y="492" width="19.9" height="18" rx="4" fill="#7c3aed"/>
+  <text x="787.9" y="506" font-size="12" fill="#6d28d9" font-weight="700">4,3</text>
+  <rect x="760" y="524" width="83.4" height="18" rx="4" fill="#64748b"/>
+  <text x="851.4" y="538" font-size="12" fill="#475569" font-weight="700">18,1</text>
+  <text x="634" y="592" font-size="12" fill="#475569">Все четыре варианта прошли; ошибки клиента — при переключении.</text>
+  <text x="634" y="614" font-size="12" fill="#475569">Это не замер накладных расходов пулера.</text>
   <rect x="24" y="680" width="1152" height="40" rx="8" fill="#f0fdf4" stroke="#86efac"/>
   <text x="600.0" y="706" font-size="14" fill="#166534" font-weight="700" text-anchor="middle">Во всех прогонах: lost_total = 0 · окно двух primary = 0 с</text>
-  <text x="24" y="746" font-size="12" fill="#64748b">Источник: docs/failover.md; новые прогоны через пулер — issue #171.</text>
+  <text x="24" y="746" font-size="12" fill="#64748b">Источник: docs/failover.md, «Живой прогон на БД 100 ГиБ (2027-01-02)».</text>
 </svg>

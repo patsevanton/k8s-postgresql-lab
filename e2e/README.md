@@ -44,14 +44,10 @@ python3 run.py pool-mode --variants cnpg --pool-mode transaction
                                 # что ломает transaction: SET, temp, locks
 python3 run.py pvc-expand --variants cnpg --size 22Gi
                                 # расширение PVC с данными (необратимо)
-python3 run.py pvc-expand --variants cnpg --size 80Gi
-                                # диск под 50 ГиБ данных (issue #123)
 python3 run.py pvc-expand --variants cnpg --size 120Gi
                                 # диск под 100 ГиБ данных с запасом под WAL и рост
-python3 run.py data-prep --variants cnpg --target-gib 50
-                                # детерминированные 50 ГиБ в e2e.dataset
 python3 run.py data-prep --variants cnpg --target-gib 100
-                                # 100 ГиБ для сценариев issue #157
+                                # 100 ГиБ в e2e.dataset (значение по умолчанию)
 python3 run.py backup --variants cnpg  # бэкап в S3 и восстановление
 python3 run.py backup --variants cnpg --restore-size 80Gi
                                 # восстановление клона на диск 80 ГиБ
@@ -150,7 +146,7 @@ primary, чтобы клиент не делил CPU с PostgreSQL. Профил
 | `E2E_ZONE_OUTAGE_STATE` | `/tmp/k8s-postgresql-lab-zone-outage.state` | файл состояния `zone-outage` для `recover` после прерванного прогона |
 | `E2E_NODE_FAILURE_SECONDS` | `180` | сколько ВМ узла удерживается остановленной в `node-failure`, секунды |
 | `E2E_NODE_FAILURE_STATE` | `/tmp/k8s-postgresql-lab-node-failure.state` | файл состояния `node-failure` для `recover` после прерванного прогона |
-| `E2E_TARGET_GIB` | `50` | целевой объём `e2e.dataset` в ГиБ: предопределяет проверку БД и `data-prep` (для #157 — `100`); `--target-gib` перекрывает |
+| `E2E_TARGET_GIB` | `100` | целевой объём `e2e.dataset` в ГиБ: предопределяет проверку БД и `data-prep`; `--target-gib` перекрывает |
 | `E2E_DATASET_CHECK` | `1` | проверять предусловие наполненной БД перед сценариями; `0` — отключить явно |
 | `E2E_BACKUP_TIMEOUT` | `1800` | ожидание базового бэкапа и WAL-архивации, секунды |
 | `E2E_RESTORE_TIMEOUT` | `1800` | ожидание восстановленного кластера, секунды |
@@ -222,8 +218,8 @@ primary, чтобы клиент не делил CPU с PostgreSQL. Профил
   `inet_server_addr()`, `pg_postmaster_start_time()` и timeline, поэтому в
   отчёт попадают `overlap_seconds` и `acked_on_old_after_promotion` — окно,
   в котором старый primary ещё подтверждал записи после повышения нового.
-  Новых прогонов на БД 100 ГиБ через пулер пока нет — они нужны по
-  [issue #171](https://github.com/patsevanton/k8s-postgresql-lab/issues/171).
+  Живой прогон на БД 100 ГиБ через пулер (2027-01-02) — в
+  [docs/failover.md](../docs/failover.md#результаты-прогона).
 - `lag-failover` — ставит `NetworkChaos` `delay` между primary и репликами,
   пишет под нагрузкой, снимает `write_lag`/`flush_lag`/`replay_lag`, затем
   удаляет primary. Метрики: `max_lag`, `failover_attempted`,
@@ -251,8 +247,8 @@ primary, чтобы клиент не делил CPU с PostgreSQL. Профил
   возвращается в пул и может достаться чужому клиенту (`leaked_between_clients`).
   В `transaction` дополнительно удаляет primary под записью через пулер и
   пишет `first_write_s`, `recovery_s` и ошибки клиента по классам.
-  Результаты живого прогона на БД 100 ГиБ (issue #162) — в
-  [docs/benchmarks.md](../docs/benchmarks.md#прогон-на-бд-100-гиб-issue-162).
+  Результаты живого прогона на БД 100 ГиБ (2027-01-02) — в
+  [docs/benchmarks.md](../docs/benchmarks.md#прогон-на-бд-100-гиб-2027-01-02).
 - `zone-outage` — останавливает ВМ узлов выбранной зоны (`yc compute
   instance stop`, `auto_repair` на время сценария выключается), пишет через
   пулер и возвращает зону в строй. Preflight требует, чтобы primary и
@@ -289,12 +285,12 @@ primary, чтобы клиент не делил CPU с PostgreSQL. Профил
   `ContainerStatusUnknown`-подов и зависших taint-ов (`manual_cleanup`).
   `run.py recover` читает файл `E2E_NODE_FAILURE_STATE` и поднимает ВМ, если
   прогон был прерван.
-  Результаты живого прогона на БД 100 ГиБ (issue #164) — в
+  Результаты живого прогона на БД 100 ГиБ (2027-01-02) — в
   [docs/failover.md](../docs/failover.md#отказ-пода-узла-и-зоны).
-- `load` на БД 100 ГиБ (issue #162): 240 клиентов, payload 4096 байт,
+- `load` на БД 100 ГиБ (2027-01-02): 240 клиентов, payload 4096 байт,
   60 секунд. Длительность выбрана из-за свободного места на 110-гигабайтном
   PVC ([ограничения](../docs/limitations.md)), результаты — в
-  [docs/benchmarks.md](../docs/benchmarks.md#прогон-на-бд-100-гиб-issue-162).
+  [docs/benchmarks.md](../docs/benchmarks.md#прогон-на-бд-100-гиб-2027-01-02).
 - `load` с `--load-profile business` — то же для профиля бизнес-транзакций:
   pgbench-скрипт выполняет `BEGIN`, `SELECT` баланса, `UPDATE` счёта, `INSERT`
   в `e2e.business_ledger` и `COMMIT`; в `transaction`-режиме пулера все
@@ -306,8 +302,8 @@ primary, чтобы клиент не делил CPU с PostgreSQL. Профил
   `yc-network-ssd`, статусы PVC и `FileSystemResizePending`, `df` внутри пода,
   перезапуски подов, сохранение primary/кворума и запись через пулер до и
   после. PVC нельзя уменьшить обратно, поэтому сценарий не входит в `all`.
-  Под 50 ГиБ данных диск расширяют заранее до 80 ГиБ (тот же сценарий с
-  `--size 80Gi` или через CR оператора). Результаты живых прогонов — в
+  Под 100 ГиБ данных диск расширяют заранее до 110–120 ГиБ (тот же сценарий с
+  `--size 110Gi`/`120Gi` или через CR оператора). Результаты живых прогонов — в
   [docs/backups.md](../docs/backups.md).
 - `data-prep` — наполняет `e2e.dataset` детерминированными строками до
   `--target-gib` (по умолчанию 100 ГиБ): `id bigint primary key` и

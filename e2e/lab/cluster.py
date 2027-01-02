@@ -342,6 +342,8 @@ class Kubectl:
     def pod_is_ready(self, pod: Resource | str) -> bool:
         if isinstance(pod, str):
             pod = self.pod(pod)
+        if (pod.raw.get("metadata") or {}).get("deletionTimestamp"):
+            return False
         if (pod.raw.get("status") or {}).get("phase") != "Running":
             return False
         for condition in (pod.raw.get("status") or {}).get("conditions") or []:
